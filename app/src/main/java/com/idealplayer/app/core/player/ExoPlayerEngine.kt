@@ -2,12 +2,12 @@ package com.idealplayer.app.core.player
 
 import android.content.Context
 import android.graphics.Color
-import android.net.Uri
 import android.os.Looper
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import androidx.annotation.OptIn
+import androidx.core.net.toUri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -19,15 +19,25 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Timeline
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.HttpEngineDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.idealplayer.app.core.common.Constants
+import com.idealplayer.app.di.CronetSupport
+import com.idealplayer.app.di.SessionCookieJar
+import com.idealplayer.app.di.buildPlaybackOkHttpClient
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,8 +50,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import timber.log.Timber
 import java.util.Locale
+import java.util.concurrent.Executors
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -58,6 +70,8 @@ class ExoPlayerEngine @Inject constructor(
     companion object {
         private const val PLAYBACK_CONFIRMATION_PROGRESS_MS = 750L
         private const val PLAYBACK_PROGRESS_POLL_INTERVAL_MS = 500L
+        private const val BEHIND_LIVE_WINDOW_MAX_RECOVERIES = 3
+        private const val BEHIND_LIVE_WINDOW_WINDOW_MS = 30_000L
     }
 
     private data class PendingPlaybackRequest(
@@ -72,6 +86,9 @@ class ExoPlayerEngine @Inject constructor(
 
     private val mainScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private val userAgent = "IdealPlayer/Android"
+    private var sessionCookieJar = SessionCookieJar()
+    private val httpEngineExecutor by lazy { Executors.newCachedThreadPool() }
+    private val platformHttpEngine by lazy { CronetSupport.createPlatformHttpEngineOrNull(context) }
 
     private var player: ExoPlayer? = null
     private var playerListener: Player.Listener? = null
@@ -80,8 +97,16 @@ class ExoPlayerEngine @Inject constructor(
 
     private var playerView: PlayerView? = null
     private var surfaceBinding: SurfaceBinding? = null
+    private var surfaceBindingGeneration = 0L
     private var pendingPlaybackRequest: PendingPlaybackRequest? = null
     private var currentProfile: PlaybackProfile? = null
+    private var activeRequestId = 0L
+    private var playbackGeneration = 0L
+    private var lastPlayedUrl: String? = null
+    private var lastPlayedStartPosition: Long = 0L
+    private var preferFfmpegAudioForCurrentStream = false
+    private var ffmpegAudioRetryAttempted = false
+    private val behindLiveWindowRecoveryTimestampsMs = ArrayDeque<Long>()
 
     private var configuredBufferMs: Long = Constants.DEFAULT_BUFFER_MS.toLong()
     private var configuredLatencyMode: String = LiveLatencyMode.BALANCED.name
@@ -91,12 +116,16 @@ class ExoPlayerEngine @Inject constructor(
     private var preferredAudioLanguage: String? = null
     private var preferredSubtitleLanguage: String? = null
     private var subtitlesDisabled = false
+    private var preferAudioDescription = false
+    private var manualAudioSelection = false
     private var preferredVideoQualityMode: VideoQualityMode = VideoQualityMode.AUTO
     private var currentPlaybackSpeed = 1f
 
     private var surfaceReady = false
     private var hasVideoTrack = false
     private var hasAudioTrack = false
+    private var unsupportedTrackError: String? = null
+    private val audioOutputReadiness = AudioOutputReadiness()
     private var firstFrameRendered = false
     private var playbackConfirmationBaselinePositionMs = C.TIME_UNSET
     private var playbackProgressConfirmed = false
@@ -151,13 +180,27 @@ class ExoPlayerEngine @Inject constructor(
         }
     }
 
-    override fun play(url: String, startPosition: Long, profile: PlaybackProfile) {
+    override fun play(url: String, startPosition: Long, profile: PlaybackProfile, requestId: Long) {
         runOnMain {
-            ensurePlayer(profile)
+            if (preferFfmpegAudioForCurrentStream) {
+                preferFfmpegAudioForCurrentStream = false
+                rebuildPlayer(profile)
+            } else {
+                ensurePlayer(profile)
+            }
 
             val exoPlayer = player ?: return@runOnMain
+            activeRequestId = requestId
+            lastPlayedUrl = url
+            lastPlayedStartPosition = startPosition
+            ffmpegAudioRetryAttempted = false
+            behindLiveWindowRecoveryTimestampsMs.clear()
+            installPlayerListener(exoPlayer)
+            // Each request owns its cookies. Late callbacks from an old account keep only
+            // the old jar captured by its data sources.
+            sessionCookieJar = SessionCookieJar()
             val source = parsePlaybackSource(url)
-            val mediaItem = buildMediaItem(source.url, profile)
+            val mediaItem = buildMediaItem(source, profile)
 
             resetPlaybackAttemptState()
             pendingPlaybackRequest = PendingPlaybackRequest(
@@ -177,6 +220,9 @@ class ExoPlayerEngine @Inject constructor(
                 exoPlayer.seekTo(startPosition)
             }
 
+            if (surfaceReady) {
+                exoPlayer.playWhenReady = true
+            }
             updatePlaybackGate()
             publishPlayerState()
         }
@@ -270,6 +316,7 @@ class ExoPlayerEngine @Inject constructor(
         runOnMain {
             val selection = findTrackSelection(C.TRACK_TYPE_AUDIO, index) ?: return@runOnMain
             val selector = trackSelector ?: return@runOnMain
+            manualAudioSelection = true
             selector.setParameters(
                 selector.buildUponParameters()
                     .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
@@ -406,10 +453,16 @@ class ExoPlayerEngine @Inject constructor(
     }
 
     fun setPreferredAudioLanguage(langCode: String) {
+        manualAudioSelection = false
         preferredAudioLanguage = normalizeLanguageCode(langCode).takeIf { it.isNotBlank() }
         runOnMain {
             applyPreferredAudioLanguage()
         }
+    }
+
+    override fun setAudioDescriptionEnabled(enabled: Boolean) {
+        preferAudioDescription = enabled
+        runOnMain { applyPreferredAudioLanguage() }
     }
 
     fun setPreferredSubtitleLanguage(langCode: String) {
@@ -451,8 +504,9 @@ class ExoPlayerEngine @Inject constructor(
         }
     }
 
-    fun clearPlayerView() {
+    fun clearPlayerView(expectedView: PlayerView? = null) {
         runOnMain {
+            if (expectedView != null && playerView !== expectedView) return@runOnMain
             clearPlayerViewInternal()
         }
     }
@@ -516,7 +570,8 @@ class ExoPlayerEngine @Inject constructor(
         val dataSourceFactory = buildDataSourceFactory()
         val renderersFactory = IdealPlayerRenderersFactory(
             context = context,
-            preferHardwareVideoDecoding = configuredPreferHw
+            preferHardwareVideoDecoding = configuredPreferHw,
+            preferFfmpegAudioDecoding = preferFfmpegAudioForCurrentStream
         )
 
         val exoPlayer = ExoPlayer.Builder(context)
@@ -539,86 +594,10 @@ class ExoPlayerEngine @Inject constructor(
                 setPlaybackSpeed(currentPlaybackSpeed)
             }
 
-        val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                publishPlayerState()
-            }
-
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) {
-                    startProgressTracking()
-                } else {
-                    stopProgressTracking()
-                }
-                publishPlayerState()
-            }
-
-            override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
-                publishPlayerState()
-            }
-
-            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-                // Duration and the seek command can arrive after preparation, including while
-                // paused when the progress poller is intentionally stopped.
-                publishPlayerState()
-            }
-
-            override fun onPositionDiscontinuity(
-                oldPosition: Player.PositionInfo,
-                newPosition: Player.PositionInfo,
-                reason: Int
-            ) {
-                publishPlayerState()
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                // Media exceptions may include a DataSpec URL with provider credentials.
-                Timber.e("ExoPlayer error: %s", error.errorCodeName)
-                pendingPlaybackRequest = null
-                stopProgressTracking()
-                networkThroughputSampler.reset()
-                _state.value = _state.value.copy(
-                    playbackState = PlaybackState.ERROR,
-                    isPlaying = false,
-                    errorMessage = buildPlaybackErrorMessage(error),
-                    hasRenderedFirstFrame = false,
-                    isPlaybackConfirmed = false,
-                    networkSpeedKbps = 0L
-                )
-            }
-
-            override fun onTracksChanged(tracks: Tracks) {
-                ensureDefaultAudioTrackSelected(tracks)
-                refreshTrackFlags(tracks)
-                updateTrackInfo(tracks)
-                updateQualityInfo(tracks)
-                publishPlayerState()
-                updatePlaybackGate()
-            }
-
-            override fun onVideoSizeChanged(videoSize: VideoSize) {
-                _state.value = _state.value.copy(
-                    videoWidth = videoSize.width,
-                    videoHeight = videoSize.height,
-                    currentVideoResolution = if (videoSize.width > 0 && videoSize.height > 0) {
-                        "${videoSize.width}x${videoSize.height}"
-                    } else {
-                        ""
-                    }
-                )
-                publishPlayerState()
-            }
-
-            override fun onRenderedFirstFrame() {
-                firstFrameRendered = true
-                publishPlayerState()
-            }
-        }
 
         player = exoPlayer
-        playerListener = listener
         currentProfile = profile
-        exoPlayer.addListener(listener)
+        installPlayerListener(exoPlayer)
 
         applyPreferredAudioLanguage()
         applyPreferredSubtitleLanguage()
@@ -635,48 +614,176 @@ class ExoPlayerEngine @Inject constructor(
         publishPlayerState()
     }
 
+    private fun installPlayerListener(exoPlayer: ExoPlayer) {
+        playerListener?.let(exoPlayer::removeListener)
+        val generation = ++playbackGeneration
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (player !== exoPlayer || playbackGeneration != generation) return
+                publishPlayerState()
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (player !== exoPlayer || playbackGeneration != generation) return
+                if (isPlaying) {
+                    startProgressTracking()
+                } else {
+                    stopProgressTracking()
+                }
+                publishPlayerState()
+            }
+
+            override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
+                if (player !== exoPlayer || playbackGeneration != generation) return
+                publishPlayerState()
+            }
+
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                if (player !== exoPlayer || playbackGeneration != generation) return
+                // Duration and the seek command can arrive after preparation, including while
+                // paused when the progress poller is intentionally stopped.
+                publishPlayerState()
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (player !== exoPlayer || playbackGeneration != generation) return
+                publishPlayerState()
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (player !== exoPlayer || playbackGeneration != generation) return
+                val nowMs = android.os.SystemClock.elapsedRealtime()
+                if (shouldRecoverBehindLiveWindow(
+                        errorCode = error.errorCode,
+                        nowMs = nowMs,
+                        recoveryTimestampsMs = behindLiveWindowRecoveryTimestampsMs,
+                        maxRecoveries = BEHIND_LIVE_WINDOW_MAX_RECOVERIES,
+                        windowMs = BEHIND_LIVE_WINDOW_WINDOW_MS
+                    )
+                ) {
+                    Timber.i("ExoPlayer behind live window; seeking to default live position (%d/%d)",
+                        behindLiveWindowRecoveryTimestampsMs.size, BEHIND_LIVE_WINDOW_MAX_RECOVERIES)
+                    firstFrameRendered = false
+                    playbackConfirmationBaselinePositionMs = C.TIME_UNSET
+                    playbackProgressConfirmed = false
+                    exoPlayer.seekToDefaultPosition()
+                    exoPlayer.prepare()
+                    publishPlayerState()
+                    return
+                }
+                // Media exceptions may include a DataSpec URL with provider credentials.
+                Timber.e("ExoPlayer error: %s", error.errorCodeName)
+                pendingPlaybackRequest = null
+                stopProgressTracking()
+                networkThroughputSampler.reset()
+                _state.value = _state.value.copy(
+                    requestId = activeRequestId,
+                    playbackState = PlaybackState.ERROR,
+                    isPlaying = false,
+                    errorMessage = buildPlaybackErrorMessage(error),
+                    hasRenderedFirstFrame = false,
+                    isPlaybackConfirmed = false,
+                    networkSpeedKbps = 0L
+                )
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                if (player !== exoPlayer || playbackGeneration != generation) return
+                ensureDefaultAudioTrackSelected(tracks)
+                applyAudioDescriptionPreference(tracks)
+                refreshTrackFlags(tracks)
+                updateTrackInfo(tracks)
+                updateQualityInfo(tracks)
+                unsupportedPrimaryTrackType(tracks)?.let { type ->
+                    unsupportedTrackError = if (type == C.TRACK_TYPE_AUDIO) {
+                        "Unsupported audio decoder"
+                    } else {
+                        "Unsupported video decoder"
+                    }
+                    pendingPlaybackRequest = null
+                    exoPlayer.playWhenReady = false
+                    stopProgressTracking()
+                }
+                publishPlayerState()
+                updatePlaybackGate()
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (player !== exoPlayer || playbackGeneration != generation) return
+                _state.value = _state.value.copy(
+                    requestId = activeRequestId,
+                    videoWidth = videoSize.width,
+                    videoHeight = videoSize.height,
+                    currentVideoResolution = if (videoSize.width > 0 && videoSize.height > 0) {
+                        "${videoSize.width}x${videoSize.height}"
+                    } else {
+                        ""
+                    }
+                )
+                publishPlayerState()
+            }
+
+            override fun onRenderedFirstFrame() {
+                if (player !== exoPlayer || playbackGeneration != generation) return
+                firstFrameRendered = true
+                publishPlayerState()
+            }
+        }
+
+        playerListener = listener
+        exoPlayer.addListener(listener)
+    }
+
     private fun releasePlayer(retainUiState: Boolean = false) {
+        playbackGeneration++
         stopProgressTracking()
         pendingPlaybackRequest = null
-
-        playerListener?.let { listener ->
-            player?.removeListener(listener)
-        }
-        playerListener = null
-
-        if (retainUiState) {
-            surfaceBinding?.dispose()
-            surfaceBinding = null
-            surfaceReady = false
-            if (hasVideoTrack) {
-                firstFrameRendered = false
-            }
-            playerView?.player = null
-        } else {
-            clearPlayerViewInternal()
-        }
-
-        player?.let { exoPlayer ->
-            exoPlayer.playWhenReady = false
-            exoPlayer.stop()
-            exoPlayer.clearMediaItems()
-            exoPlayer.release()
-        }
-
+        unsupportedTrackError = null
+        val retiringPlayer = player
+        val retiringListener = playerListener
         player = null
+        playerListener = null
         trackSelector = null
         currentProfile = null
         _playerInstance.value = null
 
+        retiringListener?.let { listener ->
+            cleanupStep("listener removal") { retiringPlayer?.removeListener(listener) }
+        }
+
+        if (retainUiState) {
+            disposeSurfaceBinding()
+            surfaceReady = false
+            if (hasVideoTrack) {
+                firstFrameRendered = false
+            }
+            cleanupStep("view detachment") { playerView?.player = null }
+        } else {
+            clearPlayerViewInternal()
+        }
+
+        retiringPlayer?.let { exoPlayer ->
+            cleanupStep("pause") { exoPlayer.playWhenReady = false }
+            cleanupStep("stop") { exoPlayer.stop() }
+            cleanupStep("media removal") { exoPlayer.clearMediaItems() }
+            cleanupStep("native release") { exoPlayer.release() }
+        }
+
         if (retainUiState) {
             resetPlaybackAttemptState()
         } else {
+            sessionCookieJar.clear()
             networkThroughputSampler.reset()
             surfaceReady = false
             hasVideoTrack = false
             hasAudioTrack = false
             firstFrameRendered = false
             _state.value = PlayerState(
+                requestId = activeRequestId,
                 aspectRatioMode = _state.value.aspectRatioMode,
                 videoQualityMode = preferredVideoQualityMode,
                 playbackSpeed = currentPlaybackSpeed
@@ -686,6 +793,7 @@ class ExoPlayerEngine @Inject constructor(
 
     private fun stopInternal(clearMediaItems: Boolean) {
         pendingPlaybackRequest = null
+        unsupportedTrackError = null
         stopProgressTracking()
 
         player?.let { exoPlayer ->
@@ -739,14 +847,19 @@ class ExoPlayerEngine @Inject constructor(
             .build()
     }
 
-    private fun buildMediaItem(url: String, profile: PlaybackProfile): MediaItem {
+    internal fun buildMediaItem(source: PlaybackSource, profile: PlaybackProfile): MediaItem {
+        val url = source.url
         val mimeType = inferMimeType(url)
+        val subtitleConfigurations = buildSubtitleConfigurations(source.subtitleUrls)
 
         return MediaItem.Builder()
-            .setUri(Uri.parse(url))
+            .setUri(url.toUri())
             .apply {
                 if (mimeType != null) {
                     setMimeType(mimeType)
+                }
+                if (subtitleConfigurations.isNotEmpty()) {
+                    setSubtitleConfigurations(subtitleConfigurations)
                 }
                 if (profile == PlaybackProfile.LIVE) {
                     setLiveConfiguration(
@@ -763,17 +876,49 @@ class ExoPlayerEngine @Inject constructor(
 
     private fun buildMediaSource(mediaItem: MediaItem, source: PlaybackSource): MediaSource {
         val dataSourceFactory = buildDataSourceFactory(source)
-        return DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
+        val subtitleConfigs = mediaItem.localConfiguration?.subtitleConfigurations.orEmpty()
+        if (subtitleConfigs.isEmpty()) {
+            return DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
+        }
+
+        // Attach external subtitles via SingleSampleMediaSource with a non-fatal load policy
+        // and cross-host header isolation so a 404 subtitle or third-party subtitle host can
+        // never abort video playback or receive stream authentication headers.
+        val primaryItem = mediaItem.buildUpon()
+            .setSubtitleConfigurations(emptyList())
+            .build()
+        val primarySource = DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(primaryItem)
+        val subtitleDataSourceFactory = buildSubtitleDataSourceFactory(source)
+        val subtitleSources = subtitleConfigs.map { subConfig ->
+            SingleSampleMediaSource.Factory(subtitleDataSourceFactory)
+                .setTreatLoadErrorsAsEndOfStream(true)
+                .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(1))
+                .createMediaSource(subConfig, C.TIME_UNSET)
+        }
+        return MergingMediaSource(primarySource, *subtitleSources.toTypedArray())
     }
 
-    private fun buildDataSourceFactory(source: PlaybackSource? = null): OkHttpDataSource.Factory {
-        return OkHttpDataSource.Factory(okHttpClient)
+    internal fun buildDataSourceFactory(source: PlaybackSource? = null): HttpDataSource.Factory {
+        val cookies = sessionCookieJar
+        val credentialOrigin = source?.url?.toHttpUrlOrNull()
+        val fallback = OkHttpDataSource.Factory(buildPlaybackOkHttpClient(okHttpClient, cookies, credentialOrigin))
             .setUserAgent(source?.userAgent ?: userAgent)
-            .apply {
-                source?.requestProperties
-                    ?.takeIf(Map<String, String>::isNotEmpty)
-                    ?.let(::setDefaultRequestProperties)
-            }
+        val accelerated = if (android.os.Build.VERSION.SDK_INT >= 34 &&
+            android.os.ext.SdkExtensions.getExtensionVersion(android.os.Build.VERSION_CODES.S) >= 7
+        ) platformHttpEngine?.let { engine ->
+            HttpEngineDataSource.Factory(engine, httpEngineExecutor)
+                .setUserAgent(source?.userAgent ?: userAgent)
+                .setConnectionTimeoutMs(15_000)
+                .setReadTimeoutMs(30_000)
+        } else null
+        return SessionHttpDataSourceFactory(fallback, accelerated, cookies)
+            .setDefaultRequestProperties(source?.requestProperties.orEmpty())
+    }
+
+    internal fun buildSubtitleDataSourceFactory(source: PlaybackSource): DataSource.Factory {
+        // The transport enforces the stream origin for initial subtitle URLs AND redirects,
+        // including scheme/port and custom headers. It also checks cookie domain/path/secure.
+        return buildDataSourceFactory(source)
     }
 
     private fun inferMimeType(url: String): String? {
@@ -805,8 +950,7 @@ class ExoPlayerEngine @Inject constructor(
     }
 
     private fun monitorVideoSurface(videoSurfaceView: View?) {
-        surfaceBinding?.dispose()
-        surfaceBinding = null
+        disposeSurfaceBinding()
 
         val binding = when (videoSurfaceView) {
             is SurfaceView -> createSurfaceViewBinding(videoSurfaceView)
@@ -819,9 +963,11 @@ class ExoPlayerEngine @Inject constructor(
     }
 
     private fun createSurfaceViewBinding(surfaceView: SurfaceView): SurfaceBinding {
+        val generation = surfaceBindingGeneration
         lateinit var callback: SurfaceHolder.Callback
         val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             onSurfaceReadyChanged(
+                generation,
                 surfaceView.holder.surface?.isValid == true &&
                     surfaceView.width > 0 &&
                     surfaceView.height > 0
@@ -831,6 +977,7 @@ class ExoPlayerEngine @Inject constructor(
         callback = object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
                 onSurfaceReadyChanged(
+                    generation,
                     holder.surface?.isValid == true &&
                         surfaceView.width > 0 &&
                         surfaceView.height > 0
@@ -839,6 +986,7 @@ class ExoPlayerEngine @Inject constructor(
 
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
                 onSurfaceReadyChanged(
+                    generation,
                     holder.surface?.isValid == true &&
                         width > 0 &&
                         height > 0
@@ -846,7 +994,7 @@ class ExoPlayerEngine @Inject constructor(
             }
 
             override fun surfaceDestroyed(holder: SurfaceHolder) {
-                onSurfaceReadyChanged(false)
+                onSurfaceReadyChanged(generation, false)
             }
         }
 
@@ -861,15 +1009,17 @@ class ExoPlayerEngine @Inject constructor(
             }
 
             override fun dispose() {
-                surfaceView.holder.removeCallback(callback)
-                surfaceView.removeOnLayoutChangeListener(layoutListener)
+                cleanupStep("holder callback removal") { surfaceView.holder.removeCallback(callback) }
+                cleanupStep("layout listener removal") { surfaceView.removeOnLayoutChangeListener(layoutListener) }
             }
         }
     }
 
     private fun createGenericViewBinding(videoView: View): SurfaceBinding {
+        val generation = surfaceBindingGeneration
         val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             onSurfaceReadyChanged(
+                generation,
                 videoView.isAttachedToWindow &&
                     videoView.width > 0 &&
                     videoView.height > 0
@@ -877,11 +1027,11 @@ class ExoPlayerEngine @Inject constructor(
         }
         val attachStateChangeListener = object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(view: View) {
-                onSurfaceReadyChanged(view.width > 0 && view.height > 0)
+                onSurfaceReadyChanged(generation, view.width > 0 && view.height > 0)
             }
 
             override fun onViewDetachedFromWindow(view: View) {
-                onSurfaceReadyChanged(false)
+                onSurfaceReadyChanged(generation, false)
             }
         }
 
@@ -896,13 +1046,14 @@ class ExoPlayerEngine @Inject constructor(
             }
 
             override fun dispose() {
-                videoView.removeOnLayoutChangeListener(layoutListener)
-                videoView.removeOnAttachStateChangeListener(attachStateChangeListener)
+                cleanupStep("layout listener removal") { videoView.removeOnLayoutChangeListener(layoutListener) }
+                cleanupStep("attach listener removal") { videoView.removeOnAttachStateChangeListener(attachStateChangeListener) }
             }
         }
     }
 
-    private fun onSurfaceReadyChanged(isReady: Boolean) {
+    private fun onSurfaceReadyChanged(generation: Long, isReady: Boolean) {
+        if (generation != surfaceBindingGeneration) return
         surfaceReady = isReady
         if (!isReady && hasVideoTrack) {
             firstFrameRendered = false
@@ -912,15 +1063,33 @@ class ExoPlayerEngine @Inject constructor(
     }
 
     private fun clearPlayerViewInternal() {
-        surfaceBinding?.dispose()
-        surfaceBinding = null
+        val retiringView = playerView
+        playerView = null
+        disposeSurfaceBinding()
         surfaceReady = false
         if (hasVideoTrack) {
             firstFrameRendered = false
         }
 
-        playerView?.player = null
-        playerView = null
+        cleanupStep("view detachment") { retiringView?.player = null }
+    }
+
+    private fun disposeSurfaceBinding() {
+        // Queued callbacks (or callbacks that failed to unregister) belong only to the
+        // old view, even when this singleton engine already owns a replacement surface.
+        surfaceBindingGeneration++
+        val retiringBinding = surfaceBinding
+        surfaceBinding = null
+        cleanupStep("surface disposal") { retiringBinding?.dispose() }
+    }
+
+    private inline fun cleanupStep(operation: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (exception: Exception) {
+            // The next teardown step must still run. Exception text can contain a stream URL.
+            Timber.w("Media3 %s failed during cleanup: %s", operation, exception.javaClass.simpleName)
+        }
     }
 
     private fun applyResizeModeToView(mode: AspectRatioMode) {
@@ -939,7 +1108,14 @@ class ExoPlayerEngine @Inject constructor(
         )
 
         if (!canStartPlayback) {
-            exoPlayer.playWhenReady = false
+            // Keep playWhenReady open while surfaceReady is true and tracks are still being
+            // discovered so Media3 can start rendering the first packet immediately during zapping.
+            val startWhileDiscovering = shouldStartPlaybackImmediatelyOnPlay(
+                hasVideoTrack = hasVideoTrack,
+                hasAudioTrack = hasAudioTrack,
+                surfaceReady = surfaceReady
+            )
+            exoPlayer.playWhenReady = startWhileDiscovering
             publishPlayerState()
             return
         }
@@ -957,6 +1133,7 @@ class ExoPlayerEngine @Inject constructor(
         if (exoPlayer == null) {
             networkThroughputSampler.reset()
             _state.value = _state.value.copy(
+                requestId = activeRequestId,
                 isSurfaceReady = surfaceReady,
                 hasVideoTrack = hasVideoTrack,
                 hasAudioTrack = hasAudioTrack,
@@ -968,7 +1145,54 @@ class ExoPlayerEngine @Inject constructor(
             return
         }
 
-        val playbackState = when (exoPlayer.playbackState) {
+        val audioCounters = exoPlayer.audioDecoderCounters
+        audioCounters?.ensureUpdated()
+        val audioFailed = audioOutputReadiness.observe(
+            rendered = audioCounters?.renderedOutputBufferCount ?: 0,
+            skipped = audioCounters?.skippedOutputBufferCount ?: 0,
+            playing = hasAudioTrack && exoPlayer.isPlaying,
+            nowMs = android.os.SystemClock.elapsedRealtime(),
+            decoder = audioCounters
+        )
+        if (audioFailed && unsupportedTrackError == null) {
+            val replayUrl = lastPlayedUrl
+            val replayProfile = currentProfile
+            if (!ffmpegAudioRetryAttempted && !preferFfmpegAudioForCurrentStream &&
+                !replayUrl.isNullOrBlank() && replayProfile != null
+            ) {
+                ffmpegAudioRetryAttempted = true
+                preferFfmpegAudioForCurrentStream = true
+                val resumePos = if (replayProfile == PlaybackProfile.LIVE) 0L else {
+                    exoPlayer.currentPosition.takeIf { it > 0L } ?: lastPlayedStartPosition
+                }
+                Timber.w("Platform audio decoder produced no output; retrying in-place with preferred FFmpeg audio renderer")
+                rebuildPlayer(replayProfile)
+                val rebuiltPlayer = player
+                if (rebuiltPlayer != null) {
+                    installPlayerListener(rebuiltPlayer)
+                    val source = parsePlaybackSource(replayUrl)
+                    val mediaItem = buildMediaItem(source, replayProfile)
+                    resetPlaybackAttemptState()
+                    pendingPlaybackRequest = PendingPlaybackRequest(replayProfile, resumePos)
+                    rebuiltPlayer.playWhenReady = false
+                    rebuiltPlayer.setMediaSource(buildMediaSource(mediaItem, source))
+                    rebuiltPlayer.volume = 1f
+                    rebuiltPlayer.prepare()
+                    if (resumePos > 0L) rebuiltPlayer.seekTo(resumePos)
+                    if (surfaceReady) rebuiltPlayer.playWhenReady = true
+                    updatePlaybackGate()
+                }
+                return
+            }
+            unsupportedTrackError = "Audio decoder produced no output"
+            pendingPlaybackRequest = null
+            exoPlayer.playWhenReady = false
+            stopProgressTracking()
+        }
+
+        // Media3 moves to IDLE after onPlayerError and sends more state callbacks in the same batch.
+        // Keep the failure visible to PlayerManager/UI until prepare/stop clears playerError.
+        val playbackState = if (exoPlayer.playerError != null || unsupportedTrackError != null) PlaybackState.ERROR else when (exoPlayer.playbackState) {
             Player.STATE_IDLE -> PlaybackState.IDLE
             Player.STATE_BUFFERING -> PlaybackState.BUFFERING
             Player.STATE_READY -> if (exoPlayer.isPlaying) PlaybackState.PLAYING else PlaybackState.PAUSED
@@ -983,6 +1207,7 @@ class ExoPlayerEngine @Inject constructor(
 
         val confirmed = when {
             playbackState != PlaybackState.PLAYING -> false
+            hasAudioTrack && !audioOutputReadiness.hasRenderedOutput -> false
             hasVideoTrack -> {
                 surfaceReady &&
                     (firstFrameRendered || playbackProgressConfirmed) &&
@@ -1003,8 +1228,10 @@ class ExoPlayerEngine @Inject constructor(
         }
 
         _state.value = _state.value.copy(
+            requestId = activeRequestId,
             playbackState = playbackState,
-            isPlaying = exoPlayer.isPlaying,
+            isPlaying = exoPlayer.isPlaying && playbackState == PlaybackState.PLAYING,
+            errorMessage = unsupportedTrackError ?: _state.value.errorMessage,
             currentPosition = exoPlayer.currentPosition.coerceAtLeast(0L),
             duration = exoPlayer.duration.takeIf { it > 0L } ?: 0L,
             bufferedPosition = exoPlayer.bufferedPosition.coerceAtLeast(0L),
@@ -1052,6 +1279,7 @@ class ExoPlayerEngine @Inject constructor(
                         }
                         val format = group.getTrackFormat(trackIndex)
                         val displayLabel = format.preferredDisplayLabel()
+                        val isAudioDescription = format.describesVideo(displayLabel)
                         val role = media3TrackRole(format.roleFlags)
                         val isDefault = format.selectionFlags and C.SELECTION_FLAG_DEFAULT != 0
                         val isHearingImpaired = format.roleFlags and (
@@ -1076,7 +1304,8 @@ class ExoPlayerEngine @Inject constructor(
                             channelCount = format.channelCount.coerceAtLeast(0),
                             role = role,
                             isDefault = isDefault,
-                            isHearingImpaired = isHearingImpaired
+                            isHearingImpaired = isHearingImpaired,
+                            isAudioDescription = isAudioDescription
                         )
                         if (group.isTrackSelected(trackIndex)) {
                             selectedAudioTrack = audioIndex
@@ -1131,6 +1360,7 @@ class ExoPlayerEngine @Inject constructor(
         }
 
         _state.value = _state.value.copy(
+            requestId = activeRequestId,
             audioTracks = disambiguateTrackNames(audioTracks),
             subtitleTracks = disambiguateTrackNames(subtitleTracks),
             selectedAudioTrack = selectedAudioTrack,
@@ -1237,6 +1467,7 @@ class ExoPlayerEngine @Inject constructor(
         }
 
         _state.value = _state.value.copy(
+            requestId = activeRequestId,
             availableQualities = qualities,
             isAdaptiveStream = isAdaptive,
             currentVideoCodec = currentCodec,
@@ -1246,12 +1477,35 @@ class ExoPlayerEngine @Inject constructor(
     }
 
     private fun applyPreferredAudioLanguage() {
+        if (manualAudioSelection) return
         val selector = trackSelector ?: return
-        val language = preferredAudioLanguage ?: return
+        val language = preferredAudioLanguage
         selector.setParameters(
             selector.buildUponParameters()
                 .setPreferredAudioLanguage(language)
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .setPreferredAudioRoleFlags(if (preferAudioDescription) C.ROLE_FLAG_DESCRIBES_VIDEO else 0)
         )
+        player?.currentTracks?.let(::applyAudioDescriptionPreference)
+    }
+
+    private fun applyAudioDescriptionPreference(tracks: Tracks) {
+        if (!preferAudioDescription || manualAudioSelection) return
+        val selector = trackSelector ?: return
+        val audio = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.flatMap { group ->
+            (0 until group.length).filter(group::isTrackSupported).map { IndexedTrackSelection(group, it) }
+        }
+        val language = preferredAudioLanguage
+        val candidates = audio.filter { selection ->
+            language == null || normalizeLanguageCode(selection.group.getTrackFormat(selection.trackIndexInGroup).language.orEmpty()) == language
+        }.ifEmpty { audio }
+        // Some containers expose the description label but omit Media3's role flag. Respect
+        // that explicit metadata too, while retaining the configured language and manual choice.
+        val described = candidates.firstOrNull { it.group.getTrackFormat(it.trackIndexInGroup).describesVideo() } ?: return
+        if (described.group.isTrackSelected(described.trackIndexInGroup)) return
+        selector.setParameters(selector.buildUponParameters().setOverrideForType(
+            TrackSelectionOverride(described.group.mediaTrackGroup, described.trackIndexInGroup)
+        ))
     }
 
     private fun applyPreferredSubtitleLanguage() {
@@ -1265,11 +1519,13 @@ class ExoPlayerEngine @Inject constructor(
             return
         }
 
-        val language = preferredSubtitleLanguage ?: return
+        val language = preferredSubtitleLanguage
         selector.setParameters(
             selector.buildUponParameters()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                 .setPreferredTextLanguage(language)
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setSelectUndeterminedTextLanguage(language == null)
         )
     }
 
@@ -1312,6 +1568,23 @@ class ExoPlayerEngine @Inject constructor(
             ?: labels.firstOrNull()?.value
     }
 
+    private fun androidx.media3.common.Format.describesVideo(
+        displayLabel: String? = preferredDisplayLabel()
+    ): Boolean {
+        if (roleFlags and C.ROLE_FLAG_DESCRIBES_VIDEO != 0) return true
+
+        // Matroska and some HLS manifests carry the visual-impaired disposition in the
+        // container but Media3 does not always propagate it to roleFlags. Keep the exact label
+        // used by the track row as a fallback, then inspect the other safe metadata fields for
+        // providers that omit Format.label while retaining the description in an id/label list.
+        return listOfNotNull(
+            displayLabel,
+            label,
+            id,
+            *labels.map { it.value }.toTypedArray()
+        ).any { it.hasAudioDescriptionMarker() }
+    }
+
     private fun media3TrackRole(roleFlags: Int): String = buildList {
         if (roleFlags and C.ROLE_FLAG_DUB != 0) add("Dub")
         if (roleFlags and C.ROLE_FLAG_COMMENTARY != 0) add("Commentary")
@@ -1338,6 +1611,14 @@ class ExoPlayerEngine @Inject constructor(
     }
 
     private fun resetPlaybackAttemptState() {
+        unsupportedTrackError = null
+        val counters = player?.audioDecoderCounters
+        counters?.ensureUpdated()
+        audioOutputReadiness.reset(
+            rendered = counters?.renderedOutputBufferCount ?: 0,
+            skipped = counters?.skippedOutputBufferCount ?: 0,
+            decoder = counters
+        )
         networkThroughputSampler.reset()
         hasVideoTrack = false
         hasAudioTrack = false
@@ -1346,6 +1627,7 @@ class ExoPlayerEngine @Inject constructor(
         playbackProgressConfirmed = false
 
         _state.value = PlayerState(
+            requestId = activeRequestId,
             playbackSpeed = currentPlaybackSpeed,
             aspectRatioMode = _state.value.aspectRatioMode,
             videoQualityMode = preferredVideoQualityMode,
@@ -1394,8 +1676,11 @@ class ExoPlayerEngine @Inject constructor(
                 normalized.contains("decoder failed: c2.android.hevc.decoder") -> {
                 "This stream uses an HEVC/HDR video profile that is not supported on this device."
             }
-
-            else -> rawMessage.ifBlank { "Playback error" }
+            normalized.contains("401") || normalized.contains("403") -> "HTTP authorization error"
+            normalized.contains("404") || normalized.contains("410") -> "HTTP not found error"
+            normalized.contains("timeout") || normalized.contains("timed out") -> "Network timeout"
+            normalized.contains("surface") && normalized.contains("lost") -> "Surface lost"
+            else -> error.errorCodeName.ifBlank { "Playback error" }
         }
     }
 
@@ -1439,4 +1724,115 @@ internal fun shouldOpenPlaybackGate(
     hasVideoTrack -> surfaceReady
     hasAudioTrack -> true
     else -> false
+}
+
+internal fun shouldStartPlaybackImmediatelyOnPlay(
+    hasVideoTrack: Boolean,
+    hasAudioTrack: Boolean,
+    surfaceReady: Boolean
+): Boolean = when {
+    hasVideoTrack -> surfaceReady
+    hasAudioTrack -> true
+    else -> surfaceReady
+}
+
+internal fun shouldRecoverBehindLiveWindow(
+    errorCode: Int,
+    nowMs: Long = 0L,
+    recoveryTimestampsMs: ArrayDeque<Long>? = null,
+    maxRecoveries: Int = 3,
+    windowMs: Long = 30_000L
+): Boolean {
+    if (errorCode != PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) return false
+    val queue = recoveryTimestampsMs ?: return true
+    while (queue.isNotEmpty() && nowMs - queue.first() > windowMs) {
+        queue.removeFirst()
+    }
+    if (queue.size >= maxRecoveries) {
+        return false
+    }
+    queue.addLast(nowMs)
+    return true
+}
+
+internal fun extractHostLowercase(url: String): String {
+    val afterScheme = url.substringAfter("://", "")
+    if (afterScheme.isEmpty()) return ""
+    return afterScheme
+        .substringBefore('/')
+        .substringBefore('?')
+        .substringBefore('#')
+        .substringAfterLast('@')
+        .substringBefore(':')
+        .lowercase(Locale.ROOT)
+        .trim()
+}
+
+internal fun shouldForwardStreamHeadersToSubtitleHost(
+    streamHost: String,
+    subtitleHost: String
+): Boolean {
+    return streamHost.isNotBlank() &&
+        subtitleHost.isNotBlank() &&
+        streamHost.equals(subtitleHost, ignoreCase = true)
+}
+
+internal fun inferSubtitleMimeType(url: String): String {
+    val normalized = url.substringBefore("?").substringBefore("#").lowercase(Locale.ROOT)
+    return when {
+        normalized.endsWith(".vtt") || normalized.endsWith(".webvtt") -> MimeTypes.TEXT_VTT
+        normalized.endsWith(".ssa") || normalized.endsWith(".ass") -> MimeTypes.TEXT_SSA
+        normalized.endsWith(".ttml") || normalized.endsWith(".dfxp") -> MimeTypes.APPLICATION_TTML
+        else -> MimeTypes.APPLICATION_SUBRIP
+    }
+}
+
+internal fun inferSubtitleLanguage(url: String): String? {
+    val path = url.substringBefore("?").substringBefore("#")
+    val fileName = path.substringAfterLast('/')
+    val withoutExt = fileName.substringBeforeLast('.', missingDelimiterValue = "")
+    val candidate = withoutExt.substringAfterLast('.', missingDelimiterValue = "")
+        .lowercase(Locale.ROOT)
+        .trim()
+    return when (candidate) {
+        "tr", "tur", "turkish" -> "tur"
+        "en", "eng", "english" -> "eng"
+        "ar", "ara", "arabic" -> "ara"
+        "de", "deu", "ger", "german" -> "deu"
+        "fr", "fra", "fre", "french" -> "fra"
+        "es", "spa", "spanish" -> "spa"
+        "ru", "rus", "russian" -> "rus"
+        "it", "ita", "italian" -> "ita"
+        "pt", "por", "portuguese" -> "por"
+        else -> candidate.takeIf { it.length in 2..3 && it.all(Char::isLetter) }
+    }
+}
+
+internal fun buildSubtitleConfigurations(
+    subtitleUrls: List<String>
+): List<MediaItem.SubtitleConfiguration> {
+    return subtitleUrls
+        .map(String::trim)
+        .filter(String::isNotBlank)
+        .distinct()
+        .mapIndexed { index, subUrl ->
+            val mimeType = inferSubtitleMimeType(subUrl)
+            val language = inferSubtitleLanguage(subUrl)
+            val displayLabel = language?.let { langCode ->
+                runCatching { Locale.forLanguageTag(langCode).getDisplayLanguage(Locale.getDefault()) }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() && !it.equals(langCode, ignoreCase = true) }
+                    ?.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
+            } ?: language?.uppercase(Locale.ROOT) ?: "External ${index + 1}"
+
+            MediaItem.SubtitleConfiguration.Builder(subUrl.toUri())
+                .setMimeType(mimeType)
+                .apply {
+                    if (language != null) {
+                        setLanguage(language)
+                    }
+                    setLabel(displayLabel)
+                }
+                .build()
+        }
 }

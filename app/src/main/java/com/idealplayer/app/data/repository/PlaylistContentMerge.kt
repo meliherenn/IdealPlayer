@@ -50,7 +50,7 @@ internal fun EpisodeEntity.stableContentKey(): String = when {
     else -> "ep:$seriesId:s$seasonNumber:e$episodeNumber"
 }
 
-private fun ChannelEntity.artworkLookupKeys(): List<String> = buildList {
+internal fun ChannelEntity.artworkLookupKeys(): List<String> = buildList {
     sequenceOf(epgChannelId, name).forEach { value ->
         epgLookupKeys(value)
             // Avoid broad collisions such as a channel whose complete normalized name is
@@ -93,7 +93,7 @@ internal fun List<ChannelEntity>.withInheritedChannelArtwork(
 
 private data class CatalogArtwork(val posterUrl: String = "", val backdropUrl: String = "")
 
-private fun catalogArtworkKey(name: String, year: Int): String? {
+internal fun catalogArtworkKey(name: String, year: Int): String? {
     val (_, titleYear) = StringUtils.extractYearFromTitle(name)
     val normalizedTitle = StringUtils.normalizeTitle(StringUtils.cleanTitleForSearch(name))
     if (normalizedTitle.length < 2) return null
@@ -164,7 +164,8 @@ internal fun List<SeriesEntity>.withInheritedSeriesArtwork(
 
 /** Carry the previous id + favorite/online/last-watched state onto refreshed channels. */
 internal fun List<ChannelEntity>.withPreservedChannelState(
-    existing: Map<String, ChannelEntity>
+    existing: Map<String, ChannelEntity>,
+    inheritArtwork: Boolean = true
 ): List<ChannelEntity> {
     val claimedIds = mutableSetOf<Long>()
     val merged = map { incoming ->
@@ -179,13 +180,14 @@ internal fun List<ChannelEntity>.withPreservedChannelState(
             isOnline = previous.isOnline
         )
     }
-    return merged.withInheritedChannelArtwork(existing.values)
+    return if (inheritArtwork) merged.withInheritedChannelArtwork(existing.values) else merged
 }
 
 /** Carry the previous id + favorite/progress state onto refreshed movies (also backfills addedAt). */
 internal fun List<MovieEntity>.withPreservedMovieState(
     existing: Map<String, MovieEntity>,
-    syncTime: Long
+    syncTime: Long,
+    inheritArtwork: Boolean = true
 ): List<MovieEntity> {
     val claimedIds = mutableSetOf<Long>()
     val merged = map { incoming ->
@@ -221,13 +223,14 @@ internal fun List<MovieEntity>.withPreservedMovieState(
             )
         }
     }
-    return merged.withInheritedMovieArtwork(existing.values)
+    return if (inheritArtwork) merged.withInheritedMovieArtwork(existing.values) else merged
 }
 
 /** Carry the previous id + favorite/last-watched-episode state onto refreshed series. */
 internal fun List<SeriesEntity>.withPreservedSeriesState(
     existing: Map<String, SeriesEntity>,
-    syncTime: Long
+    syncTime: Long,
+    inheritArtwork: Boolean = true
 ): List<SeriesEntity> {
     val claimedIds = mutableSetOf<Long>()
     val merged = map { incoming ->
@@ -241,6 +244,7 @@ internal fun List<SeriesEntity>.withPreservedSeriesState(
                 addedAt = previous.addedAt.takeIf { it > 0L } ?: syncTime,
                 isFavorite = previous.isFavorite,
                 lastWatchedEpisodeId = previous.lastWatchedEpisodeId,
+                episodesRefreshedAt = previous.episodesRefreshedAt,
                 posterUrl = incoming.posterUrl.takeIf(::isUsableArtworkUrl)
                     ?: previous.posterUrl,
                 backdropUrl = incoming.backdropUrl.takeIf(::isUsableArtworkUrl)
@@ -259,7 +263,7 @@ internal fun List<SeriesEntity>.withPreservedSeriesState(
             )
         }
     }
-    return merged.withInheritedSeriesArtwork(existing.values)
+    return if (inheritArtwork) merged.withInheritedSeriesArtwork(existing.values) else merged
 }
 
 /** Carry the previous id + favorite/progress state onto refreshed episodes. */

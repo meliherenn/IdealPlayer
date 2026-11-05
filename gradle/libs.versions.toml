@@ -1,29 +1,29 @@
 [versions]
-agp = "8.7.3"
-kotlin = "2.0.21"
-ksp = "2.0.21-1.0.27"
-hilt = "2.51.1"
-compose-bom = "2024.09.03"
-media3 = "1.5.0"
-room = "2.6.1"
-retrofit = "2.11.0"
-okhttp = "4.12.0"
+agp = "8.12.3"
+kotlin = "2.2.20"
+ksp = "2.2.20-2.0.4"
+hilt = "2.58"
+compose-bom = "2026.06.01"
+media3 = "1.9.4"
+room = "2.8.4"
+retrofit = "3.0.0"
+okhttp = "5.4.0"
 coil = "2.6.0"
-datastore = "1.1.1"
+datastore = "1.2.1"
 timber = "5.0.1"
-kotlinx-serialization = "1.7.3"
+kotlinx-serialization = "1.8.1"
 coroutines = "1.9.0"
-lifecycle = "2.8.6"
-navigation = "2.8.3"
-hilt-navigation-compose = "1.2.0"
-core-ktx = "1.13.1"
-activity-compose = "1.9.2"
+lifecycle = "2.10.0"
+navigation = "2.9.7"
+hilt-navigation-compose = "1.3.0"
+core-ktx = "1.18.0"
+activity-compose = "1.12.4"
 startup = "1.2.0"
 splashscreen = "1.0.1"
-libvlc = "3.7.2"
+libvlc = "3.7.2-idealplayer-remediation.8"
 appcompat = "1.7.1"
-work = "2.10.1"
-hilt-work = "1.2.0"
+work = "2.11.2"
+hilt-work = "1.3.0"
 security-crypto = "1.1.0"
 zxing = "3.5.3"
 
@@ -31,10 +31,14 @@ junit = "4.13.2"
 mockk = "1.13.13"
 turbine = "1.2.0"
 truth = "1.4.4"
-test-runner = "1.6.2"
-test-ext = "1.2.1"
-test-core = "1.6.1"
+test-runner = "1.7.0"
+test-ext = "1.3.0"
+test-core = "1.7.0"
+espresso = "3.7.0"
 robolectric = "4.13"
+benchmark = "1.4.1"
+profileinstaller = "1.4.1"
+uiautomator = "2.4.0"
 
 [libraries]
 # Compose BOM
@@ -101,7 +105,7 @@ media3-exoplayer-dash = { group = "androidx.media3", name = "media3-exoplayer-da
 media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }
 media3-common = { group = "androidx.media3", name = "media3-common", version.ref = "media3" }
 media3-datasource-okhttp = { group = "androidx.media3", name = "media3-datasource-okhttp", version.ref = "media3" }
-media3-ffmpeg-decoder = { group = "org.jellyfin.media3", name = "media3-ffmpeg-decoder", version = "1.5.0+1" }
+media3-ffmpeg-decoder = { group = "org.jellyfin.media3", name = "media3-ffmpeg-decoder", version = "1.9.0+1" }
 
 # Image Loading
 coil = { group = "io.coil-kt", name = "coil-compose", version.ref = "coil" }
@@ -119,9 +123,13 @@ test-runner = { group = "androidx.test", name = "runner", version.ref = "test-ru
 test-ext = { group = "androidx.test.ext", name = "junit", version.ref = "test-ext" }
 compose-ui-test = { group = "androidx.compose.ui", name = "ui-test-junit4" }
 compose-ui-test-manifest = { group = "androidx.compose.ui", name = "ui-test-manifest" }
+espresso-core = { group = "androidx.test.espresso", name = "espresso-core", version.ref = "espresso" }
 room-testing = { group = "androidx.room", name = "room-testing", version.ref = "room" }
 test-core-ktx = { group = "androidx.test", name = "core-ktx", version.ref = "test-core" }
 robolectric = { group = "org.robolectric", name = "robolectric", version.ref = "robolectric" }
+benchmark-macro-junit4 = { group = "androidx.benchmark", name = "benchmark-macro-junit4", version.ref = "benchmark" }
+profileinstaller = { group = "androidx.profileinstaller", name = "profileinstaller", version.ref = "profileinstaller" }
+uiautomator = { group = "androidx.test.uiautomator", name = "uiautomator", version.ref = "uiautomator" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
@@ -130,3 +138,5 @@ kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "ko
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
+android-test = { id = "com.android.test", version.ref = "agp" }
+androidx-baselineprofile = { id = "androidx.baselineprofile", version.ref = "benchmark" }

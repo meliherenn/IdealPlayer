@@ -28,7 +28,9 @@ import com.idealplayer.app.core.designsystem.theme.A2Shape
 import com.idealplayer.app.core.designsystem.theme.A2Spacing
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
 import com.idealplayer.app.core.designsystem.theme.LocalIdealPlayerDimens
-import com.idealplayer.app.core.security.ParentalControlManager
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.idealplayer.app.core.security.normalizeCategory
 import com.idealplayer.app.ui.components.rememberTvFocusVisualState
 import com.idealplayer.app.ui.components.a2.A2ActionButton
 import com.idealplayer.app.ui.components.a2.A2ActionVariant
@@ -45,19 +47,26 @@ import com.idealplayer.app.ui.components.a2.A2SelectorSettingRow
 
 @Composable
 fun ParentalControlSection(
-    parentalControlManager: ParentalControlManager,
-    isTv: Boolean
+    isTv: Boolean,
+    viewModel: ParentalControlViewModel = hiltViewModel()
 ) {
-    // Observed state — re-read on each recomposition triggered by refresh key
-    var refreshKey by remember { mutableIntStateOf(0) }
-    val isPinSet by remember(refreshKey) { mutableStateOf(parentalControlManager.isPinSet) }
-    val isChildLock by remember(refreshKey) { mutableStateOf(parentalControlManager.isChildLockEnabled) }
-    val whitelistCategories by remember(refreshKey) { mutableStateOf(parentalControlManager.getWhitelistedCategories()) }
+    val policy by viewModel.policy.collectAsStateWithLifecycle()
+    val categories by viewModel.categories.collectAsStateWithLifecycle()
+    val busy by viewModel.busy.collectAsStateWithLifecycle()
+    val failed by viewModel.failed.collectAsStateWithLifecycle()
+    if (!policy.ready) {
+        Text(stringResource(R.string.a2_parental_storage_unavailable))
+        return
+    }
+    val isPinSet = policy.isPinSet
+    val isChildLock = policy.enabled
+    val whitelistCategories = policy.allowedCategories
+    DisposableEffect(viewModel) { onDispose { viewModel.finishAdministration() } }
 
     // Dialog states
     var showSetPinDialog by remember { mutableStateOf(false) }
     var showVerifyPinDialog by remember { mutableStateOf(false) }
-    var verifyPinPurpose by remember { mutableStateOf(VerifyPurpose.TOGGLE_LOCK) }
+    var verifyPinPurpose by remember { mutableStateOf(ParentalAdminAction.TOGGLE_LOCK) }
     var showCategorySheet by remember { mutableStateOf(false) }
     var showClearPinDialog by remember { mutableStateOf(false) }
     val childLockFocusRequester = remember { FocusRequester() }
@@ -109,7 +118,7 @@ fun ParentalControlSection(
                 if (!isPinSet) {
                     showSetPinDialog = true
                 } else {
-                    verifyPinPurpose = VerifyPurpose.TOGGLE_LOCK
+                    verifyPinPurpose = ParentalAdminAction.TOGGLE_LOCK
                     showVerifyPinDialog = true
                 }
             },
@@ -136,7 +145,8 @@ fun ParentalControlSection(
                 focusRequester = pinActionFocusRequester,
                 onClick = {
                     restoreFocusTarget = ParentalFocusTarget.PIN_ACTION
-                    showSetPinDialog = true
+                    verifyPinPurpose = ParentalAdminAction.CHANGE_PIN
+                    showVerifyPinDialog = true
                 }
             )
             ParentalActionRow(
@@ -171,66 +181,75 @@ fun ParentalControlSection(
                 stringResource(R.string.a2_no_categories_selected)
             } else {
                 whitelistCategories.joinToString(", ") { category ->
-                    categoryLabels[category.lowercase()] ?: category
+                    categoryLabels[normalizeCategory(category)] ?: category
                 }
             },
             isTv = isTv,
             focusRequester = categoryFocusRequester,
             onClick = {
                 restoreFocusTarget = ParentalFocusTarget.CATEGORIES
-                showCategorySheet = true
+                if (isPinSet) {
+                    verifyPinPurpose = ParentalAdminAction.CATEGORIES
+                    showVerifyPinDialog = true
+                } else {
+                    showSetPinDialog = true
+                }
             }
         )
     }
 
     // ── Dialogs / Sheets ─────────────────────────────────────────────────────
 
+    if (failed && !showVerifyPinDialog && !showSetPinDialog) {
+        Text(stringResource(R.string.a2_parental_auth_required), color = MaterialTheme.colorScheme.error)
+    }
+
     if (showSetPinDialog) {
         SetPinDialog(
             isTv = isTv,
+            busy = busy,
+            failed = failed,
             onConfirm = { newPin ->
-                parentalControlManager.setPin(newPin)
-                refreshKey++
-                showSetPinDialog = false
+                viewModel.setPin(newPin) { ok ->
+                    if (ok) {
+                        showSetPinDialog = false
+                        viewModel.finishAdministration()
+                    }
+                }
             },
-            onDismiss = { showSetPinDialog = false }
+            onDismiss = { showSetPinDialog = false; viewModel.finishAdministration() }
         )
     }
 
     if (showVerifyPinDialog) {
         VerifyPinDialog(
             isTv = isTv,
+            busy = busy,
             title = when (verifyPinPurpose) {
-                VerifyPurpose.TOGGLE_LOCK -> stringResource(
-                    if (isChildLock) {
-                        R.string.a2_verify_pin_disable_lock
-                    } else {
-                        R.string.a2_verify_pin_enable_lock
-                    }
+                ParentalAdminAction.TOGGLE_LOCK -> stringResource(
+                    if (isChildLock) R.string.a2_verify_pin_disable_lock else R.string.a2_verify_pin_enable_lock
                 )
-                VerifyPurpose.CLEAR_PIN -> stringResource(R.string.a2_verify_pin_delete)
+                ParentalAdminAction.CLEAR_PIN -> stringResource(R.string.a2_verify_pin_delete)
+                ParentalAdminAction.CHANGE_PIN, ParentalAdminAction.CATEGORIES -> stringResource(R.string.a2_verify_pin_admin)
             },
-            onVerify = { pin ->
-                val ok = parentalControlManager.verifyPin(pin)
-                if (ok) {
-                    when (verifyPinPurpose) {
-                        VerifyPurpose.TOGGLE_LOCK -> {
-                            parentalControlManager.setChildLock(!isChildLock)
-                            refreshKey++
-                        }
-                        VerifyPurpose.CLEAR_PIN -> {
-                            parentalControlManager.clearPin()
-                            // Deleting the PIN removes the focused Delete row from composition.
-                            // Restore the replacement "Set PIN" action instead of requesting a
-                            // stale requester after the dialog closes.
-                            restoreFocusTarget = ParentalFocusTarget.PIN_ACTION
-                            refreshKey++
+            onVerify = { pin, complete ->
+                viewModel.verify(pin, verifyPinPurpose) { ok ->
+                    if (ok) {
+                        showVerifyPinDialog = false
+                        when (verifyPinPurpose) {
+                            ParentalAdminAction.CHANGE_PIN -> showSetPinDialog = true
+                            ParentalAdminAction.CATEGORIES -> showCategorySheet = true
+                            ParentalAdminAction.CLEAR_PIN -> {
+                                restoreFocusTarget = ParentalFocusTarget.PIN_ACTION
+                                viewModel.finishAdministration()
+                            }
+                            ParentalAdminAction.TOGGLE_LOCK -> viewModel.finishAdministration()
                         }
                     }
+                    complete(ok)
                 }
-                ok
             },
-            onDismiss = { showVerifyPinDialog = false }
+            onDismiss = { showVerifyPinDialog = false; viewModel.finishAdministration() }
         )
     }
 
@@ -269,7 +288,7 @@ fun ParentalControlSection(
                             text = stringResource(R.string.a2_action_yes_delete),
                             onClick = {
                                 showClearPinDialog = false
-                                verifyPinPurpose = VerifyPurpose.CLEAR_PIN
+                                verifyPinPurpose = ParentalAdminAction.CLEAR_PIN
                                 showVerifyPinDialog = true
                             },
                             variant = A2ActionVariant.Destructive,
@@ -284,19 +303,17 @@ fun ParentalControlSection(
     if (showCategorySheet) {
         CategoryWhitelistSheet(
             isTv = isTv,
+            categories = categories,
             whitelisted = whitelistCategories,
-            onToggle = { cat, allowed ->
-                if (allowed) parentalControlManager.addToWhitelist(cat)
-                else parentalControlManager.removeFromWhitelist(cat)
-                refreshKey++
-            },
-            onDismiss = { showCategorySheet = false }
+            busy = busy,
+            failed = failed,
+            onToggle = viewModel::setCategoryAllowed,
+            onDismiss = { showCategorySheet = false; viewModel.finishAdministration() }
         )
     }
 }
 
 // ─── PIN purpose enum ────────────────────────────────────────────────────────
-private enum class VerifyPurpose { TOGGLE_LOCK, CLEAR_PIN }
 
 private enum class ParentalFocusTarget { CHILD_LOCK, PIN_ACTION, DELETE_PIN, CATEGORIES }
 
@@ -304,6 +321,8 @@ private enum class ParentalFocusTarget { CHILD_LOCK, PIN_ACTION, DELETE_PIN, CAT
 @Composable
 private fun SetPinDialog(
     isTv: Boolean,
+    busy: Boolean,
+    failed: Boolean,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -355,7 +374,7 @@ private fun SetPinDialog(
                         confirmPin.length,
                         confirmPin.length
                     ),
-                    errorMessage = error?.takeIf { pin.length == 4 },
+                    errorMessage = if (failed) stringResource(R.string.a2_parental_auth_required) else error?.takeIf { pin.length == 4 },
                     modifier = Modifier.fillMaxWidth()
                 )
             },
@@ -379,7 +398,7 @@ private fun SetPinDialog(
                                 else -> onConfirm(pin)
                             }
                         },
-                        enabled = pin.length == 4 && confirmPin.length == 4,
+                        enabled = !busy && pin.length == 4 && confirmPin.length == 4,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -396,8 +415,9 @@ private fun SetPinDialog(
 @Composable
 private fun VerifyPinDialog(
     isTv: Boolean,
+    busy: Boolean,
     title: String,
-    onVerify: (String) -> Boolean,
+    onVerify: (String, (Boolean) -> Unit) -> Unit,
     onDismiss: () -> Unit
 ) {
     var pin by remember { mutableStateOf("") }
@@ -421,39 +441,37 @@ private fun VerifyPinDialog(
         errorMessage = if (error) stringResource(R.string.a2_incorrect_pin) else null,
         confirmLabel = stringResource(R.string.a2_action_verify),
         dismissLabel = stringResource(R.string.cancel),
-        confirmEnabled = pin.length == 4,
+        confirmEnabled = !busy && pin.length == 4,
         stateDescription = title,
         onConfirm = {
-            val ok = onVerify(pin)
-            if (ok) onDismiss() else error = true
+            onVerify(pin) { ok -> if (!ok) error = true }
         },
         onDismiss = onDismiss
     )
 }
 
 // ─── Category Whitelist Bottom Sheet ─────────────────────────────────────────
-private val DEFAULT_CATEGORIES = listOf(
-    "Haber", "Spor", "Belgesel", "Çocuk", "Eğitim", "Müzik", "Film", "Dizi", "Genel"
-)
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalComposeUiApi::class)
 @Composable
 private fun CategoryWhitelistSheet(
     isTv: Boolean,
+    categories: List<String>,
     whitelisted: Set<String>,
+    busy: Boolean,
+    failed: Boolean,
     onToggle: (String, Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     val dimens = LocalIdealPlayerDimens.current
     val categoryLabels = localizedCategoryLabels()
-    val categoryRequesters = remember {
-        DEFAULT_CATEGORIES.associateWith { FocusRequester() }
+    val categoryRequesters = remember(categories) {
+        categories.associateWith { FocusRequester() }
     }
 
-    LaunchedEffect(isTv) {
+    LaunchedEffect(isTv, categories) {
         if (isTv) {
             withFrameNanos { }
-            categoryRequesters[DEFAULT_CATEGORIES.firstOrNull()]?.let { requester ->
+            categoryRequesters[categories.firstOrNull()]?.let { requester ->
                 runCatching { requester.requestFocus() }
             }
         }
@@ -463,6 +481,8 @@ private fun CategoryWhitelistSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 32.dp)
         ) {
@@ -480,8 +500,11 @@ private fun CategoryWhitelistSheet(
                 color = IdealPlayerColors.TextTertiary,
                 modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
             )
-            DEFAULT_CATEGORIES.forEachIndexed { index, cat ->
-                val isAllowed = whitelisted.contains(cat.lowercase())
+            if (failed) Text(stringResource(R.string.a2_parental_auth_required), color = MaterialTheme.colorScheme.error)
+            if (categories.isEmpty()) Text(stringResource(R.string.a2_no_categories_selected))
+            categories.forEachIndexed { index, cat ->
+                key(cat) {
+                val isAllowed = whitelisted.contains(normalizeCategory(cat))
                 val interactionSource = remember(cat) { MutableInteractionSource() }
                 val isFocused by interactionSource.collectIsFocusedAsState()
                 val focusState = rememberTvFocusVisualState(
@@ -514,10 +537,10 @@ private fun CategoryWhitelistSheet(
                                 Modifier
                                     .focusRequester(categoryRequesters.getValue(cat))
                                     .focusProperties {
-                                        up = DEFAULT_CATEGORIES.getOrNull(index - 1)
+                                        up = categories.getOrNull(index - 1)
                                             ?.let(categoryRequesters::getValue)
                                             ?: FocusRequester.Cancel
-                                        down = DEFAULT_CATEGORIES.getOrNull(index + 1)
+                                        down = categories.getOrNull(index + 1)
                                             ?.let(categoryRequesters::getValue)
                                             ?: FocusRequester.Cancel
                                     }
@@ -526,6 +549,7 @@ private fun CategoryWhitelistSheet(
                             }
                         )
                         .clickable(
+                            enabled = !busy,
                             interactionSource = interactionSource,
                             indication = LocalIndication.current
                         ) { onToggle(cat, !isAllowed) }
@@ -534,7 +558,7 @@ private fun CategoryWhitelistSheet(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        categoryLabels[cat.lowercase()] ?: cat,
+                        categoryLabels[normalizeCategory(cat)] ?: cat,
                         style = MaterialTheme.typography.bodyMedium,
                         color = IdealPlayerColors.TextPrimary
                     )
@@ -549,6 +573,7 @@ private fun CategoryWhitelistSheet(
                             uncheckedColor = IdealPlayerColors.TextSecondary
                         )
                     )
+                }
                 }
             }
         }

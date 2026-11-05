@@ -7,7 +7,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Density
+import kotlin.math.roundToInt
 
 internal const val A2_TV_COMFORTABLE_WIDTH_UNITS = 1536f
 
@@ -54,6 +56,10 @@ fun IdealPlayerTheme(
 ) {
     val config = LocalConfiguration.current
     val systemDensity = LocalDensity.current
+    val systemWindowWidthPx = LocalWindowInfo.current.containerSize.width
+    val systemScreenWidthDp = remember(systemWindowWidthPx, systemDensity.density) {
+        (systemWindowWidthPx / systemDensity.density).roundToInt()
+    }
     val platformTheme = remember(isTv, config.smallestScreenWidthDp) {
         when {
             isTv -> TvDimens to TvIdealPlayerTypography
@@ -63,14 +69,14 @@ fun IdealPlayerTheme(
     }
     val contentDensity = remember(
         isTv,
-        config.screenWidthDp,
+        systemScreenWidthDp,
         systemDensity.density,
         systemDensity.fontScale
     ) {
         if (isTv) {
             Density(
                 density = a2TvDesignDensity(
-                    systemScreenWidthDp = config.screenWidthDp,
+                    systemScreenWidthDp = systemScreenWidthDp,
                     systemDensity = systemDensity.density
                 ),
                 fontScale = systemDensity.fontScale

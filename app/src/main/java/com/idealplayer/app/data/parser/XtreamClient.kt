@@ -1,6 +1,7 @@
 package com.idealplayer.app.data.parser
 
 import com.idealplayer.app.core.common.Constants
+import com.idealplayer.app.core.common.buildXtreamPathUrl
 import com.idealplayer.app.core.common.normalizeRemoteArtworkUrl
 import com.idealplayer.app.core.common.rethrowIfCancellation
 import com.idealplayer.app.core.database.*
@@ -8,6 +9,7 @@ import com.idealplayer.app.core.model.Channel
 import com.idealplayer.app.core.model.ContentType
 import com.idealplayer.app.core.network.XtreamApi
 import com.idealplayer.app.core.network.dto.*
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.Json
@@ -32,8 +34,7 @@ class XtreamClient @Inject constructor(
     }
 
     private fun buildApiUrl(serverUrl: String): String {
-        val base = serverUrl.trimEnd('/')
-        return "$base${Constants.XTREAM_API_PATH}"
+        return buildXtreamPathUrl(serverUrl, Constants.XTREAM_API_PATH.trim('/'))
     }
 
     private fun buildStreamUrl(
@@ -44,7 +45,6 @@ class XtreamClient @Inject constructor(
         streamId: String,
         extension: String? = null
     ): String {
-        val base = serverUrl.trimEnd('/')
         val normalizedExtension = extension
             ?.trim()
             ?.trimStart('.')
@@ -55,14 +55,15 @@ class XtreamClient @Inject constructor(
             return normalizedStreamId
         }
 
-        return if (
+        val fileName = if (
             normalizedExtension != null &&
             !normalizedStreamId.endsWith(".$normalizedExtension", ignoreCase = true)
         ) {
-            "$base/$pathSegment/$username/$password/$normalizedStreamId.$normalizedExtension"
+            "$normalizedStreamId.$normalizedExtension"
         } else {
-            "$base/$pathSegment/$username/$password/$normalizedStreamId"
+            normalizedStreamId
         }
+        return buildXtreamPathUrl(serverUrl, pathSegment, username, password, fileName)
     }
 
     suspend fun authenticate(serverUrl: String, username: String, password: String): Result<XtreamAuthResponse> {
@@ -81,178 +82,164 @@ class XtreamClient @Inject constructor(
         }
     }
 
-    suspend fun loadContent(
+    suspend fun loadContentStreaming(
         serverUrl: String,
         username: String,
         password: String,
-        playlistId: Long
-    ): XtreamContentResult {
-        require(serverUrl.isNotBlank()) { "Xtream server URL is required" }
-        require(username.isNotBlank()) { "Xtream username is required" }
-        require(password.isNotBlank()) { "Xtream password is required" }
-
-        // Some Xtream panels do not reliably accept catalog actions until player_api.php has
-        // authenticated the credentials once. Always validate the exact values entered on the
-        // first save instead of letting an unauthenticated empty catalog look like success.
+        playlistId: Long,
+        sink: XtreamStreamingSink,
+        batchSize: Int = 500,
+        cancellationCheck: () -> Unit = {}
+    ): Set<XtreamContentSection> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        require(serverUrl.isNotBlank() && username.isNotBlank() && password.isNotBlank()) { "Xtream credentials are required" }
+        require(batchSize in 1..500)
+        val job = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
+        val checkActive = { job?.ensureActive(); cancellationCheck() }
         val authentication = authenticate(serverUrl, username, password).getOrThrow()
+        val extension = preferredLiveExtension(authentication.userInfo?.allowedOutputFormats.orEmpty())
         val url = buildApiUrl(serverUrl)
-        val channels = mutableListOf<ChannelEntity>()
-        val movies = mutableListOf<MovieEntity>()
-        val series = mutableListOf<SeriesEntity>()
-        val categories = mutableListOf<CategoryEntity>()
-        val loadedSections = mutableSetOf(XtreamContentSection.LIVE)
-        val liveExtension = preferredLiveExtension(
-            authentication.userInfo?.allowedOutputFormats.orEmpty()
+        val loaded = mutableSetOf<XtreamContentSection>()
+        val sinkLock = Any()
+
+        data class LoadedCategories(
+            val names: Map<String, String>,
+            val rows: List<CategoryEntity>
         )
 
-        // Live TV is the required Xtream surface. VOD and series are optional: a number of
-        // live-only panels explicitly reject those actions. Only known "unsupported action"
-        // HTTP responses are treated as absent; transport and server failures still abort the
-        // refresh so a transient error cannot replace a persisted catalog with a partial one.
-        val (liveCategories, liveStreams) = coroutineScope {
-            val categoriesRequest = async {
-                api.getLiveCategories(url, username, password)
-            }
-            val streamsRequest = async {
-                api.getLiveStreams(url, username, password)
-            }
-            categoriesRequest.await() to streamsRequest.await()
-        }
-        categories.addAll(liveCategories.map {
-            CategoryEntity(
-                playlistId = playlistId,
-                categoryId = it.categoryId.toIntOrNull() ?: 0,
-                name = it.categoryName,
-                contentType = ContentType.LIVE.name,
-                parentId = it.parentId
-            )
-        })
-        val liveCategoryNames = liveCategories.associate { it.categoryId to it.categoryName }
-
-        channels.addAll(liveStreams.mapIndexed { index, stream ->
-            val categoryName = liveCategoryNames[stream.categoryId].orEmpty()
-            ChannelEntity(
-                playlistId = playlistId,
-                streamId = stream.streamId,
-                name = stream.name,
-                logoUrl = normalizeRemoteArtworkUrl(serverUrl, stream.streamIcon),
-                groupTitle = categoryName,
-                streamUrl = buildStreamUrl(
-                    serverUrl,
-                    "live",
-                    username,
-                    password,
-                    stream.streamId.toString(),
-                    liveExtension
-                ),
-                epgChannelId = stream.epgChannelId ?: "",
-                catchupSource = if (stream.tvArchive > 0) "xtream" else "",
-                sortOrder = index
-            )
-        })
-
-        val vodCategories = loadOptionalCatalogSection("VOD categories") {
-            api.getVodCategories(url, username, password)
-        }
-        val vodStreams = vodCategories?.let {
-            loadOptionalCatalogSection("VOD streams") {
-                api.getVodStreams(url, username, password)
-            }
-        }
-        if (vodCategories != null && vodStreams != null) {
-            val vodCategoryNames = vodCategories.associate { it.categoryId to it.categoryName }
-            categories.addAll(vodCategories.map {
-                CategoryEntity(
-                    playlistId = playlistId,
-                    categoryId = it.categoryId.toIntOrNull() ?: 0,
-                    name = it.categoryName,
-                    contentType = ContentType.MOVIE.name,
-                    parentId = it.parentId
+        suspend fun loadCategoriesFor(
+            type: ContentType,
+            categoryAction: String,
+            required: Boolean
+        ): LoadedCategories? {
+            val categories = if (required) api.getCatalog(url, username, password, categoryAction)
+                else loadOptionalCatalogSection(categoryAction) { api.getCatalog(url, username, password, categoryAction) }
+            if (categories == null) return null
+            val names = LinkedHashMap<String, String>()
+            val categoryRows = ArrayList<CategoryEntity>()
+            json.readCatalogArray(categories, XtreamCategory.serializer(), checkActive) { category ->
+                check(categoryRows.size < 10_000) { "Catalog exceeds the category limit" }
+                names[category.categoryId] = category.categoryName
+                categoryRows += CategoryEntity(
+                    playlistId = playlistId, categoryId = category.categoryId.toIntOrNull() ?: 0,
+                    name = category.categoryName, contentType = type.name, parentId = category.parentId
                 )
-            })
-            movies.addAll(vodStreams.mapIndexed { index, stream ->
-                val categoryName = vodCategoryNames[stream.categoryId].orEmpty()
-                MovieEntity(
-                    playlistId = playlistId,
-                    streamId = stream.streamId,
-                    name = stream.name,
-                    posterUrl = normalizeRemoteArtworkUrl(serverUrl, stream.streamIcon),
-                    streamUrl = buildStreamUrl(
-                        serverUrl = serverUrl,
-                        pathSegment = "movie",
-                        username = username,
-                        password = password,
-                        streamId = stream.streamId.toString(),
-                        extension = stream.containerExtension
-                    ),
-                    genre = stream.genre,
-                    plot = stream.plot,
-                    cast = stream.cast,
-                    director = stream.director,
-                    releaseDate = stream.releaseDate,
-                    year = stream.year.toIntOrNull() ?: 0,
-                    rating = stream.rating.toDoubleOrNull() ?: (stream.rating5based * 2),
-                    containerExtension = stream.containerExtension,
-                    categoryId = stream.categoryId.toIntOrNull() ?: 0,
-                    categoryName = categoryName,
-                    tmdbId = stream.tmdbId?.toIntOrNull() ?: 0,
-                    duration = stream.episodeRunTime.toIntOrNull() ?: 0,
-                    sourceOrder = index
-                )
-            })
-            loadedSections += XtreamContentSection.MOVIES
+            }
+            return LoadedCategories(names, categoryRows)
         }
 
-        val seriesCategories = loadOptionalCatalogSection("Series categories") {
-            api.getSeriesCategories(url, username, password)
-        }
-        val seriesStreams = seriesCategories?.let {
-            loadOptionalCatalogSection("Series streams") {
-                api.getSeriesStreams(url, username, password)
+        suspend fun <T, R> streamSection(
+            loadedCategories: LoadedCategories?,
+            streamAction: String,
+            serializer: kotlinx.serialization.DeserializationStrategy<T>,
+            required: Boolean = false,
+            convert: (T, Map<String, String>, Int) -> R,
+            publish: (List<R>) -> Unit
+        ): Boolean {
+            if (loadedCategories == null) return false
+            val streams = if (required) api.getCatalog(url, username, password, streamAction)
+                else loadOptionalCatalogSection(streamAction) { api.getCatalog(url, username, password, streamAction) }
+            if (streams == null) return false
+            val batch = ArrayList<R>(batchSize)
+            var index = 0
+            json.readCatalogArray(streams, serializer, checkActive) { item ->
+                batch += convert(item, loadedCategories.names, index++)
+                if (batch.size == batchSize) {
+                    val snapshot = batch.toList()
+                    batch.clear()
+                    synchronized(sinkLock) { publish(snapshot) }
+                }
             }
-        }
-        if (seriesCategories != null && seriesStreams != null) {
-            val seriesCategoryNames = seriesCategories.associate { it.categoryId to it.categoryName }
-            categories.addAll(seriesCategories.map {
-                CategoryEntity(
-                    playlistId = playlistId,
-                    categoryId = it.categoryId.toIntOrNull() ?: 0,
-                    name = it.categoryName,
-                    contentType = ContentType.SERIES.name,
-                    parentId = it.parentId
-                )
-            })
-            series.addAll(seriesStreams.mapIndexed { index, stream ->
-                val categoryName = seriesCategoryNames[stream.categoryId].orEmpty()
-                SeriesEntity(
-                    playlistId = playlistId,
-                    seriesId = stream.seriesId,
-                    name = stream.name,
-                    posterUrl = normalizeRemoteArtworkUrl(serverUrl, stream.cover),
-                    backdropUrl = normalizeRemoteArtworkUrl(serverUrl, stream.backdropPath?.firstOrNull().orEmpty()),
-                    genre = stream.genre,
-                    plot = stream.plot,
-                    cast = stream.cast,
-                    director = stream.director,
-                    releaseDate = stream.releaseDate,
-                    year = stream.year.toIntOrNull() ?: 0,
-                    rating = stream.rating.toDoubleOrNull() ?: (stream.rating5based * 2),
-                    categoryId = stream.categoryId.toIntOrNull() ?: 0,
-                    categoryName = categoryName,
-                    tmdbId = stream.tmdbId?.toIntOrNull() ?: 0,
-                    sourceOrder = index
-                )
-            })
-            loadedSections += XtreamContentSection.SERIES
+            if (batch.isNotEmpty()) {
+                val snapshot = batch.toList()
+                batch.clear()
+                synchronized(sinkLock) { publish(snapshot) }
+            }
+            // An unsupported stream endpoint must leave both its old content and categories intact.
+            loadedCategories.rows.chunked(batchSize).forEach { chunk ->
+                synchronized(sinkLock) { sink.onCategories(chunk) }
+            }
+            return true
         }
 
-        return XtreamContentResult(
-            channels = channels,
-            movies = movies,
-            series = series,
-            categories = categories,
-            loadedSections = loadedSections
-        )
+        // Phase 1: Fetch and parse Live, VOD, and Series category lists in parallel.
+        val (liveCategories, vodCategories, seriesCategories) = coroutineScope {
+            val liveDeferred = async { loadCategoriesFor(ContentType.LIVE, "get_live_categories", required = true) }
+            val vodDeferred = async { loadCategoriesFor(ContentType.MOVIE, "get_vod_categories", required = false) }
+            val seriesDeferred = async { loadCategoriesFor(ContentType.SERIES, "get_series_categories", required = false) }
+            Triple(liveDeferred.await(), vodDeferred.await(), seriesDeferred.await())
+        }
+
+        // Phase 2: Stream and stage Live, VOD, and Series catalogs in parallel with serialized sink batches.
+        val (liveLoaded, vodLoaded, seriesLoaded) = coroutineScope {
+            val liveDeferred = async {
+                streamSection(
+                    loadedCategories = liveCategories,
+                    streamAction = "get_live_streams",
+                    serializer = XtreamLiveStream.serializer(),
+                    required = true,
+                    convert = { stream, names, index ->
+                        ChannelEntity(
+                            playlistId = playlistId, streamId = stream.streamId, name = stream.name,
+                            logoUrl = normalizeRemoteArtworkUrl(serverUrl, stream.streamIcon),
+                            groupTitle = names[stream.categoryId].orEmpty(),
+                            streamUrl = buildStreamUrl(serverUrl, "live", username, password, stream.streamId.toString(), extension),
+                            epgChannelId = stream.epgChannelId.orEmpty(), catchupSource = if (stream.tvArchive > 0) "xtream" else "",
+                            sortOrder = index
+                        )
+                    },
+                    publish = sink::onChannels
+                )
+            }
+            val vodDeferred = async {
+                streamSection(
+                    loadedCategories = vodCategories,
+                    streamAction = "get_vod_streams",
+                    serializer = XtreamVodStream.serializer(),
+                    required = false,
+                    convert = { stream, names, index ->
+                        MovieEntity(
+                            playlistId = playlistId, streamId = stream.streamId, name = stream.name,
+                            posterUrl = normalizeRemoteArtworkUrl(serverUrl, stream.streamIcon),
+                            streamUrl = buildStreamUrl(serverUrl, "movie", username, password, stream.streamId.toString(), stream.containerExtension),
+                            genre = stream.genre, plot = stream.plot, cast = stream.cast, director = stream.director,
+                            releaseDate = stream.releaseDate, year = stream.year.toIntOrNull() ?: 0,
+                            rating = stream.rating.toDoubleOrNull() ?: (stream.rating5based * 2),
+                            containerExtension = stream.containerExtension, categoryId = stream.categoryId.toIntOrNull() ?: 0,
+                            categoryName = names[stream.categoryId].orEmpty(), tmdbId = stream.tmdbId?.toIntOrNull() ?: 0,
+                            duration = stream.episodeRunTime.toIntOrNull() ?: 0, sourceOrder = index
+                        )
+                    },
+                    publish = sink::onMovies
+                )
+            }
+            val seriesDeferred = async {
+                streamSection(
+                    loadedCategories = seriesCategories,
+                    streamAction = "get_series",
+                    serializer = XtreamSeriesStream.serializer(),
+                    required = false,
+                    convert = { stream, names, index ->
+                        SeriesEntity(
+                            playlistId = playlistId, seriesId = stream.seriesId, name = stream.name,
+                            posterUrl = normalizeRemoteArtworkUrl(serverUrl, stream.cover),
+                            backdropUrl = normalizeRemoteArtworkUrl(serverUrl, stream.backdropPath?.firstOrNull().orEmpty()),
+                            genre = stream.genre, plot = stream.plot, cast = stream.cast, director = stream.director,
+                            releaseDate = stream.releaseDate, year = stream.year.toIntOrNull() ?: 0,
+                            rating = stream.rating.toDoubleOrNull() ?: (stream.rating5based * 2),
+                            categoryId = stream.categoryId.toIntOrNull() ?: 0, categoryName = names[stream.categoryId].orEmpty(),
+                            tmdbId = stream.tmdbId?.toIntOrNull() ?: 0, sourceOrder = index
+                        )
+                    },
+                    publish = sink::onSeries
+                )
+            }
+            Triple(liveDeferred.await(), vodDeferred.await(), seriesDeferred.await())
+        }
+
+        if (liveLoaded) loaded += XtreamContentSection.LIVE
+        if (vodLoaded) loaded += XtreamContentSection.MOVIES
+        if (seriesLoaded) loaded += XtreamContentSection.SERIES
+        loaded
     }
 
     private fun preferredLiveExtension(allowedOutputFormats: List<String>): String {
@@ -291,6 +278,7 @@ class XtreamClient @Inject constructor(
         return try {
             val url = buildApiUrl(serverUrl)
             val info = api.getSeriesInfo(url, username, password, seriesId = seriesId)
+            check(info.episodes is JsonObject || info.episodes is JsonArray) { "Invalid episode document" }
             val episodes = mutableListOf<EpisodeEntity>()
             parseSeriesEpisodes(info.episodes).forEach { (seasonKey, episodeList) ->
                 val seasonNum = seasonKey.toIntOrNull()
@@ -312,6 +300,7 @@ class XtreamClient @Inject constructor(
                         )
                     episodes.add(
                         EpisodeEntity(
+                            sourceEpisodeId = episode.id,
                             seriesId = dbSeriesId,
                             seasonNumber = seasonNum,
                             episodeNumber = episodeNumber,
@@ -330,7 +319,7 @@ class XtreamClient @Inject constructor(
         } catch (e: Exception) {
             e.rethrowIfCancellation()
             logRequestFailure("Series episode loading", e)
-            emptyList()
+            throw e
         }
     }
 
@@ -646,4 +635,11 @@ private fun parseDurationMinutes(value: String): Int {
         1 -> parts[0]
         else -> 0
     }
+}
+
+interface XtreamStreamingSink {
+    fun onChannels(channels: List<ChannelEntity>)
+    fun onMovies(movies: List<MovieEntity>)
+    fun onSeries(series: List<SeriesEntity>)
+    fun onCategories(categories: List<CategoryEntity>)
 }

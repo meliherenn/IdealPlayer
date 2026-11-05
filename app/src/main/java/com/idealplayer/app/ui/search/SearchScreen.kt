@@ -1,22 +1,38 @@
 package com.idealplayer.app.ui.search
 
+import android.app.Activity
+import android.content.Intent
 import android.os.SystemClock
+import android.speech.RecognizerIntent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -79,7 +95,7 @@ class SearchViewModel @Inject constructor(
 
     private val _queryFlow = MutableStateFlow("")
     private val _filterFlow = MutableStateFlow<ContentType?>(null)
-    private val activePlaylist = playlistRepository.getActivePlaylist()
+    private val activePlaylist = playlistRepository.getActivePlaylistSummary()
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     init {
@@ -90,11 +106,13 @@ class SearchViewModel @Inject constructor(
                     .map { it.trim() }
                     .distinctUntilChanged(),
                 _filterFlow,
-                activePlaylist
-            ) { query, filter, playlist ->
+                activePlaylist,
+                contentRepository.accessChanges
+            ) { query, filter, playlist, _ ->
                 SearchRequest(query = query, filter = filter, playlistId = playlist?.id)
             }
                 .collectLatest { request ->
+                    _state.update { it.copy(results = emptyList()) }
                     if (request.query.length >= MIN_SEARCH_QUERY_LENGTH && request.playlistId != null) {
                         performSearch(request.query, request.filter, request.playlistId)
                     } else {
@@ -254,67 +272,120 @@ fun SearchScreen(
             onToggle = { isDrawerExpanded = !isDrawerExpanded },
             onNavigate = onNavigate
         ) {
-            TvSearchContent(state, viewModel, onContentClick, onPlayContent)
+            TvSearchContent(state, viewModel::updateQuery, viewModel::setFilter, onContentClick, onPlayContent)
         }
     } else {
-        MobileSearchContent(state, viewModel, onContentClick, onPlayContent)
+        MobileSearchContent(state, viewModel::updateQuery, viewModel::setFilter, onContentClick, onPlayContent)
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TvSearchContent(
+internal fun TvSearchContent(
     state: SearchState,
-    viewModel: SearchViewModel,
+    onQueryChange: (String) -> Unit,
+    onFilterChange: (ContentType?) -> Unit,
     onContentClick: (Long, String) -> Unit,
     onPlayContent: (String, String, Long, String) -> Unit
 ) {
     val dimens = LocalIdealPlayerDimens.current
+    val context = LocalContext.current
     val searchFocusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    var searchFieldFocused by remember { mutableStateOf(false) }
+    val imeVisible = WindowInsets.isImeVisible
+    val voiceSearchIntent = remember {
+        Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+    }
+    val voiceSearchAvailable = remember(context, voiceSearchIntent) {
+        voiceSearchIntent.resolveActivity(context.packageManager) != null
+    }
+    val voiceSearchLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull()
+                ?.trim()
+                ?.takeIf(String::isNotBlank)
+                ?.let(onQueryChange)
+        }
+        runCatching { searchFocusRequester.requestFocus() }
+    }
 
     LaunchedEffect(Unit) {
         withFrameNanos { }
         runCatching { searchFocusRequester.requestFocus() }
     }
 
-    Column(
+    SearchResults(
+        state, dimens.gridColumns, true, onContentClick, onPlayContent,
         modifier = Modifier
             .fillMaxSize()
             .padding(start = dimens.screenPadding, top = 40.dp, end = dimens.screenPadding)
     ) {
+      Column {
         Text(
             text = stringResource(R.string.search),
             style = MaterialTheme.typography.headlineLarge,
             color = IdealPlayerColors.TextPrimary
         )
         Spacer(modifier = Modifier.height(16.dp))
-        A2SearchField(
-            query = state.query,
-            onQueryChange = viewModel::updateQuery,
-            label = stringResource(R.string.search),
-            placeholder = stringResource(R.string.search_hint),
-            clearContentDescription = stringResource(R.string.action_clear_search),
-            onSearch = {},
-            modifier = Modifier
-                .width(900.dp)
-                .heightIn(min = dimens.touchTargetMin)
-                .focusRequester(searchFocusRequester)
-        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            A2SearchField(
+                query = state.query,
+                onQueryChange = onQueryChange,
+                label = stringResource(R.string.search),
+                placeholder = stringResource(R.string.search_hint),
+                clearContentDescription = stringResource(R.string.action_clear_search),
+                onSearch = {},
+                modifier = Modifier
+                    .widthIn(max = 760.dp)
+                    .fillMaxWidth()
+                    .heightIn(min = dimens.touchTargetMin)
+                    .focusRequester(searchFocusRequester)
+                    .onFocusChanged { searchFieldFocused = it.isFocused }
+                    .onPreviewKeyEvent { event ->
+                        // A single-line editor consumes DOWN even after the TV IME closes.
+                        // Intercept only its own navigation key; Clear and the IME retain input.
+                        searchFieldFocused && !imeVisible && event.type == KeyEventType.KeyDown &&
+                            event.key == Key.DirectionDown && focusManager.moveFocus(FocusDirection.Down)
+                    }
+            )
+            A2ActionButton(
+                text = stringResource(R.string.voice_search),
+                icon = Icons.Filled.Mic,
+                iconContentDescription = null,
+                contentDescription = stringResource(R.string.voice_search_description),
+                enabled = voiceSearchAvailable,
+                variant = A2ActionVariant.Secondary,
+                onClick = { voiceSearchLauncher.launch(voiceSearchIntent) }
+            )
+        }
         Spacer(modifier = Modifier.height(16.dp))
-        SearchFilterChips(state, viewModel)
+        SearchFilterChips(state, onFilterChange)
         Spacer(modifier = Modifier.height(20.dp))
-        SearchResults(state, dimens.gridColumns, true, onContentClick, onPlayContent)
+      }
     }
 }
 
 @Composable
-private fun MobileSearchContent(
+internal fun MobileSearchContent(
     state: SearchState,
-    viewModel: SearchViewModel,
+    onQueryChange: (String) -> Unit,
+    onFilterChange: (ContentType?) -> Unit,
     onContentClick: (Long, String) -> Unit,
     onPlayContent: (String, String, Long, String) -> Unit
 ) {
     val dimens = LocalIdealPlayerDimens.current
-    val config = LocalConfiguration.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val searchFocusRequester = remember { FocusRequester() }
@@ -327,45 +398,44 @@ private fun MobileSearchContent(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize().padding(top = dimens.screenPadding)) {
+    SearchResults(state, dimens.gridColumns, false, onContentClick, onPlayContent,
+        modifier = Modifier.fillMaxSize().imePadding()) {
+      Column(modifier = Modifier.padding(top = dimens.screenPadding)) {
         Text(stringResource(R.string.search), style = MaterialTheme.typography.headlineMedium, color = IdealPlayerColors.TextPrimary,
-            modifier = Modifier.padding(horizontal = dimens.screenPadding))
+            modifier = Modifier.fillMaxWidth())
         Spacer(modifier = Modifier.height(12.dp))
 
         A2SearchField(
             query = state.query,
-            onQueryChange = viewModel::updateQuery,
+            onQueryChange = onQueryChange,
             label = stringResource(R.string.search),
             placeholder = stringResource(R.string.search_hint),
             clearContentDescription = stringResource(R.string.action_clear_search),
             onSearch = { focusManager.clearFocus() },
             modifier = Modifier
-                .padding(horizontal = dimens.screenPadding)
-                .then(
-                    if (config.smallestScreenWidthDp >= 600) Modifier.width(872.dp)
-                    else Modifier.fillMaxWidth()
-                )
+                .widthIn(max = 872.dp)
+                .fillMaxWidth()
                 .heightIn(min = dimens.touchTargetMin)
                 .focusRequester(searchFocusRequester),
         )
         Spacer(modifier = Modifier.height(10.dp))
-        SearchFilterChips(state, viewModel, Modifier.padding(horizontal = dimens.screenPadding))
+        SearchFilterChips(state, onFilterChange)
         Spacer(modifier = Modifier.height(8.dp))
-        SearchResults(state, dimens.gridColumns, false, onContentClick, onPlayContent)
+      }
     }
 }
 
 @Composable
 private fun SearchFilterChips(
     state: SearchState,
-    viewModel: SearchViewModel,
+    onFilterChange: (ContentType?) -> Unit,
     modifier: Modifier = Modifier
 ) {
     LazyRow(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             A2ActionButton(
                 text = stringResource(R.string.category_all),
-                onClick = { viewModel.setFilter(null) },
+                onClick = { onFilterChange(null) },
                 variant = A2ActionVariant.Ghost,
                 selected = state.contentTypeFilter == null
             )
@@ -373,7 +443,7 @@ private fun SearchFilterChips(
         item {
             A2ActionButton(
                 text = stringResource(R.string.live_tv),
-                onClick = { viewModel.setFilter(ContentType.LIVE) },
+                onClick = { onFilterChange(ContentType.LIVE) },
                 variant = A2ActionVariant.Ghost,
                 selected = state.contentTypeFilter == ContentType.LIVE
             )
@@ -381,7 +451,7 @@ private fun SearchFilterChips(
         item {
             A2ActionButton(
                 text = stringResource(R.string.movies),
-                onClick = { viewModel.setFilter(ContentType.MOVIE) },
+                onClick = { onFilterChange(ContentType.MOVIE) },
                 variant = A2ActionVariant.Ghost,
                 selected = state.contentTypeFilter == ContentType.MOVIE
             )
@@ -389,7 +459,7 @@ private fun SearchFilterChips(
         item {
             A2ActionButton(
                 text = stringResource(R.string.series),
-                onClick = { viewModel.setFilter(ContentType.SERIES) },
+                onClick = { onFilterChange(ContentType.SERIES) },
                 variant = A2ActionVariant.Ghost,
                 selected = state.contentTypeFilter == ContentType.SERIES
             )
@@ -403,37 +473,40 @@ private fun SearchResults(
     columns: Int,
     isTv: Boolean,
     onContentClick: (Long, String) -> Unit,
-    onPlayContent: (String, String, Long, String) -> Unit
+    onPlayContent: (String, String, Long, String) -> Unit,
+    modifier: Modifier = Modifier,
+    header: @Composable () -> Unit
 ) {
     val dimens = LocalIdealPlayerDimens.current
-
-    Column(modifier = Modifier.fillMaxSize()) {
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(columns),
+        modifier = modifier.testTag("search-results"),
+        contentPadding = PaddingValues(
+            horizontal = if (isTv) 0.dp else dimens.screenPadding,
+            vertical = 8.dp
+        ),
+        horizontalArrangement = Arrangement.spacedBy(dimens.cardSpacing),
+        verticalArrangement = Arrangement.spacedBy(dimens.cardSpacing)
+    ) {
+        item(key = "search-header", span = { GridItemSpan(maxLineSpan) }) { header() }
         if (state.isSearching && state.results.isNotEmpty()) {
+          item(key = "search-progress", span = { GridItemSpan(maxLineSpan) }) {
             LinearProgressIndicator(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = if (isTv) 0.dp else dimens.screenPadding),
+                modifier = Modifier.fillMaxWidth(),
                 color = IdealPlayerColors.Primary,
                 trackColor = IdealPlayerColors.SurfaceVariant
             )
-            Spacer(modifier = Modifier.height(6.dp))
+          }
         }
-
-        when {
-            state.isSearching && state.results.isEmpty() -> LoadingScreen()
-            state.query.isNotBlank() && state.results.isEmpty() -> EmptyScreen(stringResource(R.string.no_results))
-            state.query.isBlank() -> EmptyScreen(stringResource(R.string.search_hint))
-            else -> {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        horizontal = if (isTv) 0.dp else dimens.screenPadding,
-                        vertical = 8.dp
-                    ),
-                    horizontalArrangement = Arrangement.spacedBy(dimens.cardSpacing),
-                    verticalArrangement = Arrangement.spacedBy(dimens.cardSpacing)
-                ) {
+        if (state.results.isEmpty()) {
+            item(key = "search-status", span = { GridItemSpan(maxLineSpan) }) {
+                Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                    if (state.isSearching) CircularProgressIndicator()
+                    else Text(stringResource(if (state.query.isBlank()) R.string.search_hint else R.string.no_results),
+                        color = IdealPlayerColors.TextSecondary)
+                }
+            }
+        } else {
                     items(state.results, key = { "${it.contentType.name}-${it.id}" }) { result ->
                         val compactLandscape = !isTv && columns == 2
                         SearchResultCard(
@@ -458,8 +531,6 @@ private fun SearchResults(
                             }
                         )
                     }
-                }
-            }
         }
     }
 }

@@ -1,6 +1,7 @@
 package com.idealplayer.app.core.catchup
 
 import com.idealplayer.app.core.model.Channel
+import com.idealplayer.app.core.common.buildXtreamPathUrl
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -49,6 +50,7 @@ class CatchupUrlResolver @Inject constructor() {
         username: String = "",
         password: String = ""
     ): String? {
+        if (startTimeMs <= 0 || durationMins <= 0) return null
         val source = channel.catchupSource.trim()
 
         return when {
@@ -93,8 +95,8 @@ class CatchupUrlResolver @Inject constructor() {
         durationMins: Int
     ): String {
         val start = formatCatchupStart(startMs)
-        val base = serverUrl.trimEnd('/')
-        return "$base/timeshift/$username/$password/$durationMins/$start/$streamId.$CATCHUP_EXT"
+        return buildXtreamPathUrl(serverUrl, "timeshift", username, password,
+            durationMins.toString(), start, "$streamId.$CATCHUP_EXT")
     }
 
     private fun formatCatchupStart(startMs: Long): String =

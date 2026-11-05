@@ -1,12 +1,11 @@
 // Connected IdealPlayer Supabase Edge Function
 //
-// This function implements the Android/web contract documented in web/remote-setup/README.md:
+// Disabled v1 routes (see docs/PHASE_B_SECURITY.md):
 //   POST /api/pairings
 //   GET  /api/pairings/{pairingCode}
 //   POST /api/pairings/{pairingCode}/playlist
 //
-// Deploy with --no-verify-jwt. The function uses SUPABASE_SERVICE_ROLE_KEY internally so the
-// companion web app never receives database keys and cannot list pairing rows.
+// Do not re-enable these routes without the v2 ownership and retention controls.
 
 const FUNCTION_NAME = "idealplayer-remote-setup";
 const TABLE_NAME = "tv_pairings";
@@ -21,53 +20,19 @@ const MAX_REQUEST_BYTES = MAX_PLAYLIST_BYTES + 64 * 1024;
 const MAX_NAME_LENGTH = 128;
 const MAX_URL_LENGTH = 4096;
 
-Deno.serve(async (request) => {
+/** v1 is intentionally closed until owner claim/ACK and independent expiry purge are verified. */
+export async function handleRequest(request: Request): Promise<Response> {
   const cors = resolveCors(request);
   if (request.method === "OPTIONS") {
-    return new Response(null, {
-      status: cors.allowed ? 204 : 403,
-      headers: cors.headers,
-    });
+    return new Response(null, { status: cors.allowed ? 204 : 403, headers: cors.headers });
   }
-  if (!cors.allowed) {
-    return jsonResponse({ error: "origin_not_allowed" }, 403, cors.headers);
-  }
+  if (!cors.allowed) return jsonResponse({ error: "origin_not_allowed" }, 403, cors.headers);
+  return jsonResponse({ error: "remote_setup_unavailable" }, 503, cors.headers);
+}
 
-  const route = routeFromRequest(request);
+if (import.meta.main) Deno.serve(handleRequest);
 
-  try {
-    await cleanupExpiredPairings();
-
-    if (request.method === "POST" && route === "/api/pairings") {
-      return openPairing(request, cors.headers);
-    }
-
-    const pairingRoute = route.match(/^\/api\/pairings\/([A-HJ-NP-Z2-9]{8})$/);
-    if (request.method === "GET" && pairingRoute) {
-      return getPairing(pairingRoute[1], cors.headers);
-    }
-
-    const playlistRoute = route.match(
-      /^\/api\/pairings\/([A-HJ-NP-Z2-9]{8})\/playlist$/,
-    );
-    if (request.method === "POST" && playlistRoute) {
-      return submitPlaylist(request, playlistRoute[1], cors.headers);
-    }
-
-    return jsonResponse({ error: "not_found" }, 404, cors.headers);
-  } catch (error) {
-    if (error instanceof HttpBodyError) {
-      const status = error.message === "request_too_large" ? 413 : 400;
-      return jsonResponse({ error: error.message }, status, cors.headers);
-    }
-    console.error("Connected IdealPlayer request failed", {
-      route,
-      method: request.method,
-      name: error instanceof Error ? error.name : "Error",
-    });
-    return jsonResponse({ error: "internal_error" }, 500, cors.headers);
-  }
-});
+// Legacy v1 helpers are retained only as a migration reference; no request handler invokes them.
 
 async function openPairing(
   request: Request,
@@ -324,10 +289,10 @@ function resolveCors(
     .split(",")
     .map((value) => value.trim())
     .filter(Boolean);
-  const allowAnyOrigin = allowedOrigins.length === 0;
-  const allowed = allowAnyOrigin || origin === "" ||
-    allowedOrigins.includes(origin);
-  const allowOrigin = allowAnyOrigin ? "*" : origin;
+  // Android requests have no browser Origin; browser requests must match an explicit
+  // deployment origin. An empty allow-list therefore never becomes a wildcard.
+  const allowed = origin === "" || allowedOrigins.includes(origin);
+  const allowOrigin = origin === "" ? "*" : origin;
 
   return {
     allowed,

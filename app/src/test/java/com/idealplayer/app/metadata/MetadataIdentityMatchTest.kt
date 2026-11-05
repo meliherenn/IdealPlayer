@@ -62,4 +62,13 @@ class MetadataIdentityMatchTest {
             )
         ).isEqualTo(1.0)
     }
+
+    @Test
+    fun `metadata language tag follows appLanguage and falls back to system locale`() {
+        assertThat(resolveMetadataLanguageTag(appLanguage = "tr", systemLanguage = "en")).isEqualTo("tr-TR")
+        assertThat(resolveMetadataLanguageTag(appLanguage = "en", systemLanguage = "tr")).isEqualTo("en-US")
+        assertThat(resolveMetadataLanguageTag(appLanguage = "system", systemLanguage = "en")).isEqualTo("en-US")
+        assertThat(resolveMetadataLanguageTag(appLanguage = "system", systemLanguage = "tr")).isEqualTo("tr-TR")
+        assertThat(resolveMetadataLanguageTag(appLanguage = "de", systemLanguage = "en")).isEqualTo("de-DE")
+    }
 }

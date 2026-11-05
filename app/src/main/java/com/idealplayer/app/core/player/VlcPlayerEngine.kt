@@ -12,6 +12,7 @@ import android.os.SystemClock
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import com.idealplayer.app.core.common.SensitiveLog
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -34,6 +35,7 @@ import org.videolan.libvlc.interfaces.IVLCVout
 import org.videolan.libvlc.interfaces.IMedia
 import timber.log.Timber
 import kotlin.math.roundToInt
+import java.util.concurrent.atomic.AtomicBoolean
 
 internal enum class VlcAudioFocusAction {
     NONE,
@@ -75,6 +77,8 @@ class VlcPlayerEngine @Inject constructor(
     private var mediaPlayer: MediaPlayer? = null
     private var scope: CoroutineScope? = null
     private var progressJob: Job? = null
+    private var subtitleRefreshJob: Job? = null
+    private var subtitleDecoderReloading = false
     private var hasAudioFocus = false
     private var pausedByAudioFocus = false
     private var volumeBeforeDucking: Int? = null
@@ -111,13 +115,27 @@ class VlcPlayerEngine @Inject constructor(
     private var preferredAudioLanguage: String? = null
     private var preferredSubtitleLanguage: String? = null
     private var subtitlesDisabled = false
+    private var preferAudioDescription = false
+    private var manualAudioTrackId: Int? = null
+    private var manualSubtitleTrackId: Int? = null
+    private var configuredSubtitleAppearance = SubtitleAppearance()
+    private var activeSubtitleAppearance: SubtitleAppearance? = null
     private var currentProfile = PlaybackProfile.VOD
 
     private var currentSurfaceView: SurfaceView? = null
+    private var activeRequestId = 0L
+    private var playbackGeneration = 0L
+    internal var surfaceAttachmentCount = 0L
+        private set
+    private var playWhenReady = false
     private var surfaceReady = false
     private var firstFrameRendered = false
+    private var playbackConfirmationBaselinePositionMs = Long.MIN_VALUE
+    private var playbackProgressConfirmed = false
     private var pendingUrl: String? = null
     private var pendingStartPos: Long = 0L
+    private var pendingInitialSeekPosition: Long? = null
+    private var activePlaybackUrl: String? = null
     private var pendingSeekPosition: Long? = null
     private var pendingSeekElapsedMs: Long = 0L
 
@@ -157,6 +175,8 @@ class VlcPlayerEngine @Inject constructor(
         try {
             val hwOption = if (configuredPreferHw) "--avcodec-hw=any" else "--avcodec-hw=none"
             val options = arrayListOf(
+                // Native errors include the full MRL (provider credentials). App diagnostics are redacted.
+                "--verbose=-1",
                 "--no-drop-late-frames",
                 "--no-skip-frames",
                 hwOption,
@@ -165,49 +185,57 @@ class VlcPlayerEngine @Inject constructor(
                 "--audio-time-stretch"
             )
 
+            options.addAll(configuredSubtitleAppearance.vlcOptions())
             val vlc = LibVLC(context, options)
             libVlc = vlc
             mediaPlayer = MediaPlayer(vlc).apply {
                 setEventListener(::handleVlcEvent)
             }
+            activeSubtitleAppearance = configuredSubtitleAppearance
             publishState()
             Timber.d("VLC engine initialized")
         } catch (throwable: Throwable) {
-            Timber.e(throwable, "VLC init failed")
-            currentErrorMessage = "VLC init failed: ${throwable.localizedMessage}"
+            Timber.e("VLC init failed: %s", throwable.javaClass.simpleName)
+            currentErrorMessage = "VLC initialization failed"
             playbackState = PlaybackState.ERROR
             publishState()
         }
     }
 
     override fun release() {
+        prepareRelease().invoke()
+    }
+
+    /** Detach UI/state on main before the returned native cleanup runs on IO. */
+    @androidx.annotation.MainThread
+    internal fun prepareRelease(): () -> Unit {
+        playWhenReady = false
+        playbackGeneration++
+        subtitleRefreshJob?.cancel()
+        subtitleRefreshJob = null
+        subtitleDecoderReloading = false
+        try {
+            mediaPlayer?.setEventListener(null)
+        } catch (throwable: Throwable) {
+            // Generation invalidation above still rejects callbacks. A broken native
+            // listener must not prevent the remaining handles from being retired.
+            Timber.w("VLC listener removal failed during release: %s", throwable.javaClass.simpleName)
+        }
         stopProgressTracking()
         abandonAudioFocus()
         pausedByAudioFocus = false
         pendingUrl = null
         pendingStartPos = 0L
+        pendingInitialSeekPosition = null
+        activePlaybackUrl = null
         pendingSeekPosition = null
         pendingSeekElapsedMs = 0L
         cleanupSurface()
-
-        try {
-            mediaPlayer?.stop()
-        } catch (throwable: Throwable) {
-            Timber.w(throwable, "VLC stop failed during release")
-        }
-        try {
-            mediaPlayer?.release()
-        } catch (throwable: Throwable) {
-            Timber.w(throwable, "VLC player release failed")
-        }
-        try {
-            libVlc?.release()
-        } catch (throwable: Throwable) {
-            Timber.w(throwable, "LibVLC release failed")
-        }
-
+        val retiringPlayer = mediaPlayer
+        val retiringLibVlc = libVlc
         mediaPlayer = null
         libVlc = null
+        activeSubtitleAppearance = null
         scope?.cancel()
         scope = null
 
@@ -215,6 +243,8 @@ class VlcPlayerEngine @Inject constructor(
         hasVideoTrack = false
         hasAudioTrack = false
         firstFrameRendered = false
+        playbackConfirmationBaselinePositionMs = Long.MIN_VALUE
+        playbackProgressConfirmed = false
         currentVideoWidth = 0
         currentVideoHeight = 0
         currentVideoCodec = ""
@@ -229,20 +259,62 @@ class VlcPlayerEngine @Inject constructor(
         currentErrorMessage = null
 
         _state.value = PlayerState(
+            requestId = activeRequestId,
             aspectRatioMode = currentAspectMode,
             playbackSpeed = currentPlaybackSpeed,
             videoQualityMode = currentVideoQualityMode
         )
+        val destroyed = AtomicBoolean(false)
+        return destroy@{
+            if (!destroyed.compareAndSet(false, true)) return@destroy
+            try {
+                retiringPlayer?.stop()
+            } catch (throwable: Throwable) {
+                Timber.w("VLC stop failed during release: %s", throwable.javaClass.simpleName)
+            }
+            try {
+                retiringPlayer?.release()
+            } catch (throwable: Throwable) {
+                Timber.w("VLC player release failed: %s", throwable.javaClass.simpleName)
+            }
+            try {
+                retiringLibVlc?.release()
+            } catch (throwable: Throwable) {
+                Timber.w("LibVLC release failed: %s", throwable.javaClass.simpleName)
+            }
+        }
     }
 
-    override fun play(url: String, startPosition: Long, profile: PlaybackProfile) {
+    override fun play(url: String, startPosition: Long, profile: PlaybackProfile, requestId: Long) {
         initialize()
+        // A native player has one media event queue. Give each request its own queue so late
+        // Stopped/Vout/Playing events can never be attributed to the next channel.
+        playbackGeneration++
+        subtitleRefreshJob?.cancel()
+        subtitleRefreshJob = null
+        subtitleDecoderReloading = false
+        stopProgressTracking()
+        pausedByAudioFocus = false
+        mediaPlayer?.setEventListener(null)
+        detachVlcFromSurface()
+        mediaPlayer?.stop()
+        mediaPlayer?.release()
+        val vlc = libVlc ?: return
+        val nextPlayer = MediaPlayer(vlc)
+        mediaPlayer = nextPlayer
+        val generation = playbackGeneration
+        nextPlayer.setEventListener { event ->
+            if (mediaPlayer === nextPlayer && playbackGeneration == generation) handleVlcEvent(event)
+        }
+        playWhenReady = true
         currentProfile = profile
         pendingSeekPosition = null
         pendingSeekElapsedMs = 0L
         currentErrorMessage = null
         playbackState = PlaybackState.BUFFERING
         firstFrameRendered = false
+        playbackConfirmationBaselinePositionMs = Long.MIN_VALUE
+        playbackProgressConfirmed = false
         currentVideoWidth = 0
         currentVideoHeight = 0
         currentVideoCodec = ""
@@ -257,6 +329,12 @@ class VlcPlayerEngine @Inject constructor(
         hasVideoTrack = false
         hasAudioTrack = false
 
+        activeRequestId = requestId
+        activePlaybackUrl = url
+        pendingUrl = null
+        pendingStartPos = 0L
+        pendingInitialSeekPosition = null
+        currentSurfaceView?.takeIf { it.holder.surface?.isValid == true }?.let(::attachVlcToSurface)
         if (!surfaceReady) {
             pendingUrl = url
             pendingStartPos = startPosition
@@ -269,6 +347,7 @@ class VlcPlayerEngine @Inject constructor(
     }
 
     override fun pause() {
+        playWhenReady = false
         mediaPlayer?.pause()
         pausedByAudioFocus = false
         abandonAudioFocus()
@@ -277,6 +356,8 @@ class VlcPlayerEngine @Inject constructor(
     }
 
     override fun resume() {
+        playWhenReady = true
+        if (!surfaceReady) return
         if (requestAudioFocus()) {
             pausedByAudioFocus = false
             mediaPlayer?.play()
@@ -286,20 +367,30 @@ class VlcPlayerEngine @Inject constructor(
     }
 
     override fun stop() {
+        playWhenReady = false
+        playbackGeneration++
+        subtitleRefreshJob?.cancel()
+        subtitleRefreshJob = null
+        subtitleDecoderReloading = false
+        mediaPlayer?.setEventListener(null)
         try {
             mediaPlayer?.stop()
         } catch (throwable: Throwable) {
-            Timber.w(throwable, "VLC stop failed")
+            Timber.w("VLC stop failed: %s", throwable.javaClass.simpleName)
         }
         stopProgressTracking()
         abandonAudioFocus()
         pausedByAudioFocus = false
         pendingUrl = null
         pendingStartPos = 0L
+        pendingInitialSeekPosition = null
+        activePlaybackUrl = null
         pendingSeekPosition = null
         pendingSeekElapsedMs = 0L
         playbackState = PlaybackState.IDLE
         firstFrameRendered = false
+        playbackConfirmationBaselinePositionMs = Long.MIN_VALUE
+        playbackProgressConfirmed = false
         hasVideoTrack = false
         hasAudioTrack = false
         currentVideoWidth = 0
@@ -374,6 +465,7 @@ class VlcPlayerEngine @Inject constructor(
             Timber.w("Ignoring unknown LibVLC audio track id=%d", index)
             return
         }
+        manualAudioTrackId = trackId
         player.audioTrack = trackId
         updateTrackInfo()
         publishState()
@@ -390,14 +482,17 @@ class VlcPlayerEngine @Inject constructor(
             return
         }
         subtitlesDisabled = false
-        player.spuTrack = trackId
+        manualSubtitleTrackId = trackId
+        selectSubtitleTrackOnPlayer(player, trackId)
         updateTrackInfo()
         publishState()
     }
 
     override fun disableSubtitles() {
+        subtitleRefreshJob?.cancel()
+        subtitleRefreshJob = null
         subtitlesDisabled = true
-        mediaPlayer?.spuTrack = -1
+        if (mediaPlayer?.spuTrack != -1) mediaPlayer?.spuTrack = -1
         selectedSubtitleTrack = -1
         updateTrackInfo()
         publishState()
@@ -426,11 +521,13 @@ class VlcPlayerEngine @Inject constructor(
     }
 
     fun setPreferredAudioLanguage(langCode: String) {
+        manualAudioTrackId = null
         preferredAudioLanguage = langCode.trim().takeIf { it.isNotBlank() }
         applyPreferredTracks()
     }
 
     fun setPreferredSubtitleLanguage(langCode: String) {
+        manualSubtitleTrackId = null
         val normalized = langCode.trim()
         if (normalized.equals("off", ignoreCase = true) ||
             normalized.equals("none", ignoreCase = true)
@@ -446,7 +543,24 @@ class VlcPlayerEngine @Inject constructor(
         applyPreferredTracks()
     }
 
+    override fun setAudioDescriptionEnabled(enabled: Boolean) {
+        preferAudioDescription = enabled
+        applyPreferredTracks()
+    }
+
+    fun setSubtitleAppearance(appearance: SubtitleAppearance) {
+        configuredSubtitleAppearance = appearance
+    }
+
+    fun requiresSubtitleAppearanceRebuild(appearance: SubtitleAppearance): Boolean =
+        mediaPlayer != null && activeSubtitleAppearance != appearance
+
     fun attachSurface(surfaceView: SurfaceView) {
+        if (currentSurfaceView === surfaceView) {
+            if (!surfaceReady && surfaceView.holder.surface?.isValid == true) attachVlcToSurface(surfaceView)
+            return
+        }
+        cleanupSurface()
         currentSurfaceView?.holder?.removeCallback(surfaceHolderCallback)
         currentSurfaceView = surfaceView
         surfaceReady = false
@@ -461,7 +575,8 @@ class VlcPlayerEngine @Inject constructor(
         }
     }
 
-    fun detachSurface() {
+    fun detachSurface(expectedView: SurfaceView? = null) {
+        if (expectedView != null && currentSurfaceView !== expectedView) return
         cleanupSurface()
         publishState()
     }
@@ -477,7 +592,7 @@ class VlcPlayerEngine @Inject constructor(
                 }
             }
         } catch (throwable: Throwable) {
-            Timber.w(throwable, "VLC window size update failed")
+            Timber.w("VLC window size update failed: %s", throwable.javaClass.simpleName)
         }
         applyAspectRatioMode()
         publishState()
@@ -492,13 +607,15 @@ class VlcPlayerEngine @Inject constructor(
             stopProgressTracking()
             playbackState = PlaybackState.BUFFERING
 
-            try {
-                player.stop()
-            } catch (_: Throwable) {
-            }
-
             val media = Media(vlc, Uri.parse(source.url))
+            try {
             media.setHWDecoderEnabled(configuredPreferHw, false)
+            // LibVLC 3.7.2's MP4 demuxer can leave audio-only M4A time at 250 ms
+            // while audio keeps playing. Its bundled avformat demuxer advances time
+            // and supports seeking; keep normal module discovery as a fallback.
+            if (source.url.toUri().path?.endsWith(".m4a", ignoreCase = true) == true) {
+                media.addOption(":demux=avformat,any")
+            }
 
             val isLive = currentProfile == PlaybackProfile.LIVE ||
                 source.url.contains(".m3u8", ignoreCase = true) ||
@@ -530,8 +647,25 @@ class VlcPlayerEngine @Inject constructor(
             media.addOption(":input-repeat=0")
 
             player.media = media
-            media.release()
+            } finally {
+                media.release()
+            }
+            source.subtitleUrls.forEachIndexed { index, subUrl ->
+                runCatching {
+                    player.addSlave(
+                        IMedia.Slave.Type.Subtitle,
+                        subUrl.toUri(),
+                        index == 0 && !subtitlesDisabled && !preferredSubtitleLanguage.isNullOrBlank()
+                    )
+                }
+            }
+            pendingInitialSeekPosition = startPosition.takeIf { it > 0L }
             player.rate = currentPlaybackSpeed
+            if (!playWhenReady) {
+                playbackState = PlaybackState.PAUSED
+                publishState()
+                return
+            }
             if (!requestAudioFocus()) {
                 playbackState = PlaybackState.PAUSED
                 currentErrorMessage = "Audio focus is unavailable"
@@ -541,21 +675,14 @@ class VlcPlayerEngine @Inject constructor(
             pausedByAudioFocus = false
             player.play()
 
-            if (startPosition > 0L) {
-                scope?.launch {
-                    delay(500L)
-                    if (player.isPlaying || player.length > 0L) {
-                        player.time = startPosition
-                        publishState()
-                    }
-                }
-            }
 
             publishState()
             Timber.d("VLC playback started: %s", SensitiveLog.redactUrl(source.url))
         } catch (throwable: Throwable) {
             // A player/HTTP exception can retain provider headers or credentials. Keep the
             // diagnostic useful without sending the raw throwable to the debug log.
+            subtitleDecoderReloading = false
+            subtitleRefreshJob = null
             Timber.e(
                 "VLC play failed for %s: %s",
                 SensitiveLog.redactUrl(source.url),
@@ -570,9 +697,11 @@ class VlcPlayerEngine @Inject constructor(
     }
 
     private fun attachVlcToSurface(surfaceView: SurfaceView) {
+        if (surfaceView !== currentSurfaceView) return
         val player = mediaPlayer ?: return
         try {
             val vout = player.vlcVout
+            if (surfaceReady && vout.areViewsAttached()) return
             if (vout.areViewsAttached()) {
                 vout.removeCallback(vlcVoutCallback)
                 vout.detachViews()
@@ -585,6 +714,7 @@ class VlcPlayerEngine @Inject constructor(
             }
             vout.addCallback(vlcVoutCallback)
             vout.attachViews()
+            surfaceAttachmentCount++
             surfaceReady = true
             applyAspectRatioMode()
             publishState()
@@ -594,11 +724,12 @@ class VlcPlayerEngine @Inject constructor(
                 val queuedPosition = pendingStartPos
                 pendingUrl = null
                 pendingStartPos = 0L
+                pendingInitialSeekPosition = null
                 startPlaybackInternal(queuedUrl, queuedPosition)
             }
         } catch (throwable: Throwable) {
             surfaceReady = false
-            Timber.e(throwable, "Failed to attach VLC surface")
+            Timber.e("Failed to attach VLC surface: %s", throwable.javaClass.simpleName)
             publishState()
         }
     }
@@ -614,7 +745,7 @@ class VlcPlayerEngine @Inject constructor(
                 }
             }
         } catch (throwable: Throwable) {
-            Timber.w(throwable, "Failed to detach VLC surface")
+            Timber.w("Failed to detach VLC surface: %s", throwable.javaClass.simpleName)
         }
     }
 
@@ -622,7 +753,7 @@ class VlcPlayerEngine @Inject constructor(
         try {
             currentSurfaceView?.holder?.removeCallback(surfaceHolderCallback)
         } catch (throwable: Throwable) {
-            Timber.w(throwable, "Failed to remove SurfaceHolder callback")
+            Timber.w("Failed to remove SurfaceHolder callback: %s", throwable.javaClass.simpleName)
         }
         detachVlcFromSurface()
         currentSurfaceView = null
@@ -630,14 +761,17 @@ class VlcPlayerEngine @Inject constructor(
 
     private val surfaceHolderCallback = object : SurfaceHolder.Callback {
         override fun surfaceCreated(holder: SurfaceHolder) {
+            if (holder !== currentSurfaceView?.holder) return
             currentSurfaceView?.let(::attachVlcToSurface)
         }
 
         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            if (holder !== currentSurfaceView?.holder) return
             updateSurfaceSize(width, height)
         }
 
         override fun surfaceDestroyed(holder: SurfaceHolder) {
+            if (holder !== currentSurfaceView?.holder) return
             detachVlcFromSurface()
             publishState()
         }
@@ -645,11 +779,13 @@ class VlcPlayerEngine @Inject constructor(
 
     private val vlcVoutCallback = object : IVLCVout.Callback {
         override fun onSurfacesCreated(vlcVout: IVLCVout) {
+            if (vlcVout !== mediaPlayer?.vlcVout || currentSurfaceView == null) return
             surfaceReady = true
             publishState()
         }
 
         override fun onSurfacesDestroyed(vlcVout: IVLCVout) {
+            if (vlcVout !== mediaPlayer?.vlcVout) return
             surfaceReady = false
             firstFrameRendered = false
             publishState()
@@ -659,22 +795,37 @@ class VlcPlayerEngine @Inject constructor(
     private fun handleVlcEvent(event: MediaPlayer.Event) {
         when (event.type) {
             MediaPlayer.Event.Opening -> {
-                playbackState = PlaybackState.BUFFERING
-                currentErrorMessage = null
+                if (playWhenReady) {
+                    playbackState = PlaybackState.BUFFERING
+                    currentErrorMessage = null
+                }
             }
 
             MediaPlayer.Event.Buffering -> {
-                if (event.buffering < 100f && playbackState != PlaybackState.PLAYING) {
+                if (playWhenReady && event.buffering < 100f && playbackState != PlaybackState.PLAYING) {
                     playbackState = PlaybackState.BUFFERING
                 }
             }
 
             MediaPlayer.Event.Playing -> {
+                // Opening/buffering/playing events already queued by a subtitle reload
+                // must not undo a newer pause command or trigger a caption rebuild.
+                if (!playWhenReady) {
+                    mediaPlayer?.pause()
+                    return
+                }
                 playbackState = PlaybackState.PLAYING
                 currentErrorMessage = null
                 ensureDefaultAudioTrackSelected()
                 updateTrackInfo()
+                val reloadingSubtitleDecoder = subtitleDecoderReloading
                 applyPreferredTracks()
+                if (reloadingSubtitleDecoder) {
+                    scheduleReloadedSubtitleActivation(mediaPlayer)
+                } else {
+                    subtitleDecoderReloading = false
+                }
+                applyPendingInitialSeek()
                 startProgressTracking()
             }
 
@@ -691,7 +842,8 @@ class VlcPlayerEngine @Inject constructor(
             }
 
             MediaPlayer.Event.Stopped -> {
-                playbackState = PlaybackState.STOPPED
+                // A native failure is followed by Stopped; keep it visible until explicit stop/new play.
+                playbackState = if (currentErrorMessage != null) PlaybackState.ERROR else PlaybackState.STOPPED
                 stopProgressTracking()
                 // startPlaybackInternal calls stop before replacing media. The explicit stop()
                 // and release() paths abandon focus themselves, so doing it here would race a
@@ -723,11 +875,16 @@ class VlcPlayerEngine @Inject constructor(
 
             MediaPlayer.Event.SeekableChanged,
             MediaPlayer.Event.LengthChanged -> {
-                // The manifest/input may expose its finite seek window after playback starts.
+                // The input may become seekable after Playing, especially on a slow source.
+                applyPendingInitialSeek()
             }
 
             MediaPlayer.Event.ESAdded,
-            MediaPlayer.Event.ESDeleted,
+            MediaPlayer.Event.ESDeleted -> {
+                updateTrackInfo()
+                applyPreferredTracks()
+            }
+
             MediaPlayer.Event.ESSelected -> {
                 // HLS/DASH and some containers publish elementary streams asynchronously. The
                 // Playing event is too early to be the only source of truth for track panels.
@@ -735,29 +892,8 @@ class VlcPlayerEngine @Inject constructor(
             }
 
             MediaPlayer.Event.Vout -> {
-                val player = mediaPlayer
-                val track = player?.currentVideoTrack
-                currentVideoWidth = track?.width ?: 0
-                currentVideoHeight = track?.height ?: 0
-                currentVideoResolution = if (currentVideoWidth > 0 && currentVideoHeight > 0) {
-                    "${currentVideoWidth}x${currentVideoHeight}"
-                } else {
-                    ""
-                }
-                currentVideoCodec = track?.codec?.toString().orEmpty()
-                currentVideoBitrate = track?.bitrate
-                    ?.takeIf { it > 0 }
-                    ?.let { "${it / 1_000} kbps" }
-                    .orEmpty()
-                currentVideoFps = if (
-                    track != null && track.frameRateNum > 0 && track.frameRateDen > 0
-                ) {
-                    formatFrameRate(track.frameRateNum.toDouble() / track.frameRateDen.toDouble())
-                } else {
-                    ""
-                }
-                hasVideoTrack = currentVideoWidth > 0 && currentVideoHeight > 0
-                if (hasVideoTrack) {
+                updateVideoTrackInfo()
+                if (currentVideoWidth > 0 && currentVideoHeight > 0) {
                     firstFrameRendered = true
                 }
                 applyAspectRatioMode()
@@ -776,7 +912,11 @@ class VlcPlayerEngine @Inject constructor(
 
     private fun abandonAudioFocus() {
         if (hasAudioFocus) {
-            audioManager.abandonAudioFocusRequest(audioFocusRequest)
+            try {
+                audioManager.abandonAudioFocusRequest(audioFocusRequest)
+            } catch (exception: Exception) {
+                Timber.w("VLC audio focus abandonment failed: %s", exception.javaClass.simpleName)
+            }
         }
         hasAudioFocus = false
         volumeBeforeDucking?.let { volume ->
@@ -850,7 +990,7 @@ class VlcPlayerEngine @Inject constructor(
             )
             true
         }.getOrElse { error ->
-            Timber.w(error, "Unable to register VLC noisy-audio receiver")
+            Timber.w("Unable to register VLC noisy-audio receiver: %s", error.javaClass.simpleName)
             false
         }
     }
@@ -863,17 +1003,12 @@ class VlcPlayerEngine @Inject constructor(
 
     private fun updateTrackInfo() {
         val player = mediaPlayer ?: return
-        val mediaTracksById = buildMap<Int, IMedia.Track> {
-            val media = player.media ?: return@buildMap
-            for (trackIndex in 0 until media.trackCount) {
-                media.getTrack(trackIndex)?.let { put(it.id, it) }
-            }
-        }
+        updateVideoTrackInfo()
+        val mediaTracksById = readRetainedMediaTracks(player.media)
         val audioTracks = player.audioTracks
             ?.filter { it.id >= 0 }
             ?.mapIndexed { index, track ->
                 val metadata = mediaTracksById[track.id]
-                val audioMetadata = metadata as? IMedia.AudioTrack
                 val descriptor = listOfNotNull(track.name, metadata?.description)
                     .joinToString(" ")
                 TrackInfo(
@@ -888,8 +1023,9 @@ class VlcPlayerEngine @Inject constructor(
                     language = metadata?.language.orEmpty(),
                     isSelected = track.id == player.audioTrack,
                     codec = metadata?.codec.orEmpty(),
-                    channelCount = audioMetadata?.channels?.coerceAtLeast(0) ?: 0,
-                    isHearingImpaired = descriptor.hasHearingImpairedMarker()
+                    channelCount = metadata?.channelCount?.coerceAtLeast(0) ?: 0,
+                    isHearingImpaired = descriptor.hasHearingImpairedMarker(),
+                    isAudioDescription = descriptor.hasAudioDescriptionMarker()
                 )
             }.orEmpty()
         val subtitleTracks = player.spuTracks
@@ -940,29 +1076,34 @@ class VlcPlayerEngine @Inject constructor(
     }
 
     private fun applyPreferredTracks() {
-        val audioLanguage = preferredAudioLanguage
         val subtitleLanguage = preferredSubtitleLanguage
-        if (!audioLanguage.isNullOrBlank()) {
-            selectAudioTrackByLanguage(audioLanguage)
-        }
+        applyPreferredAudioTrack()
 
         when {
             subtitlesDisabled -> disableSubtitles()
+            manualSubtitleTrackId != null -> {
+                val id = manualSubtitleTrackId
+                if (currentSubtitleTracks.any { it.index == id }) {
+                    mediaPlayer?.let { selectSubtitleTrackOnPlayer(it, checkNotNull(id)) }
+                }
+            }
             !subtitleLanguage.isNullOrBlank() -> selectSubtitleTrackByLanguage(subtitleLanguage)
+            else -> currentSubtitleTracks.firstOrNull()?.let { track ->
+                mediaPlayer?.let { selectSubtitleTrackOnPlayer(it, track.index) }
+            }
         }
     }
 
-    private fun selectAudioTrackByLanguage(langCode: String): Boolean {
-        val player = mediaPlayer ?: return false
+    private fun applyPreferredAudioTrack() {
+        val player = mediaPlayer ?: return
         updateTrackInfo()
-        for (track in currentAudioTracks) {
-            if (matchesLanguage("${track.language} ${track.name}", langCode)) {
-                player.audioTrack = track.index
-                updateTrackInfo()
-                return true
-            }
-        }
-        return false
+        val manual = currentAudioTracks.firstOrNull { it.index == manualAudioTrackId }
+        val matching = currentAudioTracks.filter { track ->
+            preferredAudioLanguage?.let { matchesLanguage("${track.language} ${track.name}", it) } ?: true
+        }.ifEmpty { currentAudioTracks }
+        val preferred = manual ?: matching.firstOrNull { it.isAudioDescription == preferAudioDescription }
+            ?: matching.firstOrNull() ?: return
+        if (player.audioTrack != preferred.index) player.audioTrack = preferred.index
     }
 
     private fun selectSubtitleTrackByLanguage(langCode: String): Boolean {
@@ -970,7 +1111,7 @@ class VlcPlayerEngine @Inject constructor(
         updateTrackInfo()
         for (track in currentSubtitleTracks) {
             if (matchesLanguage("${track.language} ${track.name}", langCode)) {
-                player.spuTrack = track.index
+                selectSubtitleTrackOnPlayer(player, track.index)
                 updateTrackInfo()
                 return true
             }
@@ -978,9 +1119,76 @@ class VlcPlayerEngine @Inject constructor(
         return false
     }
 
+    /**
+     * LibVLC applies the elementary-stream switch asynchronously. Set the track immediately so
+     * state observers see the user's choice, then give the native decoder one redraw opportunity
+     * for an already-running cue. The initial selection is left to the normal decoder startup;
+     * forcing a seek before the first VOUT frame can suppress the first subtitle on some builds.
+     */
+    private fun selectSubtitleTrackOnPlayer(player: MediaPlayer, trackId: Int) {
+        val changed = player.spuTrack != trackId
+        if (!changed) return
+        subtitleRefreshJob?.cancel()
+        subtitleRefreshJob = null
+        player.spuTrack = trackId
+        if (!firstFrameRendered || !playWhenReady || subtitleDecoderReloading) return
+        val generation = playbackGeneration
+        subtitleRefreshJob = scope?.launch {
+            // Let the elementary-stream switch settle before re-opening the media. LibVLC 3 can
+            // keep the previous embedded subtitle decoder alive after a runtime SPU switch, so
+            // a same-request media reload is the only reliable way to render the new cue.
+            delay(120L)
+            if (mediaPlayer !== player || playbackGeneration != generation ||
+                player.spuTrack != trackId || !playWhenReady
+            ) return@launch
+            val url = activePlaybackUrl ?: return@launch
+            val currentTime = player.time.coerceAtLeast(0L)
+            subtitleDecoderReloading = true
+            startPlaybackInternal(url, currentTime)
+            subtitleRefreshJob = null
+        }
+    }
+
+    private fun scheduleReloadedSubtitleActivation(player: MediaPlayer?) {
+        val target = player ?: run {
+            subtitleDecoderReloading = false
+            return
+        }
+        val generation = playbackGeneration
+        subtitleRefreshJob?.cancel()
+        subtitleRefreshJob = scope?.launch {
+            // The first Playing callback can precede LibVLC's subtitle decoder attachment. A
+            // second, delayed elementary-stream assignment makes the selected cue deterministic
+            // after a same-request language refresh.
+            delay(250L)
+            if (mediaPlayer !== target || playbackGeneration != generation || !playWhenReady) {
+                subtitleDecoderReloading = false
+                return@launch
+            }
+            val selected = target.spuTrack
+            if (selected >= 0) {
+                target.spuTrack = -1
+                delay(120L)
+                if (mediaPlayer !== target || playbackGeneration != generation || !playWhenReady) {
+                    subtitleDecoderReloading = false
+                    return@launch
+                }
+                target.spuTrack = selected
+                delay(120L)
+                val currentTime = target.time
+                if (currentTime > 0L && target.length > 0L) {
+                    target.time = currentTime
+                }
+            }
+            subtitleDecoderReloading = false
+            subtitleRefreshJob = null
+        }
+    }
+
     private fun matchesLanguage(trackName: String, langCode: String): Boolean {
         val normalizedName = trackName.lowercase()
         val normalizedCode = langCode.lowercase()
+        if (normalizedName.split(Regex("[^\\p{L}]+" )).any { it == normalizedCode }) return true
         return when (normalizedCode) {
             "tur", "tr", "turkish" ->
                 normalizedName.contains("tur") || normalizedName.contains("turkish") || normalizedName.contains("türk")
@@ -1071,10 +1279,35 @@ class VlcPlayerEngine @Inject constructor(
         stopProgressTracking()
         progressJob = scope?.launch {
             while (isActive) {
+                applyPendingInitialSeek()
+                // Live inputs may announce Vout before the selected track has dimensions.
+                // Retry until metadata arrives so the GL surface can leave MATCH_PARENT.
+                if (currentVideoWidth <= 0 || currentVideoHeight <= 0) {
+                    updateVideoTrackInfo()
+                }
                 publishState()
                 delay(500L)
             }
         }
+    }
+
+    private fun updateVideoTrackInfo() {
+        val track = mediaPlayer?.currentVideoTrack ?: return
+        // A transient empty native snapshot must not expand an already sized surface.
+        if (track.width <= 0 || track.height <= 0) return
+        val sizeChanged = currentVideoWidth != track.width || currentVideoHeight != track.height
+        currentVideoWidth = track.width
+        currentVideoHeight = track.height
+        currentVideoResolution = "${track.width}x${track.height}"
+        currentVideoCodec = track.codec.orEmpty()
+        currentVideoBitrate = track.bitrate.takeIf { it > 0 }?.let { "${it / 1_000} kbps" }.orEmpty()
+        currentVideoFps = if (track.frameRateNum > 0 && track.frameRateDen > 0) {
+            formatFrameRate(track.frameRateNum.toDouble() / track.frameRateDen.toDouble())
+        } else {
+            ""
+        }
+        hasVideoTrack = true
+        if (sizeChanged) applyAspectRatioMode()
     }
 
     private fun stopProgressTracking() {
@@ -1084,6 +1317,7 @@ class VlcPlayerEngine @Inject constructor(
 
     private companion object {
         const val DUCK_VOLUME_MULTIPLIER = 0.2f
+        const val PLAYBACK_CONFIRMATION_PROGRESS_MS = 750L
     }
 
     private fun publishState() {
@@ -1091,6 +1325,10 @@ class VlcPlayerEngine @Inject constructor(
         val currentPosition = player?.time?.coerceAtLeast(0L) ?: 0L
         val duration = player?.length?.takeIf { it > 0L } ?: 0L
         val isPlaying = player?.isPlaying == true && playbackState == PlaybackState.PLAYING
+        if (player != null && !hasVideoTrack) {
+            hasVideoTrack = runCatching { player.videoTracksCount > 0 }.getOrDefault(false)
+        }
+        updatePlaybackProgressConfirmation(currentPosition, playbackState)
         val estimatedBufferedPosition = when {
             playbackState == PlaybackState.BUFFERING || playbackState == PlaybackState.PLAYING ->
                 currentPosition + configuredBufferMs.coerceAtLeast(1_500L)
@@ -1100,9 +1338,8 @@ class VlcPlayerEngine @Inject constructor(
         val confirmed = when {
             playbackState != PlaybackState.PLAYING -> false
             hasVideoTrack -> surfaceReady &&
-                firstFrameRendered &&
-                currentVideoWidth > 0 &&
-                currentVideoHeight > 0
+                (firstFrameRendered || playbackProgressConfirmed) &&
+                (playbackProgressConfirmed || (currentVideoWidth > 0 && currentVideoHeight > 0))
 
             hasAudioTrack -> currentPosition >= 250L
             else -> false
@@ -1117,6 +1354,7 @@ class VlcPlayerEngine @Inject constructor(
         }
 
         _state.value = PlayerState(
+            requestId = activeRequestId,
             playbackState = playbackState,
             isPlaying = isPlaying,
             currentPosition = currentPosition,
@@ -1154,7 +1392,42 @@ class VlcPlayerEngine @Inject constructor(
             .getOrDefault(false)
     }
 
+    private fun updatePlaybackProgressConfirmation(positionMs: Long, state: PlaybackState) {
+        if (state != PlaybackState.PLAYING) {
+            playbackConfirmationBaselinePositionMs = Long.MIN_VALUE
+            playbackProgressConfirmed = false
+            return
+        }
+        val baseline = playbackConfirmationBaselinePositionMs
+        if (baseline == Long.MIN_VALUE) {
+            playbackConfirmationBaselinePositionMs = positionMs
+            return
+        }
+        if (!playbackProgressConfirmed && positionMs >= baseline + PLAYBACK_CONFIRMATION_PROGRESS_MS) {
+            playbackProgressConfirmed = true
+            Timber.d(
+                "VLC playback progress confirmed: baseline=%d current=%d video=%s firstFrame=%s",
+                baseline,
+                positionMs,
+                hasVideoTrack,
+                firstFrameRendered
+            )
+        }
+    }
+
+    private fun applyPendingInitialSeek() {
+        val requested = pendingInitialSeekPosition ?: return
+        val player = mediaPlayer ?: return
+        if (!playWhenReady || playbackState != PlaybackState.PLAYING) return
+        val target = resolveSeekPosition(requested, player.length, isCurrentMediaSeekable(player)) ?: return
+        // Consume once, only when the native input can seek. A fixed startup delay can expire
+        // before HTTP preparation and silently lose the saved VOD position.
+        rememberPendingSeek(target)
+        player.time = target
+    }
+
     private fun rememberPendingSeek(position: Long) {
+        pendingInitialSeekPosition = null
         pendingSeekPosition = position
         pendingSeekElapsedMs = SystemClock.elapsedRealtime()
     }
@@ -1194,4 +1467,43 @@ private fun String.hasHearingImpairedMarker(): Boolean {
         normalized.contains("sdh") ||
         normalized.contains("hoh") ||
         Regex("(^|[^a-z])cc([^a-z]|$)").containsMatchIn(normalized)
+}
+
+internal fun String.hasAudioDescriptionMarker(): Boolean {
+    val normalized = lowercase(java.util.Locale.ROOT)
+    return listOf("audio description", "descriptive audio", "visually impaired", "sesli betimleme")
+        .any(normalized::contains)
+}
+
+internal data class VlcMediaTrackMetadata(
+    val id: Int,
+    val description: String?,
+    val language: String?,
+    val codec: String?,
+    val channelCount: Int = 0
+)
+
+/** MediaPlayer.media returns a retained reference, including when metadata is incomplete. */
+internal fun readRetainedMediaTracks(media: IMedia?): Map<Int, VlcMediaTrackMetadata> {
+    if (media == null) return emptyMap()
+    return try {
+        buildMap {
+            for (index in 0 until media.trackCount) {
+                media.getTrack(index)?.let { track ->
+                    put(
+                        track.id,
+                        VlcMediaTrackMetadata(
+                            id = track.id,
+                            description = track.description,
+                            language = track.language,
+                            codec = track.codec,
+                            channelCount = (track as? IMedia.AudioTrack)?.channels ?: 0
+                        )
+                    )
+                }
+            }
+        }
+    } finally {
+        media.release()
+    }
 }

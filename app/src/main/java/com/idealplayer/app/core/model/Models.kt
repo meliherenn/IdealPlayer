@@ -32,8 +32,44 @@ data class Playlist(
     val isActive: Boolean = false,
     val channelCount: Int = 0,
     val movieCount: Int = 0,
-    val seriesCount: Int = 0
+    val seriesCount: Int = 0,
+    val sourceRevision: Long = 0
 )
+
+data class PlaylistSummary(
+    val id: Long,
+    val name: String,
+    val type: PlaylistType,
+    val isActive: Boolean,
+    val channelCount: Int,
+    val movieCount: Int,
+    val seriesCount: Int,
+    val requiresCredentialReentry: Boolean = false,
+    val sourceRevision: Long = 0
+)
+
+/** Repository-bound source material; UI and navigation should use [PlaylistSummary]. */
+data class PlaylistSourceSecrets(
+    val playlistUrl: String = "",
+    val serverUrl: String = "",
+    val username: String = "",
+    val password: String = "",
+    val epgUrl: String = "",
+    val requiresCredentialReentry: Boolean = false
+)
+
+fun Playlist.toSummary(requiresCredentialReentry: Boolean = false): PlaylistSummary =
+    PlaylistSummary(
+        id = id,
+        name = name,
+        type = type,
+        isActive = isActive,
+        channelCount = channelCount,
+        movieCount = movieCount,
+        seriesCount = seriesCount,
+        requiresCredentialReentry = requiresCredentialReentry,
+        sourceRevision = sourceRevision
+    )
 
 data class Channel(
     val id: Long = 0,
@@ -47,7 +83,9 @@ data class Channel(
     val catchupSource: String = "",
     val isFavorite: Boolean = false,
     val lastWatched: Long = 0,
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    val playbackAvailable: Boolean = streamUrl.isNotBlank(),
+    val supportsCatchup: Boolean = catchupSource.isNotBlank()
 )
 
 data class Movie(
@@ -76,7 +114,8 @@ data class Movie(
     val lastWatched: Long = 0,
     val totalDuration: Long = 0,
     val addedAt: Long = 0,
-    val sourceOrder: Int = 0
+    val sourceOrder: Int = 0,
+    val playbackAvailable: Boolean = streamUrl.isNotBlank()
 )
 
 data class Series(
@@ -101,6 +140,7 @@ data class Series(
     val lastWatchedEpisodeId: Long = 0,
     val seasonCount: Int = 0,
     val episodeCount: Int = 0,
+    val episodesRefreshedAt: Long = 0,
     val addedAt: Long = 0,
     val sourceOrder: Int = 0
 )
@@ -129,7 +169,8 @@ data class Episode(
     val isFavorite: Boolean = false,
     val lastPosition: Long = 0,
     val lastWatched: Long = 0,
-    val totalDuration: Long = 0
+    val totalDuration: Long = 0,
+    val playbackAvailable: Boolean = streamUrl.isNotBlank()
 )
 
 data class Category(

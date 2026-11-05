@@ -7,6 +7,7 @@ import com.idealplayer.app.core.common.SensitiveLog
 import com.idealplayer.app.core.player.parsePlaybackSource
 import com.idealplayer.app.core.common.rethrowIfCancellation
 import com.idealplayer.app.core.database.ChannelDao
+import com.idealplayer.app.core.security.SecretEnvelopeCodec
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.async
@@ -66,7 +67,8 @@ class StreamHealthCheckWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted params: WorkerParameters,
     private val channelDao: ChannelDao,
-    private val okHttpClient: OkHttpClient
+    private val okHttpClient: OkHttpClient,
+    private val secretCodec: SecretEnvelopeCodec
 ) : CoroutineWorker(appContext, params) {
 
     // Short-timeout client for health checks.
@@ -107,7 +109,9 @@ class StreamHealthCheckWorker @AssistedInject constructor(
                 for (batch in page.chunked(BATCH_SIZE)) {
                     val results = coroutineScope {
                         batch.map { channel ->
-                            async(Dispatchers.IO) { channel to pingStream(channel.streamUrl) }
+                            async(Dispatchers.IO) {
+                                channel to pingStream(secretCodec.decryptOrEmpty(channel.streamUrl))
+                            }
                         }.map { it.await() }
                     }
 
@@ -159,7 +163,7 @@ class StreamHealthCheckWorker @AssistedInject constructor(
             )
         } catch (e: Exception) {
             e.rethrowIfCancellation()
-            Timber.e(e, "StreamHealthCheckWorker failed")
+            Timber.e("Stream health check failed: %s", e.javaClass.simpleName)
             Result.failure()
         }
     }

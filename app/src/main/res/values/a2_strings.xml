@@ -8,6 +8,8 @@
     <string name="a2_state_on">Açık</string>
     <string name="a2_state_off">Kapalı</string>
     <string name="a2_state_active">Aktif</string>
+    <string name="a2_state_credentials_required">Bilgileri yenile</string>
+    <string name="a2_credentials_required_state">Kaynak bilgileri yeniden girilmeli</string>
     <string name="a2_state_inactive">Pasif</string>
     <string name="a2_selected_playlist_state">Seçili oynatma listesi</string>
     <string name="a2_action_new">Yeni</string>

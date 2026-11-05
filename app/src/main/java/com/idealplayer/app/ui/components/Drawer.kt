@@ -10,6 +10,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
@@ -34,8 +35,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
@@ -46,10 +49,15 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -57,13 +65,16 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.zIndex
 import com.idealplayer.app.core.designsystem.theme.A2Motion
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
 import com.idealplayer.app.core.designsystem.theme.LocalIdealPlayerDimens
 import com.idealplayer.app.ui.navigation.Routes
 import timber.log.Timber
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private const val TV_DRAWER_LOG_TAG = "TvDrawer"
 private const val TV_DRAWER_COLLAPSE_DELAY_MS = 180L
@@ -119,7 +130,9 @@ fun TvDrawerLayout(
     }
     val menuRoutes = remember(menuItems) { menuItems.map { it.route } }
     val listState = rememberLazyListState()
+    val focusMoveScope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
+    val contentFocusRequester = remember { FocusRequester() }
     val itemFocusRequesters = remember(menuRoutes) {
         menuRoutes.associateWith { FocusRequester() }
     }
@@ -131,39 +144,67 @@ fun TvDrawerLayout(
     var focusedIndex by rememberSaveable {
         mutableStateOf(menuRoutes.indexOf(selectedMenuRoute).takeIf { it >= 0 } ?: 0)
     }
-    var focusedDrawerTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var focusedDrawerTarget by remember { mutableStateOf<String?>(null) }
     var remoteMenuExpanded by rememberSaveable { mutableStateOf(false) }
-    var pendingDrawerFocusRoute by remember { mutableStateOf<String?>(null) }
     var drawerExpanded by rememberSaveable { mutableStateOf(isExpanded) }
     var layoutHasFocus by remember { mutableStateOf(false) }
     var hasRequestedFallbackFocus by remember { mutableStateOf(false) }
+    var verticalFocusJob by remember { mutableStateOf<Job?>(null) }
     val shouldExpandDrawer = isExpanded || remoteMenuExpanded || focusedDrawerTarget != null
-    val drawerWidth by animateDpAsState(
+    val drawerWidth = animateDpAsState(
         targetValue = if (drawerExpanded) dimens.drawerWidth else dimens.drawerCollapsedWidth,
         animationSpec = tween(durationMillis = A2Motion.StandardMillis, easing = FastOutSlowInEasing),
         label = "tvDrawerWidth"
     )
 
+    fun cancelPendingDrawerFocus() {
+        verticalFocusJob?.cancel()
+        verticalFocusJob = null
+    }
+
     fun requestDrawerFocus(route: String?) {
-        pendingDrawerFocusRoute = route
-            ?.takeIf { it in itemFocusRequesters }
-            ?: selectedMenuRoute
-            ?: firstMenuRoute
+        val targetRoute = route?.takeIf { it in itemFocusRequesters }
+            ?: selectedMenuRoute ?: firstMenuRoute ?: return
+        val targetIndex = menuRoutes.indexOf(targetRoute)
+        val requester = itemFocusRequesters.getValue(targetRoute)
+        focusedIndex = targetIndex
+        cancelPendingDrawerFocus()
+        if (listState.isItemFullyVisible(targetIndex)) {
+            requester.requestFocusSafely("TV drawer focus $targetRoute")
+            return
+        }
+        verticalFocusJob = focusMoveScope.launch {
+            listState.scrollAndRequestFocusSafely(targetIndex, requester, "TV drawer focus $targetRoute")
+        }
+    }
+
+    fun moveDrawerFocusBy(delta: Int) {
+        if (focusedDrawerTarget == null || menuRoutes.isEmpty()) return
+        val targetIndex = (focusedIndex + delta).coerceIn(menuRoutes.indices)
+        if (targetIndex != focusedIndex) requestDrawerFocus(menuRoutes[targetIndex])
+    }
+
+    fun returnFocusToContent(): Boolean {
+        // A queued scroll/focus from Up/Down or Menu must never steal focus back after Right.
+        cancelPendingDrawerFocus()
+        val moved = runCatching { contentFocusRequester.requestFocus() }.getOrDefault(false)
+        if (moved) {
+            remoteMenuExpanded = false
+            if (isExpanded) onToggle()
+        }
+        return moved
     }
 
     fun closeDrawerFromRemote(): Boolean {
-        var handled = false
-        if (remoteMenuExpanded) {
-            remoteMenuExpanded = false
-            handled = true
-        }
+        val handled = shouldExpandDrawer || drawerExpanded
         if (focusedDrawerTarget != null) {
-            focusedDrawerTarget = null
-            handled = true
-        }
-        if (isExpanded) {
-            onToggle()
-            handled = true
+            // Keep a usable focus target when the destination is empty, rather than clearing
+            // bookkeeping while the actual focus remains in a supposedly closed drawer.
+            returnFocusToContent()
+        } else {
+            cancelPendingDrawerFocus()
+            remoteMenuExpanded = false
+            if (isExpanded) onToggle()
         }
         return handled
     }
@@ -191,10 +232,8 @@ fun TvDrawerLayout(
         }
     }
 
-    LaunchedEffect(isExpanded, selectedMenuRoute) {
-        if (isExpanded) {
-            requestDrawerFocus(lastFocusedRoute.takeIf { it in itemFocusRequesters } ?: selectedMenuRoute)
-        }
+    LaunchedEffect(isExpanded, selectedMenuRoute, menuRoutes) {
+        if (isExpanded) requestDrawerFocus(lastFocusedRoute)
     }
 
     // Content screens normally establish their own first TV focus target. Loading, empty and
@@ -221,15 +260,8 @@ fun TvDrawerLayout(
         }
     }
 
-    // Navigation Compose can restore focus onto the matching rail item when a new top-level
-    // destination installs its drawer. Recover once during that drawer's initial composition;
-    // later, intentional user focus inside the rail is left untouched.
-    LaunchedEffect(selectedRoute) {
-        delay(260)
-        if (!isExpanded && focusedDrawerTarget == selectedRoute) {
-            runCatching { focusManager.moveFocus(FocusDirection.Right) }
-        }
-    }
+    // Content entry focus belongs to the destination. Do not run a timed geometric
+    // move here: it can override a deliberate menu selection made just after navigation.
 
     LaunchedEffect(shouldExpandDrawer) {
         if (shouldExpandDrawer) {
@@ -242,37 +274,7 @@ fun TvDrawerLayout(
         }
     }
 
-    LaunchedEffect(drawerExpanded, pendingDrawerFocusRoute, menuRoutes) {
-        val route = pendingDrawerFocusRoute ?: return@LaunchedEffect
-        if (!drawerExpanded) return@LaunchedEffect
-
-        delay(80)
-        val routeIndex = menuRoutes.indexOf(route)
-        val requester = itemFocusRequesters[route]
-        if (routeIndex >= 0 && requester != null) {
-            listState.scrollAndRequestFocusSafely(
-                index = routeIndex,
-                requester = requester,
-                reason = "TV drawer remote focus $route"
-            )
-        }
-        pendingDrawerFocusRoute = null
-    }
-
-    LaunchedEffect(drawerExpanded, focusedIndex) {
-        if (!drawerExpanded || focusedIndex !in menuRoutes.indices) return@LaunchedEffect
-
-        val visibleItems = listState.layoutInfo.visibleItemsInfo
-        if (visibleItems.isEmpty()) return@LaunchedEffect
-
-        val firstVisibleIndex = visibleItems.first().index
-        val lastVisibleIndex = visibleItems.last().index
-        if (focusedIndex < firstVisibleIndex || focusedIndex > lastVisibleIndex) {
-            listState.scrollToItem(focusedIndex)
-        }
-    }
-
-    Row(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(IdealPlayerColors.Background)
@@ -284,17 +286,8 @@ fun TvDrawerLayout(
 
                 when (event.nativeKeyEvent.keyCode) {
                     AndroidKeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        // Keep right-D-pad handling inside Compose. A drawer item has no fixed
-                        // content requester because every route supplies a different content
-                        // tree, so ask the focus manager for the nearest valid right-hand target.
-                        // Consuming the event when no target exists is deliberate: otherwise an
-                        // unhandled event can escape to the Activity on some TV launchers.
-                        if (focusedDrawerTarget != null) {
-                            runCatching { focusManager.moveFocus(FocusDirection.Right) }
-                                .onFailure { error ->
-                                    Timber.tag(TV_DRAWER_LOG_TAG)
-                                        .w(error, "Unable to move focus from drawer to content")
-                                }
+                        if (focusedDrawerTarget != null || remoteMenuExpanded) {
+                            returnFocusToContent()
                             true
                         } else {
                             false
@@ -326,11 +319,26 @@ fun TvDrawerLayout(
                 }
             }
     ) {
+        // Keep catalog constraints stable while the rail animates over it. Resizing the
+        // entire destination per frame remeasures grids, text and the live preview.
+        Box(
+            modifier = Modifier.fillMaxSize()
+                .padding(start = dimens.drawerCollapsedWidth + dimens.drawerGutter)
+                .focusRequester(contentFocusRequester)
+                .focusRestorer()
+                .focusGroup()
+        ) {
+            content()
+        }
+
         Column(
             modifier = Modifier
-                .width(drawerWidth)
-                .fillMaxHeight()
                 .background(IdealPlayerColors.Surface)
+                .tvDrawerAnimatedViewport(
+                    animatedWidth = drawerWidth,
+                    targetWidth = if (drawerExpanded) dimens.drawerWidth else dimens.drawerCollapsedWidth
+                )
+                .fillMaxHeight()
                 .padding(
                     vertical = if (drawerExpanded) 16.dp else 18.dp,
                     horizontal = if (drawerExpanded) 10.dp else 8.dp
@@ -350,6 +358,21 @@ fun TvDrawerLayout(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
+                    .focusProperties {
+                        onEnter = {
+                            // The collapsed/expanded rail may recompose lazy children. Restore
+                            // by stable route, rather than a disposed focus-node identity or
+                            // the geometric row nearest the content's vertical position.
+                            val route = lastFocusedRoute.takeIf { it in itemFocusRequesters }
+                                ?: selectedMenuRoute ?: menuRoutes.first()
+                            if (listState.isItemFullyVisible(menuRoutes.indexOf(route))) {
+                                itemFocusRequesters.getValue(route).requestFocus()
+                            } else {
+                                cancelFocusChange()
+                                requestDrawerFocus(route)
+                            }
+                        }
+                    }
                     .focusGroup(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 contentPadding = PaddingValues(bottom = 8.dp)
@@ -365,6 +388,7 @@ fun TvDrawerLayout(
                         focusRequester = itemFocusRequesters.getValue(item.route),
                         trapUp = index == 0,
                         trapDown = false,
+                        onVerticalMove = ::moveDrawerFocusBy,
                         onFocusChanged = { isFocused ->
                             if (isFocused) {
                                 focusedDrawerTarget = item.route
@@ -376,11 +400,12 @@ fun TvDrawerLayout(
                         },
                         onClick = {
                             if (item.route == selectedRoute) {
-                                runCatching { focusManager.moveFocus(FocusDirection.Right) }
+                                returnFocusToContent()
                             } else {
                                 // The destination owns its first-focus policy. Releasing the old
                                 // rail node prevents focus restoration from pinning the new route
                                 // under an expanded drawer.
+                                cancelPendingDrawerFocus()
                                 focusManager.clearFocus(force = true)
                                 onNavigate(item.route)
                             }
@@ -399,6 +424,7 @@ fun TvDrawerLayout(
                         focusRequester = itemFocusRequesters.getValue(Routes.EXIT),
                         trapUp = items.isEmpty(),
                         trapDown = true,
+                        onVerticalMove = ::moveDrawerFocusBy,
                         onFocusChanged = { isFocused ->
                             if (isFocused) {
                                 focusedDrawerTarget = Routes.EXIT
@@ -414,17 +440,18 @@ fun TvDrawerLayout(
             }
         }
 
-        Spacer(
-            modifier = Modifier
-                .width(dimens.drawerGutter)
-                .fillMaxHeight()
-                .background(IdealPlayerColors.Background)
-        )
-
-        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-            content()
-        }
     }
+}
+
+/** Animate the viewport, not the constraints of every lazy item and its text. */
+internal fun Modifier.tvDrawerAnimatedViewport(
+    animatedWidth: State<Dp>,
+    targetWidth: Dp
+): Modifier = clipToBounds().layout { measurable, constraints ->
+    val contentWidth = targetWidth.roundToPx().coerceIn(constraints.minWidth, constraints.maxWidth)
+    val placeable = measurable.measure(constraints.copy(minWidth = contentWidth, maxWidth = contentWidth))
+    val viewportWidth = animatedWidth.value.roundToPx().coerceIn(constraints.minWidth, constraints.maxWidth)
+    layout(viewportWidth, placeable.height) { placeable.placeRelative(0, 0) }
 }
 
 @Composable
@@ -432,7 +459,7 @@ private fun TvDrawerBrand(
     isExpanded: Boolean,
     logoPainter: androidx.compose.ui.graphics.painter.Painter
 ) {
-    val containerColor by animateColorAsState(
+    val containerColor = animateColorAsState(
         targetValue = if (isExpanded) {
             IdealPlayerColors.SurfaceVariant.copy(alpha = 0.36f)
         } else {
@@ -446,7 +473,7 @@ private fun TvDrawerBrand(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(18.dp))
-            .background(containerColor)
+            .drawBehind { drawRect(containerColor.value) }
             .padding(
                 horizontal = if (isExpanded) 14.dp else 10.dp,
                 vertical = if (isExpanded) 14.dp else 12.dp
@@ -462,8 +489,8 @@ private fun TvDrawerBrand(
         )
         AnimatedVisibility(
             visible = isExpanded,
-            enter = fadeIn(animationSpec = tween(160)) + expandHorizontally(animationSpec = tween(160)),
-            exit = fadeOut(animationSpec = tween(120)) + shrinkHorizontally(animationSpec = tween(120))
+            enter = fadeIn(animationSpec = tween(160)),
+            exit = fadeOut(animationSpec = tween(120))
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Spacer(modifier = Modifier.width(12.dp))
@@ -482,8 +509,18 @@ private fun TvDrawerBrand(
 private fun FocusRequester.requestFocusSafely(reason: String) {
     runCatching { requestFocus() }
         .onFailure { error ->
-            Timber.tag(TV_DRAWER_LOG_TAG).w(error, "Unable to request focus for %s", reason)
+            Timber.tag(TV_DRAWER_LOG_TAG).w(
+                "Unable to request focus for %s: %s",
+                reason,
+                error.javaClass.simpleName
+            )
         }
+}
+
+private fun LazyListState.isItemFullyVisible(index: Int): Boolean {
+    val item = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index } ?: return false
+    return item.offset >= layoutInfo.viewportStartOffset &&
+        item.offset + item.size <= layoutInfo.viewportEndOffset
 }
 
 private suspend fun LazyListState.scrollAndRequestFocusSafely(
@@ -491,184 +528,101 @@ private suspend fun LazyListState.scrollAndRequestFocusSafely(
     requester: FocusRequester,
     reason: String
 ) {
-    // A LazyColumn owns only the visible focus nodes. Scroll first so programmatic focus never
-    // points at a requester whose item has not been composed yet.
-    scrollToItem(index)
+    // Do not scroll an already-visible row to the top on every key press. That changes
+    // the geometry under the remote and invalidates the list layout unnecessarily.
+    val visible = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+    if (isItemFullyVisible(index)) {
+        // Already attached: apply focus in this key event, not one frame after the
+        // user's next direction. Only off-screen targets need the layout barrier.
+        requester.requestFocusSafely(reason)
+        return
+    }
+    when {
+        visible == null -> scrollToItem(index)
+        visible.offset < layoutInfo.viewportStartOffset ->
+            scrollBy((visible.offset - layoutInfo.viewportStartOffset).toFloat())
+        visible.offset + visible.size > layoutInfo.viewportEndOffset ->
+            scrollBy((visible.offset + visible.size - layoutInfo.viewportEndOffset).toFloat())
+    }
     withFrameNanos { }
     requester.requestFocusSafely(reason)
 }
 
 @Composable
-private fun CollapsedDrawerPlate(
+private fun TvDrawerPlate(
     item: DrawerItem,
     isSelected: Boolean,
-    isFocused: Boolean
+    isFocused: Boolean,
+    isExpanded: Boolean
 ) {
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) A2Motion.FocusScale else 1f,
-        animationSpec = tween(A2Motion.StandardMillis, easing = FastOutSlowInEasing),
-        label = "collapseScale"
+    val dimens = LocalIdealPlayerDimens.current
+    val startDirection = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1f else -1f
+    val shape = RoundedCornerShape(14.dp)
+    val scale = animateFloatAsState(
+        if (isFocused) A2Motion.FocusScale else 1f,
+        tween(A2Motion.StandardMillis, easing = FastOutSlowInEasing), label = "drawerPlateScale"
     )
-
-    val bgColor by animateColorAsState(
-        targetValue = when {
+    val background = animateColorAsState(
+        when {
             isFocused -> IdealPlayerColors.SurfaceFocus
             isSelected -> IdealPlayerColors.SurfaceSelected
             else -> IdealPlayerColors.CardBackground
-        },
-        animationSpec = tween(A2Motion.StandardMillis, easing = FastOutSlowInEasing),
-        label = "collapseBg"
+        }, tween(A2Motion.StandardMillis, easing = FastOutSlowInEasing), label = "drawerPlateBackground"
     )
-
     val contentColor by animateColorAsState(
-        targetValue = when {
+        when {
             isFocused || isSelected -> IdealPlayerColors.TextPrimary
             item.route == Routes.EXIT -> IdealPlayerColors.Error
             else -> IdealPlayerColors.TextSecondary
-        },
-        animationSpec = tween(A2Motion.StandardMillis, easing = FastOutSlowInEasing),
-        label = "collapseContent"
+        }, tween(A2Motion.StandardMillis, easing = FastOutSlowInEasing), label = "drawerPlateContent"
     )
-
-    val itemShape = RoundedCornerShape(14.dp)
-    val borderWidth = when {
-        isFocused -> 4.dp
-        isSelected -> 2.dp
-        else -> 1.dp
-    }
+    val iconStart = animateDpAsState(
+        if (isExpanded) (if (isSelected) 18.dp else 12.dp)
+        else (dimens.drawerCollapsedWidth - 16.dp - 32.dp) / 2,
+        tween(A2Motion.StandardMillis, easing = FastOutSlowInEasing), label = "drawerIconPosition"
+    )
+    val labelAlpha = animateFloatAsState(
+        if (isExpanded) 1f else 0f, tween(160), label = "drawerLabelAlpha"
+    )
+    val labelStart = if (isSelected) 64.dp else 58.dp
+    val borderWidth = if (isFocused) 4.dp else if (isSelected) 2.dp else 1.dp
     val borderColor = when {
         isFocused -> IdealPlayerColors.FocusBorder
         isSelected -> IdealPlayerColors.SelectedBorder
         else -> IdealPlayerColors.CardBorder
     }
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(64.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                shape = itemShape
-                clip = false
-            }
-            .clip(itemShape)
-            .background(bgColor)
-            .border(borderWidth, borderColor, itemShape),
-        contentAlignment = Alignment.Center
-    ) {
+    // Keep the same icon, text and animation nodes across open/close. Replacing every
+    // plate caused a large composition/layout burst at both ends of the width animation.
+    Box(Modifier.fillMaxWidth().height(64.dp)
+        .graphicsLayer { scaleX = scale.value; scaleY = scale.value }
+        .clip(shape)
+        .drawBehind { drawRect(background.value) }
+        .border(borderWidth, borderColor, shape)) {
         if (isSelected) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 2.dp)
-                    .width(4.dp)
-                    .height(28.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(IdealPlayerColors.Secondary)
-            )
+            Box(Modifier.align(Alignment.CenterStart).padding(start = 2.dp)
+                .width(4.dp).height(28.dp).clip(RoundedCornerShape(2.dp))
+                .background(IdealPlayerColors.Secondary))
         }
         Icon(
             imageVector = if (isSelected) item.selectedIcon else item.icon,
             contentDescription = item.label,
             tint = contentColor,
-            modifier = Modifier.size(32.dp)
+            modifier = Modifier.align(Alignment.CenterStart).size(32.dp)
+                .graphicsLayer { translationX = startDirection * iconStart.value.toPx() }
         )
-    }
-}
-
-@Composable
-private fun ExpandedDrawerPlate(
-    item: DrawerItem,
-    isSelected: Boolean,
-    isFocused: Boolean
-) {
-    val plateShape = RoundedCornerShape(14.dp)
-
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) A2Motion.FocusScale else 1f,
-        animationSpec = tween(A2Motion.StandardMillis, easing = FastOutSlowInEasing),
-        label = "expandScale"
-    )
-
-    val bgColor by animateColorAsState(
-        targetValue = when {
-            isFocused -> IdealPlayerColors.SurfaceFocus
-            isSelected -> IdealPlayerColors.SurfaceSelected
-            else -> IdealPlayerColors.CardBackground
-        },
-        animationSpec = tween(A2Motion.StandardMillis, easing = FastOutSlowInEasing),
-        label = "expandBg"
-    )
-
-    val contentColor by animateColorAsState(
-        targetValue = when {
-            isFocused || isSelected -> IdealPlayerColors.TextPrimary
-            item.route == Routes.EXIT -> IdealPlayerColors.Error
-            else -> IdealPlayerColors.TextSecondary
-        },
-        animationSpec = tween(A2Motion.StandardMillis, easing = FastOutSlowInEasing),
-        label = "expandContent"
-    )
-
-    val borderWidth = when {
-        isFocused -> 4.dp
-        isSelected -> 2.dp
-        else -> 1.dp
-    }
-    val borderColor = when {
-        isFocused -> IdealPlayerColors.FocusBorder
-        isSelected -> IdealPlayerColors.SelectedBorder
-        else -> IdealPlayerColors.CardBorder
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(64.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                shape = plateShape
-                clip = false
-            }
-            .clip(plateShape)
-            .background(bgColor)
-            .border(borderWidth, borderColor, plateShape),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        if (isSelected) {
-            Box(
-                modifier = Modifier
-                    .padding(start = 2.dp)
-                    .width(4.dp)
-                    .height(28.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(IdealPlayerColors.Secondary)
-            )
-        }
-        Box(
-            modifier = Modifier
-                .padding(start = 12.dp, end = 14.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = if (isSelected) item.selectedIcon else item.icon,
-                contentDescription = item.label,
-                tint = contentColor,
-                modifier = Modifier.size(32.dp)
-            )
-        }
-
         Text(
             text = item.label,
+            modifier = Modifier.align(Alignment.CenterStart)
+                .wrapContentWidth(Alignment.Start, unbounded = true)
+                .requiredWidth((dimens.drawerWidth - 20.dp - labelStart).coerceAtLeast(1.dp))
+                .graphicsLayer { translationX = startDirection * labelStart.toPx(); alpha = labelAlpha.value }
+                .then(if (isExpanded) Modifier else Modifier.clearAndSetSemantics { }),
             style = MaterialTheme.typography.titleMedium,
             color = contentColor,
             fontWeight = if (isFocused || isSelected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Spacer(modifier = Modifier.width(16.dp))
     }
 }
 
@@ -681,6 +635,7 @@ private fun TvDrawerItemRow(
     focusRequester: FocusRequester,
     trapUp: Boolean,
     trapDown: Boolean,
+    onVerticalMove: (Int) -> Unit,
     onFocusChanged: (Boolean) -> Unit,
     onClick: () -> Unit
 ) {
@@ -705,6 +660,22 @@ private fun TvDrawerItemRow(
                 if (trapDown) down = FocusRequester.Cancel
             }
             .focusRequester(focusRequester)
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) {
+                    return@onPreviewKeyEvent false
+                }
+                when (event.nativeKeyEvent.keyCode) {
+                    AndroidKeyEvent.KEYCODE_DPAD_UP -> {
+                        onVerticalMove(-1)
+                        true
+                    }
+                    AndroidKeyEvent.KEYCODE_DPAD_DOWN -> {
+                        onVerticalMove(1)
+                        true
+                    }
+                    else -> false
+                }
+            }
             .testTag("tv_drawer_item_${item.route}")
             .clickable(
                 interactionSource = interactionSource,
@@ -717,19 +688,12 @@ private fun TvDrawerItemRow(
             },
         contentAlignment = if (isExpanded) Alignment.CenterStart else Alignment.Center
     ) {
-        if (isExpanded) {
-            ExpandedDrawerPlate(
-                item = item,
-                isSelected = isSelected,
-                isFocused = isFocused
-            )
-        } else {
-            CollapsedDrawerPlate(
-                item = item,
-                isSelected = isSelected,
-                isFocused = isFocused
-            )
-        }
+        TvDrawerPlate(
+            item = item,
+            isSelected = isSelected,
+            isFocused = isFocused,
+            isExpanded = isExpanded
+        )
     }
 }
 
@@ -769,6 +733,7 @@ fun MobileScaffoldLayout(
         Row(
             modifier = modifier
                 .fillMaxSize()
+                .safeDrawingPadding()
                 .background(IdealPlayerColors.Background)
         ) {
             TabletNavigationRail(
@@ -800,10 +765,12 @@ private fun MobileBottomNavigation(
     selectedRoute: String,
     onNavigate: (String) -> Unit
 ) {
+    val barHeight = maxOf(76.dp, (34 + 32 * LocalDensity.current.fontScale).dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(76.dp)
+            .navigationBarsPadding()
+            .height(barHeight)
             .background(IdealPlayerColors.SurfaceElevated)
             .border(
                 width = 1.dp,
@@ -856,7 +823,7 @@ private fun MobileBottomNavigation(
                     text = item.label,
                     color = iconColor,
                     style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -870,8 +837,7 @@ private fun TabletNavigationRail(
     onNavigate: (String) -> Unit
 ) {
     val items = tabletRailItems
-
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .width(80.dp)
             .fillMaxHeight()
@@ -881,32 +847,80 @@ private fun TabletNavigationRail(
                 color = IdealPlayerColors.CardBorder,
                 shape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
             )
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Image(
-            painter = painterResource(id = R.mipmap.ic_launcher_foreground),
-            contentDescription = stringResource(R.string.app_name),
-            contentScale = ContentScale.Fit,
-            modifier = Modifier.size(48.dp)
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-
-        items.forEachIndexed { index, item ->
-            if (index == items.lastIndex) {
-                Spacer(modifier = Modifier.weight(1f))
+        if (maxHeight < 560.dp) {
+            val listState = rememberLazyListState()
+            LaunchedEffect(selectedRoute, items) {
+                val selectedIndex = items.indexOfFirst { it.route == selectedRoute }
+                if (selectedIndex >= 0) {
+                    // The logo occupies item zero. Keep the selected destination visible after
+                    // split-screen, landscape, or other compact-height configuration changes.
+                    listState.scrollToItem(selectedIndex + 1)
+                }
             }
-            TabletNavigationItem(
-                item = item,
-                isSelected = selectedRoute == item.route,
-                onClick = { onNavigate(item.route) }
-            )
-            if (index < items.lastIndex - 1) {
-                Spacer(modifier = Modifier.height(4.dp))
+
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag(TABLET_COMPACT_RAIL_TAG),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                item(key = "logo") {
+                    TabletRailLogo(modifier = Modifier.padding(bottom = 4.dp))
+                }
+                itemsIndexed(
+                    items = items,
+                    key = { _, item -> item.route }
+                ) { _, item ->
+                    TabletNavigationItem(
+                        item = item,
+                        isSelected = selectedRoute == item.route,
+                        onClick = { onNavigate(item.route) }
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                TabletRailLogo()
+                Spacer(modifier = Modifier.height(8.dp))
+
+                items.forEachIndexed { index, item ->
+                    if (index == items.lastIndex) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                    TabletNavigationItem(
+                        item = item,
+                        isSelected = selectedRoute == item.route,
+                        onClick = { onNavigate(item.route) }
+                    )
+                    if (index < items.lastIndex - 1) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
+                }
             }
         }
     }
 }
+
+@Composable
+private fun TabletRailLogo(modifier: Modifier = Modifier) {
+    Image(
+        painter = painterResource(id = R.mipmap.ic_launcher_foreground),
+        contentDescription = stringResource(R.string.app_name),
+        contentScale = ContentScale.Fit,
+        modifier = modifier.size(48.dp)
+    )
+}
+
+internal const val TABLET_COMPACT_RAIL_TAG = "tablet_compact_navigation_rail"
 
 @Composable
 private fun TabletNavigationItem(

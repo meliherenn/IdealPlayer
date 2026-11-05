@@ -67,7 +67,7 @@ fun TvLiveTvScreen(
 @Composable
 fun TvGuideRouteScreen(
     onNavigate: (String) -> Unit,
-    onPlayChannel: (String, String, Long, String) -> Unit
+    onPlayChannel: (com.idealplayer.app.ui.navigation.PlaybackDestination) -> Unit
 ) {
     TvGuideScreen(
         isTv = true,

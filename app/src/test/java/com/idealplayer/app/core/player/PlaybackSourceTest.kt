@@ -72,4 +72,28 @@ class PlaybackSourceTest {
         assertThat(summary.second).doesNotContain("media")
         assertThat(summary.toString()).doesNotContain("secret")
     }
+
+    @Test
+    fun `external subtitle URLs are preserved across header merge and parsing`() {
+        val merged = withPlaybackHeaders(
+            rawUrl = "https://media.example.test/movie/1.mkv",
+            additionalHeaders = mapOf("User-Agent" to "IdealPlayer/Android"),
+            additionalSubtitles = listOf(
+                "https://media.example.test/subs/1.tr.srt",
+                "https://media.example.test/subs/1.en.vtt",
+                "file:///sdcard/local.srt",
+                "content://media/external/subtitle/1",
+                "javascript:alert(1)"
+            )
+        )
+
+        val source = parsePlaybackSource(merged)
+        assertThat(source.url).isEqualTo("https://media.example.test/movie/1.mkv")
+        assertThat(source.userAgent).isEqualTo("IdealPlayer/Android")
+        assertThat(source.requestProperties).doesNotContainKey("Subtitle-Url")
+        assertThat(source.subtitleUrls).containsExactly(
+            "https://media.example.test/subs/1.tr.srt",
+            "https://media.example.test/subs/1.en.vtt"
+        ).inOrder()
+    }
 }

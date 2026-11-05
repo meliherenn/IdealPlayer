@@ -7,6 +7,12 @@ enum class PlaybackProfile {
     VOD
 }
 
+enum class FrameRateMatchingMode {
+    AUTO,
+    OFF,
+    ALWAYS
+}
+
 /**
  * Display / Aspect Ratio modes available to the user.
  */
@@ -41,6 +47,26 @@ enum class LiveLatencyMode(val label: String) {
 }
 
 /**
+ * Preferred live stream container/transport format for Xtream / dual-format streams.
+ */
+enum class LiveStreamFormat(val label: String) {
+    AUTO("Auto"),
+    HLS("HLS (.m3u8)"),
+    TS("MPEG-TS (.ts)");
+
+    companion object {
+        fun fromStoredValue(value: String?): LiveStreamFormat {
+            val normalized = value?.trim()?.uppercase() ?: return AUTO
+            return when (normalized) {
+                "HLS", "M3U8", ".M3U8" -> HLS
+                "TS", "MPEGTS", "MPEG-TS", ".TS" -> TS
+                else -> entries.firstOrNull { it.name.equals(normalized, ignoreCase = true) } ?: AUTO
+            }
+        }
+    }
+}
+
+/**
  * Playback lifecycle states.
  */
 enum class PlaybackState {
@@ -60,7 +86,8 @@ data class TrackInfo(
     val role: String = "",
     val isDefault: Boolean = false,
     val isForced: Boolean = false,
-    val isHearingImpaired: Boolean = false
+    val isHearingImpaired: Boolean = false,
+    val isAudioDescription: Boolean = false
 )
 
 /**
@@ -80,6 +107,7 @@ data class QualityOption(
  * Full player state exposed to the UI.
  */
 data class PlayerState(
+    val requestId: Long = 0L,
     val playbackState: PlaybackState = PlaybackState.IDLE,
     val isPlaying: Boolean = false,
     val currentPosition: Long = 0,
@@ -122,7 +150,7 @@ interface PlayerEngine {
 
     fun initialize()
     fun release()
-    fun play(url: String, startPosition: Long = 0, profile: PlaybackProfile = PlaybackProfile.VOD)
+    fun play(url: String, startPosition: Long = 0, profile: PlaybackProfile = PlaybackProfile.VOD, requestId: Long = 0L)
     fun pause()
     fun resume()
     fun stop()
@@ -133,6 +161,7 @@ interface PlayerEngine {
     fun selectAudioTrack(index: Int)
     fun selectSubtitleTrack(index: Int)
     fun disableSubtitles()
+    fun setAudioDescriptionEnabled(enabled: Boolean) {}
     fun setAspectRatio(mode: AspectRatioMode)
     fun setVideoQualityMode(mode: VideoQualityMode) {}
     fun selectVideoTrack(index: Int) {}

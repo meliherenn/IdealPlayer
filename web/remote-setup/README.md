@@ -1,11 +1,13 @@
 # Connected IdealPlayer
 
-Static companion site for optional TV playlist entry. The Android app keeps this feature disabled
-unless both `REMOTE_SETUP_API_BASE_URL` and `REMOTE_SETUP_WEB_BASE_URL` are configured at build time.
-No deployment endpoint, Supabase project ref, service key, playlist URL, or provider credential is
-bundled in this repository.
+Static companion site for optional TV playlist entry. The Android app and the included endpoint are
+currently disabled while the owner-authenticated claim/ACK protocol and independent expiry purge
+are completed and deployment-verified. Configuration alone does not enable this flow.
+No Supabase anon/service-role key, playlist URL, or provider credential is bundled in this
+repository. The production companion page contains only its public Edge Function endpoint so users
+who open the site manually can enter a TV code without reconstructing the QR query string.
 
-It supports:
+The future enabled flow supports:
 
 - Xtream / Portal credentials
 - M3U / M3U8 URL
@@ -26,19 +28,20 @@ Open:
 http://127.0.0.1:4173/?code=A7K9Q2BC
 ```
 
-Provide the HTTPS API base in the query string used by the TV QR code:
+The production site has a fixed public API destination. A QR link carries only the pairing code:
 
 ```text
-https://setup.example.com/?code=A7K9Q2BC&api=https%3A%2F%2Fsetup-api.example.com
+https://setup.example.com/?code=A7K9Q2BC
 ```
 
-The companion site posts:
+When the authenticated protocol is eventually enabled, the companion site will post:
 
 ```text
 POST /api/pairings/{pairingCode}/playlist
 ```
 
-Without `api`, it only builds the payload locally and allows copying it for integration testing.
+Local development must use a separately configured build or test harness; the production page does
+not accept an API destination from query parameters.
 
 ## Included Supabase backend
 

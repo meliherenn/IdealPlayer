@@ -1,10 +1,14 @@
 package com.idealplayer.app.core.datastore
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
+
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import com.idealplayer.app.core.common.Constants
+import com.idealplayer.app.core.security.SecretEnvelopeCodec
 
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -31,7 +35,7 @@ data class AppSettings(
     val controllerAutoHideMs: Long = Constants.CONTROLLER_AUTO_HIDE_MS,
 
     // Audio & Subtitle
-    val defaultSubtitleLanguage: String = "off",
+    val defaultSubtitleLanguage: String = "system",
     val defaultAudioLanguage: String = "system",
     val autoEnableSubtitles: Boolean = false,
     val subtitleSize: Int = 18,
@@ -45,11 +49,13 @@ data class AppSettings(
     val preferHwDecoding: Boolean = true,
     val allowQualityFallback: Boolean = true,
     val autoPlayerFallback: Boolean = true,
+    val frameRateMatchingMode: String = "AUTO",
     val hardwareAcceleration: Int = 1,
     val bufferDurationMs: Int = Constants.DEFAULT_BUFFER_MS,
 
     // Live TV
     val liveLatencyMode: String = "BALANCED",
+    val preferredLiveStreamFormat: String = "AUTO",
     val liveReconnectOnFailure: Boolean = true,
     val rememberLastChannel: Boolean = true,
     val startFullscreenLive: Boolean = true,
@@ -63,13 +69,15 @@ data class AppSettings(
 
     // EPG
     val epgUrl: String = "",
+    val epgOwnerPlaylistId: Long = 0,
     val epgLastSync: Long = 0L,
     val epgAutoSync: Boolean = true
 )
 
 @Singleton
 class SettingsDataStore @Inject constructor(
-    @ApplicationContext private val context: Context
+    @ApplicationContext private val context: Context,
+    private val secretCodec: SecretEnvelopeCodec
 ) {
     private val store = context.dataStore
 
@@ -103,12 +111,14 @@ class SettingsDataStore @Inject constructor(
         val PREFER_HW_DECODING = booleanPreferencesKey("prefer_hw_decoding")
         val ALLOW_QUALITY_FALLBACK = booleanPreferencesKey("allow_quality_fallback")
         val AUTO_PLAYER_FALLBACK = booleanPreferencesKey("auto_player_fallback")
+        val FRAME_RATE_MATCHING_MODE = stringPreferencesKey("frame_rate_matching_mode")
         val PLAYBACK_ENGINE_PROFILES = stringSetPreferencesKey("playback_engine_profiles")
         val HW_ACCEL = intPreferencesKey("hw_acceleration")
         val BUFFER_DURATION = intPreferencesKey("buffer_duration_ms")
 
         // Live TV
         val LIVE_LATENCY_MODE = stringPreferencesKey("live_latency_mode")
+        val PREFERRED_LIVE_STREAM_FORMAT = stringPreferencesKey("preferred_live_stream_format")
         val LIVE_RECONNECT = booleanPreferencesKey("live_reconnect_on_failure")
         val REMEMBER_LAST_CHANNEL = booleanPreferencesKey("remember_last_channel")
         val START_FULLSCREEN_LIVE = booleanPreferencesKey("start_fullscreen_live")
@@ -120,8 +130,21 @@ class SettingsDataStore @Inject constructor(
 
         // EPG
         val EPG_URL = stringPreferencesKey("epg_url")
+        val EPG_OWNER_PLAYLIST_ID = longPreferencesKey("epg_owner_playlist_id")
+        val SECRET_MIGRATION_VERSION = intPreferencesKey("secret_migration_version")
         val EPG_LAST_SYNC = longPreferencesKey("epg_last_sync")
         val EPG_AUTO_SYNC = booleanPreferencesKey("epg_auto_sync")
+    }
+
+    val secretMigrationVersion: Flow<Int> = store.data.map { it[Keys.SECRET_MIGRATION_VERSION] ?: 0 }
+
+    suspend fun migrateLegacySecrets(version: Int) {
+        store.edit { prefs ->
+            val old = prefs[Keys.EPG_URL].orEmpty()
+            val secured = secretCodec.encrypt(old)
+            if (secured != old) prefs[Keys.EPG_URL] = secured
+            prefs[Keys.SECRET_MIGRATION_VERSION] = version
+        }
     }
 
     val settings: Flow<AppSettings> = store.data.map { prefs ->
@@ -138,7 +161,7 @@ class SettingsDataStore @Inject constructor(
             autoPlayNextEpisode = prefs[Keys.AUTO_PLAY_NEXT] ?: true,
             controllerAutoHideMs = prefs[Keys.CONTROLLER_AUTO_HIDE] ?: Constants.CONTROLLER_AUTO_HIDE_MS,
 
-            defaultSubtitleLanguage = prefs[Keys.SUBTITLE_LANG] ?: "off",
+            defaultSubtitleLanguage = prefs[Keys.SUBTITLE_LANG] ?: "system",
             defaultAudioLanguage = prefs[Keys.AUDIO_LANG] ?: "system",
             autoEnableSubtitles = prefs[Keys.AUTO_ENABLE_SUBTITLES] ?: false,
             subtitleSize = prefs[Keys.SUBTITLE_SIZE] ?: 18,
@@ -151,10 +174,12 @@ class SettingsDataStore @Inject constructor(
             preferHwDecoding = prefs[Keys.PREFER_HW_DECODING] ?: true,
             allowQualityFallback = prefs[Keys.ALLOW_QUALITY_FALLBACK] ?: true,
             autoPlayerFallback = prefs[Keys.AUTO_PLAYER_FALLBACK] ?: true,
+            frameRateMatchingMode = prefs[Keys.FRAME_RATE_MATCHING_MODE] ?: "AUTO",
             hardwareAcceleration = prefs[Keys.HW_ACCEL] ?: 1,
             bufferDurationMs = prefs[Keys.BUFFER_DURATION] ?: Constants.DEFAULT_BUFFER_MS,
 
             liveLatencyMode = prefs[Keys.LIVE_LATENCY_MODE] ?: "BALANCED",
+            preferredLiveStreamFormat = prefs[Keys.PREFERRED_LIVE_STREAM_FORMAT] ?: "AUTO",
             liveReconnectOnFailure = prefs[Keys.LIVE_RECONNECT] ?: true,
             rememberLastChannel = prefs[Keys.REMEMBER_LAST_CHANNEL] ?: true,
             startFullscreenLive = prefs[Keys.START_FULLSCREEN_LIVE] ?: true,
@@ -163,11 +188,14 @@ class SettingsDataStore @Inject constructor(
             lastPlaylistId = prefs[Keys.LAST_PLAYLIST_ID] ?: -1,
             rememberQualityPerChannel = prefs[Keys.REMEMBER_QUALITY] ?: false,
 
-            epgUrl = prefs[Keys.EPG_URL] ?: "",
+            epgUrl = secretCodec.decryptOrEmpty(prefs[Keys.EPG_URL].orEmpty()),
+            epgOwnerPlaylistId = prefs[Keys.EPG_OWNER_PLAYLIST_ID] ?: 0,
             epgLastSync = prefs[Keys.EPG_LAST_SYNC] ?: 0L,
             epgAutoSync = prefs[Keys.EPG_AUTO_SYNC] ?: true
         )
     }
+
+        .flowOn(Dispatchers.IO)
 
     // ━━━━━━ App General ━━━━━━
     suspend fun updateAppLanguage(language: String) { store.edit { it[Keys.APP_LANGUAGE] = language } }
@@ -206,10 +234,14 @@ class SettingsDataStore @Inject constructor(
     suspend fun updatePreferHwDecoding(enabled: Boolean) { store.edit { it[Keys.PREFER_HW_DECODING] = enabled } }
     suspend fun updateAllowQualityFallback(enabled: Boolean) { store.edit { it[Keys.ALLOW_QUALITY_FALLBACK] = enabled } }
     suspend fun updateAutoPlayerFallback(enabled: Boolean) { store.edit { it[Keys.AUTO_PLAYER_FALLBACK] = enabled } }
+    suspend fun updateFrameRateMatchingMode(mode: String) {
+        store.edit { it[Keys.FRAME_RATE_MATCHING_MODE] = mode }
+    }
     suspend fun updateBufferDuration(ms: Int) { store.edit { it[Keys.BUFFER_DURATION] = ms } }
 
     // ━━━━━━ Live TV ━━━━━━
     suspend fun updateLiveLatencyMode(mode: String) { store.edit { it[Keys.LIVE_LATENCY_MODE] = mode } }
+    suspend fun updatePreferredLiveStreamFormat(format: String) { store.edit { it[Keys.PREFERRED_LIVE_STREAM_FORMAT] = format } }
     suspend fun updateLiveReconnect(enabled: Boolean) { store.edit { it[Keys.LIVE_RECONNECT] = enabled } }
     suspend fun updateRememberLastChannel(enabled: Boolean) { store.edit { it[Keys.REMEMBER_LAST_CHANNEL] = enabled } }
     suspend fun updateStartFullscreenLive(enabled: Boolean) { store.edit { it[Keys.START_FULLSCREEN_LIVE] = enabled } }
@@ -261,7 +293,15 @@ class SettingsDataStore @Inject constructor(
     }
 
     // ━━━━━━ EPG ━━━━━━
-    suspend fun updateEpgUrl(url: String) { store.edit { it[Keys.EPG_URL] = url } }
+    suspend fun updateEpgUrl(url: String) {
+        store.edit { it[Keys.EPG_URL] = secretCodec.encrypt(url) }
+    }
+    suspend fun updateEpgSource(url: String, playlistId: Long) {
+        store.edit {
+            it[Keys.EPG_URL] = secretCodec.encrypt(url)
+            it[Keys.EPG_OWNER_PLAYLIST_ID] = playlistId
+        }
+    }
     suspend fun updateEpgLastSync(time: Long) { store.edit { it[Keys.EPG_LAST_SYNC] = time } }
     suspend fun updateEpgAutoSync(enabled: Boolean) { store.edit { it[Keys.EPG_AUTO_SYNC] = enabled } }
 

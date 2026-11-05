@@ -171,7 +171,9 @@ class IdealPlayerDatabaseMigrationTest {
                 IdealPlayerDatabase.MIGRATION_3_4,
                 IdealPlayerDatabase.MIGRATION_4_5,
                 IdealPlayerDatabase.MIGRATION_5_6,
-                IdealPlayerDatabase.MIGRATION_6_7
+                IdealPlayerDatabase.MIGRATION_6_7,
+                IdealPlayerDatabase.MIGRATION_7_8,
+                IdealPlayerDatabase.MIGRATION_8_9
             )
             .allowMainThreadQueries()
             .build()
@@ -210,12 +212,12 @@ class IdealPlayerDatabaseMigrationTest {
             // behavioural guarantee behind the unique (channelId, startTime) index.
             val now = 1_500L
             db.epgDao().insertAll(
-                listOf(EpgProgramEntity(channelId = "1", title = "First", startTime = 1_000, endTime = 2_000))
+                listOf(EpgProgramEntity(playlistId = playlistId, channelId = "1", title = "First", startTime = 1_000, endTime = 2_000))
             )
             db.epgDao().insertAll(
-                listOf(EpgProgramEntity(channelId = "1", title = "Second", startTime = 1_000, endTime = 2_000))
+                listOf(EpgProgramEntity(playlistId = playlistId, channelId = "1", title = "Second", startTime = 1_000, endTime = 2_000))
             )
-            val current = db.epgDao().getCurrentProgramsForIds(listOf("1"), now)
+            val current = db.epgDao().getCurrentProgramsForIds(playlistId, listOf("1"), now)
             assertThat(current).hasSize(1)
             assertThat(current.single().title).isEqualTo("Second")
         }

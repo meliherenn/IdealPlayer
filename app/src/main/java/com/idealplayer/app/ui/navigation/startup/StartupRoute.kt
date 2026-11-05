@@ -5,14 +5,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.idealplayer.app.core.datastore.AppSettings
 import com.idealplayer.app.core.datastore.SettingsDataStore
-import com.idealplayer.app.core.model.Playlist
-import com.idealplayer.app.core.model.PlaylistType
+import com.idealplayer.app.core.model.PlaylistSummary
 import com.idealplayer.app.data.repository.PlaylistRepository
 import com.idealplayer.app.ui.components.LoadingScreen
 import com.idealplayer.app.ui.navigation.Routes
@@ -35,10 +34,10 @@ internal data class StartupDecision(
 )
 
 internal fun resolveStartupDecision(
-    playlists: List<Playlist>,
+    playlists: List<PlaylistSummary>,
     settings: AppSettings
 ): StartupDecision {
-    val usablePlaylists = playlists.filter(Playlist::isUsableForStartup)
+    val usablePlaylists = playlists.filter(PlaylistSummary::isUsableForStartup)
     if (usablePlaylists.isEmpty()) {
         return StartupDecision(targetRoute = Routes.PLAYLISTS)
     }
@@ -69,7 +68,7 @@ class StartupViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            val playlists = playlistRepository.getAllPlaylists().first()
+            val playlists = playlistRepository.getPlaylistSummaries().first()
             val settings = settingsDataStore.settings.first()
             val decision = resolveStartupDecision(playlists, settings)
 
@@ -104,14 +103,7 @@ fun StartupRoute(
     LoadingScreen()
 }
 
-private fun Playlist.isUsableForStartup(): Boolean {
-    val hasSource = when (type) {
-        PlaylistType.M3U_URL -> url.isNotBlank()
-        PlaylistType.M3U_FILE -> filePath.isNotBlank()
-        PlaylistType.XTREAM_CODES ->
-            serverUrl.isNotBlank() && username.isNotBlank() && password.isNotBlank()
-    }
-
+private fun PlaylistSummary.isUsableForStartup(): Boolean {
     val hasPlayableCatalog = channelCount > 0 || movieCount > 0 || seriesCount > 0
-    return hasSource && hasPlayableCatalog
+    return !requiresCredentialReentry && hasPlayableCatalog
 }

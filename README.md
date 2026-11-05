@@ -12,8 +12,8 @@ M3U/M3U8 and Xtream input, XMLTV EPG support, Media3 playback, and LibVLC fallba
 The repository does not bundle channels, playlists, provider directories, stream URLs, accounts, or
 copyrighted media. Users are responsible for supplying content they are authorized to access.
 
-Current app version: `1.2.5` (`versionCode` 39). Android configuration: min SDK 26, compile/target
-SDK 35, Java 17.
+Current app version: `1.2.8` (`versionCode` 42). Android configuration: min SDK 26, compile/target
+SDK 36, Java 17.
 
 ## Features
 
@@ -29,8 +29,8 @@ SDK 35, Java 17.
 - Android TV launcher, D-pad navigation, explicit focus treatment, and TV player overlays.
 - PBKDF2-hashed parental PIN with encrypted local preference storage and lockout behavior.
 - Optional TMDB metadata enrichment when a developer supplies an API key.
-- Optional self-hosted update and Connected IdealPlayer TV setup integrations, disabled in normal builds unless
-  explicitly configured.
+- Optional Connected IdealPlayer TV setup integration, currently closed pending the authenticated
+  claim/ACK and expiry-purge protocol.
 
 ## Architecture
 
@@ -60,22 +60,22 @@ Composables only attach the active engine to a surface.
 
 | Area | Version / implementation |
 |---|---|
-| Kotlin | 2.0.21 |
-| Android Gradle Plugin / Gradle | 8.7.3 / 8.9 |
-| Jetpack Compose BOM | 2024.09.03 |
-| Hilt | 2.51.1 |
-| Room | 2.6.1 |
-| DataStore | 1.1.1 |
-| Retrofit / OkHttp | 2.11.0 / 4.12.0 |
-| Media3 | 1.5.0 |
-| LibVLC | 3.6.0 |
+| Kotlin | 2.2.20 |
+| Android Gradle Plugin / Gradle | 8.12.3 / 8.13 |
+| Jetpack Compose BOM | 2026.06.01 |
+| Hilt | 2.58 / AndroidX Hilt 1.3.0 |
+| Room | 2.8.4 |
+| DataStore / WorkManager | 1.2.1 / 2.11.2 |
+| Retrofit / OkHttp | 3.0.0 / 5.4.0 |
+| Media3 / FFmpeg audio decoder | 1.9.4 / 1.9.0+1 |
+| LibVLC | 3.7.2 |
 | Coroutines | 1.9.0 |
 
 ## Setup
 
 Prerequisites:
 
-- Android Studio with Android SDK 35 and build tools installed.
+- Android Studio with Android SDK 36 and build tools installed.
 - JDK 17.
 - Android SDK path in an untracked `local.properties` file.
 
@@ -102,11 +102,20 @@ secret; use a backend proxy if the key needs stronger protection.
 ./gradlew :app:testDebugUnitTest
 ./gradlew :app:lintDebug
 ./gradlew :app:assembleRelease
+./gradlew :app:bundleRelease :benchmark:assembleBenchmarkRelease
+bash scripts/check_lint_warning_budget.sh
+bash scripts/check_privacy_boundaries.sh
+bash scripts/check_native_compatibility.sh
+bash scripts/check_play_artifact.sh
 ```
 
-The default `release` variant is Play-oriented: it does not contain
-`REQUEST_INSTALL_PACKAGES`, the APK installer `FileProvider`, or the in-app APK update UI.
-Without local signing configuration, Gradle produces an unsigned release artifact.
+The `release` variant is Play-oriented. Without local signing configuration, Gradle produces an
+unsigned release artifact.
+
+For isolated local device checks, `scripts/run_emulator_lab.py` clones only an AVD's hardware
+configuration. A successful run deletes its temporary disks and retains configuration, logs and
+test evidence. Pass `--keep-disks` to preserve a successful lab for follow-up; failed labs remain
+available for diagnosis. Large generated outputs belong under ignored `build/` directories.
 
 For a Play upload bundle:
 
@@ -116,12 +125,8 @@ For a Play upload bundle:
 
 ## Release variants
 
-- `debug`: `.debug` application ID suffix, debug logging, no APK self-update permission.
-- `release`: minified Play-oriented release; no self-hosted updater.
-- `selfHostedRelease`: minified direct-distribution APK with explicit APK update support and
-  `REQUEST_INSTALL_PACKAGES`. Do not upload this variant to Google Play.
-
-Self-hosted update instructions are in [docs/self-hosted-updates.md](docs/self-hosted-updates.md).
+- `debug`: `.debug` application ID suffix and debug logging.
+- `release`: minified Play-oriented build used for the Google Play AAB.
 
 ## Rebrand installation and data note
 
@@ -132,17 +137,22 @@ not attempt unsafe, root-dependent, or automatic migration of that data.
 
 ## Connected IdealPlayer TV setup
 
-Connected IdealPlayer is an opt-in TV setup flow and stays disabled unless both HTTPS settings are supplied:
+Connected IdealPlayer is currently disabled while its owner-authenticated claim/ACK protocol and
+independent expiry purge are completed and deployment-verified. The settings below document the
+future fixed destinations; supplying them alone does not enable the flow:
 
 ```properties
 REMOTE_SETUP_API_BASE_URL=https://setup-api.example.com
 REMOTE_SETUP_WEB_BASE_URL=https://setup.example.com
 ```
 
-No backend account, endpoint, or key is committed. A Supabase Edge Function scaffold is included for
-the short-lived 8-character pairing API; deploy and configure it before building an APK with QR
-setup enabled. See [docs/connected-idealplayer-supabase.md](docs/connected-idealplayer-supabase.md) and
-[web/remote-setup/README.md](web/remote-setup/README.md). The QR image is generated locally.
+No backend credential or provider data is committed; the companion contains only its public endpoint
+identifier. A Supabase Edge Function scaffold is included for the future short-lived 8-character
+pairing API. It currently returns an unavailable response and
+the app/web flags remain closed; deployment and configuration alone cannot enable QR setup. See
+[docs/connected-idealplayer-supabase.md](docs/connected-idealplayer-supabase.md) and
+[web/remote-setup/README.md](web/remote-setup/README.md). The QR image is generated locally when
+the authenticated protocol is eventually enabled.
 
 ## Security and privacy notes
 
@@ -152,20 +162,21 @@ setup enabled. See [docs/connected-idealplayer-supabase.md](docs/connected-ideal
   port; Xtream network exceptions are not printed with credential-bearing request data.
 - Cleartext HTTP is intentionally permitted for user-supplied legacy IPTV endpoints. HTTPS should
   be preferred; the app cannot safely restrict unknown user domains in a static network policy.
-- Room migrations 1 through 7 are registered and schema 7 is exported. There is no destructive
+- Room migrations 1 through 8 are registered and schema 8 is exported. There is no destructive
   migration fallback.
-- The direct APK updater requires HTTPS, a valid SHA-256 digest, and a bounded download size.
 
 See [PRIVACY.md](PRIVACY.md) before publishing a store listing or hosting optional integrations.
 
 ## Quality and release documentation
 
+- [Living quality ledger](docs/QUALITY_LEDGER.md)
+- [Current master-plan status and remaining gates](docs/IMPLEMENTATION_PROGRESS.md)
 - [Manual QA checklist](docs/MANUAL_QA.md)
 - [Release checklist](docs/RELEASE_CHECKLIST.md)
-- [Self-hosted update guide](docs/self-hosted-updates.md)
 
-No emulator or physical-device results are claimed by this repository audit. Phone, TV, playback,
-PiP, focus, and installer behavior still require the linked device checklist.
+Local unit and synthetic emulator results are recorded with their scope and artifact identity in
+the linked status documents. Native security/license review, physical acceptance and the final
+Play-delivered candidate remain release gates; emulator passes do not certify those gates.
 
 ## Known limitations
 
@@ -173,8 +184,9 @@ PiP, focus, and installer behavior still require the linked device checklist.
 - Android TV focus and 10-foot layout require verification on real TV hardware or an emulator.
 - Connected IdealPlayer needs the included Supabase backend, or an equivalent API, to be deployed
   separately; it is off by default.
-- Playlist/Xtream credentials are stored in the app-private Room database. Backups are disabled,
-  but this is not equivalent to a SQLCipher-encrypted database on a compromised device.
+- Playlist, stream, Xtream and EPG source fields are stored as versioned AES-GCM envelopes backed
+  by Android Keystore. Backups are disabled. Catalog metadata itself is not a SQLCipher-encrypted
+  database and a fully compromised device remains outside the protection boundary.
 - Dependency and target-SDK policy must be reviewed again before each Play submission.
 
 ## Legal notice
@@ -185,4 +197,11 @@ affiliation with playlist providers, broadcasters, or channel operators.
 
 ## License
 
-Licensed under the [MIT License](LICENSE).
+IdealPlayer's own source code is licensed under the [MIT License](LICENSE).
+Bundled dependencies retain their own licenses; the application archive is not an MIT-only
+dependency distribution. See [third-party distribution notes](docs/SOURCE_DISTRIBUTION.md)
+for native package declarations, source preparation and the release blockers still open.
+The Jellyfin FFmpeg audio extension is retained to preserve software audio decoding within Media3,
+alongside VLC fallback. Its declared GPLv3 terms remain part of the distribution review; no
+closed-source compatibility or complete linked-library license clearance is asserted. See the
+[removal experiment and restoration results](docs/FFMPEG_REMOVAL_REVIEW.md).

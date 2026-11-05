@@ -7,6 +7,53 @@ import org.junit.Test
 class TvPlayerFocusSafetyTest {
 
     @Test
+    fun `blocking playback indicator is hidden while a modal panel is open`() {
+        assertThat(
+            shouldShowTvBlockingPlaybackOverlay(
+                blocking = true,
+                activePanel = TvPlayerPanel.NONE
+            )
+        ).isTrue()
+        assertThat(
+            shouldShowTvBlockingPlaybackOverlay(
+                blocking = true,
+                activePanel = TvPlayerPanel.CHANNELS
+            )
+        ).isFalse()
+        assertThat(
+            shouldShowTvBlockingPlaybackOverlay(
+                blocking = true,
+                activePanel = TvPlayerPanel.EPG
+            )
+        ).isFalse()
+    }
+
+    @Test
+    fun `channel number never overlaps a panel or playback error`() {
+        assertThat(
+            shouldShowTvChannelNumberOverlay(
+                channelNumberInput = "12",
+                activePanel = TvPlayerPanel.NONE,
+                showPlaybackError = false
+            )
+        ).isTrue()
+        assertThat(
+            shouldShowTvChannelNumberOverlay(
+                channelNumberInput = "12",
+                activePanel = TvPlayerPanel.EPG,
+                showPlaybackError = false
+            )
+        ).isFalse()
+        assertThat(
+            shouldShowTvChannelNumberOverlay(
+                channelNumberInput = "12",
+                activePanel = TvPlayerPanel.NONE,
+                showPlaybackError = true
+            )
+        ).isFalse()
+    }
+
+    @Test
     fun `playback kind is case insensitive and session context wins`() {
         assertThat(resolveTvPlaybackKind("live", hasLiveChannel = false, hasEpisode = false))
             .isEqualTo(TvPlaybackKind.LIVE)
@@ -36,9 +83,11 @@ class TvPlayerFocusSafetyTest {
                 hasPreviousEpisode = true,
                 hasNextEpisode = true,
                 hasAudioTracks = true,
-                hasSubtitleTracks = true
+                hasSubtitleTracks = true,
+                hasSeasonEpisodes = true
             )
         ).containsExactly(
+            TvOverlayAction.EPISODES,
             TvOverlayAction.PREVIOUS_EPISODE,
             TvOverlayAction.NEXT_EPISODE,
             TvOverlayAction.AUDIO,
@@ -50,13 +99,14 @@ class TvPlayerFocusSafetyTest {
         assertThat(
             tvPlayerUtilityActions(
                 playbackKind = TvPlaybackKind.LIVE,
-                hasChannels = false,
+                hasChannels = true,
                 hasPreviousEpisode = false,
                 hasNextEpisode = false,
-                hasAudioTracks = false,
-                hasSubtitleTracks = false
+                hasAudioTracks = true,
+                hasSubtitleTracks = true
             )
         ).containsExactly(
+            TvOverlayAction.CHANNELS,
             TvOverlayAction.EPG,
             TvOverlayAction.SCREEN_MODE,
             TvOverlayAction.SETTINGS

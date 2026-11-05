@@ -5,6 +5,7 @@ import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import coil.Coil
 import com.idealplayer.app.core.common.buildIdealPlayerImageLoader
+import com.idealplayer.app.core.worker.SecretMigrationWorker
 import dagger.hilt.android.HiltAndroidApp
 import okhttp3.OkHttpClient
 import timber.log.Timber
@@ -31,5 +32,6 @@ class IdealPlayerApp : Application(), Configuration.Provider {
         }
         // Initialize Coil with disk cache (100MB) and memory cache
         Coil.setImageLoader { buildIdealPlayerImageLoader(this, okHttpClient) }
+        SecretMigrationWorker.enqueue(this)
     }
 }

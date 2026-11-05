@@ -20,12 +20,19 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -43,6 +50,26 @@ import com.idealplayer.app.core.designsystem.theme.A2Spacing
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerTheme
 import com.idealplayer.app.core.designsystem.theme.LocalIdealPlayerDimens
+
+/** Keep the caller's language, font scale and TV design density in the separate dialog window. */
+@Composable
+fun A2Dialog(
+    onDismissRequest: () -> Unit,
+    properties: DialogProperties = DialogProperties(usePlatformDefaultWidth = false),
+    content: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    Dialog(onDismissRequest = onDismissRequest, properties = properties) {
+        CompositionLocalProvider(
+            LocalContext provides context,
+            LocalConfiguration provides configuration,
+            LocalDensity provides density,
+            content = content
+        )
+    }
+}
 
 /**
  * Reusable visual shell for A2 dialogs. Dismissal policy, business state and all displayed copy
@@ -64,8 +91,9 @@ fun A2DialogShell(
     val isTv = dimens.touchTargetMin >= 56.dp
     Surface(
         modifier = modifier
-            .fillMaxWidth()
             .widthIn(max = if (isTv) 720.dp else 560.dp)
+            .fillMaxWidth()
+            .imePadding()
             .semantics(mergeDescendants = false) {
                 paneTitle = title
                 this.stateDescription = stateDescription
@@ -78,7 +106,9 @@ fun A2DialogShell(
         shadowElevation = if (isTv) 24.dp else 12.dp
     ) {
         Column(
-            modifier = Modifier.padding(if (isTv) A2Spacing.xl else A2Spacing.lg),
+            modifier = Modifier
+                .verticalScroll(rememberScrollState())
+                .padding(if (isTv) A2Spacing.xl else A2Spacing.lg),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             if (icon != null) {
@@ -136,7 +166,7 @@ fun A2ConfirmationDialog(
     if (!visible) return
 
     val confirmFocusRequester = remember { FocusRequester() }
-    Dialog(
+    A2Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             dismissOnBackPress = dismissOnBackPress,
@@ -246,11 +276,7 @@ fun A2PinDialog(
     if (!visible) return
 
     val pinFocusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        withFrameNanos { }
-        runCatching { pinFocusRequester.requestFocus() }
-    }
-    Dialog(
+    A2Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             dismissOnBackPress = dismissOnBackPress,
@@ -258,6 +284,10 @@ fun A2PinDialog(
             usePlatformDefaultWidth = false
         )
     ) {
+        LaunchedEffect(Unit) {
+            withFrameNanos { }
+            runCatching { pinFocusRequester.requestFocus() }
+        }
         A2DialogShell(
             title = title,
             message = message,
@@ -320,7 +350,7 @@ fun A2ProgressDialog(
 ) {
     if (!visible) return
 
-    Dialog(
+    A2Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             dismissOnBackPress = dismissOnBackPress,

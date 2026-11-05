@@ -4,11 +4,38 @@ import com.google.common.truth.Truth.assertThat
 import com.idealplayer.app.core.player.parsePlaybackSource
 import java.io.IOException
 import java.io.InputStream
+import kotlinx.coroutines.CancellationException
 import org.junit.Assert.assertThrows
 import org.junit.Before
 import org.junit.Test
 
 class M3uParserTest {
+
+    @Test
+    fun `invalid responses and incomplete entries cannot become replacement snapshots`() {
+        val parser = M3uParser()
+        val validPrefix = "#EXTM3U\n#EXTINF:-1,Existing\nhttps://media.example.test/live/1\n"
+        for (body in listOf(
+            "<html><body>login required</body></html>", "{\"error\":\"expired\"}",
+            "upstream unavailable", "javascript:alert(1)",
+            validPrefix + "<html>upstream error</html>",
+            validPrefix + "#EXTINF:-1,Incomplete", "#EXT-X-TARGETDURATION:6\nhttps://media.example.test/segment.ts",
+            "#EXTINF:-1,Missing\n#EXTINF:-1,Another\nhttps://media.example.test/2",
+            "https://media.example.test/<html>",
+        )) {
+            val error = assertThrows(InvalidPlaylistException::class.java) { parser.parseText(body, 1) }
+            assertThat(error.message).doesNotContain(body)
+        }
+    }
+
+    @Test
+    fun `BOM and bare supported stream URLs remain accepted`() {
+        val result = M3uParser().parseText(
+            "\uFEFF#EXTM3U\nhttps://media.example.test/live/1\nudp://@239.0.0.1:1234\n" +
+                "rtsp://media.example.test/live\nsrt://media.example.test:9000", 1
+        )
+        assertThat(result.channels).hasSize(4)
+    }
 
     private lateinit var parser: M3uParser
 
@@ -355,5 +382,59 @@ class M3uParserTest {
         val result = parser.parseText(m3u, 1L)
 
         assertThat(result.epgUrl).isEqualTo("http://example.com/epg2.xml")
+    }
+
+    @Test
+    fun `large parse observes caller cancellation checks`() {
+        val m3u = buildString {
+            appendLine("#EXTM3U")
+            repeat(600) { appendLine("# synthetic comment $it") }
+        }
+        var checks = 0
+
+        assertThrows(CancellationException::class.java) {
+            parser.parse(m3u.byteInputStream(), 1L) {
+                checks += 1
+                if (checks == 2) throw CancellationException("cancel synthetic parse")
+            }
+        }
+
+        assertThat(checks).isEqualTo(2)
+    }
+
+    @Test
+    fun `parse external subtitle URLs from EXTINF attributes and EXTVLCOPT`() {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 subtitles="https://media.example.test/subs/1.tr.srt" group-title="Movies",Synthetic Movie
+            #EXTVLCOPT:sub-file=https://media.example.test/subs/1.en.vtt
+            https://media.example.test/movie/1.mkv
+        """.trimIndent()
+
+        val result = parser.parseText(m3u, 1L)
+        val source = parsePlaybackSource(result.movies.single().streamUrl)
+
+        assertThat(source.url).isEqualTo("https://media.example.test/movie/1.mkv")
+        assertThat(source.subtitleUrls).containsExactly(
+            "https://media.example.test/subs/1.tr.srt",
+            "https://media.example.test/subs/1.en.vtt"
+        ).inOrder()
+    }
+
+    @Test
+    fun `subtitle URLs containing commas or semicolons in query parameters are not corrupted`() {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 subtitles="https://media.example.test/subs/movie.srt?lang=tr,en&fmt=1;2, https://media.example.test/subs/second.vtt" group-title="Movies",Synthetic Movie
+            https://media.example.test/movie/1.mkv
+        """.trimIndent()
+
+        val result = parser.parseText(m3u, 1L)
+        val source = parsePlaybackSource(result.movies.single().streamUrl)
+
+        assertThat(source.subtitleUrls).containsExactly(
+            "https://media.example.test/subs/movie.srt?lang=tr,en&fmt=1;2",
+            "https://media.example.test/subs/second.vtt"
+        ).inOrder()
     }
 }

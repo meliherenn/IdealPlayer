@@ -7,6 +7,15 @@ import retrofit2.http.Query
 import retrofit2.http.Url
 
 interface XtreamApi {
+    @retrofit2.http.Streaming
+    @GET
+    suspend fun getCatalog(
+        @Url url: String,
+        @Query("username") username: String,
+        @Query("password") password: String,
+        @Query("action") action: String
+    ): okhttp3.ResponseBody
+
     @GET
     suspend fun authenticate(
         @Url url: String,

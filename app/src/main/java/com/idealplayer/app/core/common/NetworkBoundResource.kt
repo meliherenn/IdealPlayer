@@ -30,7 +30,7 @@ inline fun <DB, Network> networkBoundResource(
     crossinline saveFetchResult: suspend (Network) -> Unit,
     crossinline shouldFetch: (DB) -> Boolean = { true },
     crossinline onFetchFailed: (Throwable) -> Unit = { e ->
-        Timber.e(e, "networkBoundResource fetch failed")
+        Timber.e("Network-bound fetch failed: %s", e.javaClass.simpleName)
     }
 ): Flow<Resource<DB>> = flow {
     emit(Resource.Loading)
@@ -50,8 +50,7 @@ inline fun <DB, Network> networkBoundResource(
                 e.message?.contains("Unable to resolve host") == true ||
                     e.message?.contains("network") == true ->
                     "İnternet bağlantısı yok. Önbellek gösteriliyor."
-                else ->
-                    "Güncelleme başarısız. Önbellek gösteriliyor: ${e.localizedMessage}"
+                else -> "Güncelleme başarısız. Önbellek gösteriliyor."
             }
             emitAll(query().map { Resource.Error(errorMsg, e) })
         }

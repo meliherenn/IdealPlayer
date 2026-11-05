@@ -2,7 +2,7 @@ package com.idealplayer.app.ui.navigation.startup
 
 import com.google.common.truth.Truth.assertThat
 import com.idealplayer.app.core.datastore.AppSettings
-import com.idealplayer.app.core.model.Playlist
+import com.idealplayer.app.core.model.PlaylistSummary
 import com.idealplayer.app.core.model.PlaylistType
 import com.idealplayer.app.ui.navigation.Routes
 import org.junit.Test
@@ -12,12 +12,15 @@ class StartupRouteTest {
     @Test
     fun `returns playlists when there is no usable playlist`() {
         val playlists = listOf(
-            Playlist(
+            PlaylistSummary(
                 id = 1,
                 name = "Broken",
                 type = PlaylistType.M3U_URL,
-                url = "",
-                channelCount = 10
+                isActive = false,
+                channelCount = 10,
+                movieCount = 0,
+                seriesCount = 0,
+                requiresCredentialReentry = true
             )
         )
 
@@ -55,14 +58,15 @@ class StartupRouteTest {
         assertThat(decision.playlistToActivate).isNull()
     }
 
-    private fun playablePlaylist(id: Long, active: Boolean): Playlist {
-        return Playlist(
+    private fun playablePlaylist(id: Long, active: Boolean): PlaylistSummary {
+        return PlaylistSummary(
             id = id,
             name = "Playlist $id",
             type = PlaylistType.M3U_URL,
-            url = "https://example.com/$id.m3u",
             isActive = active,
-            channelCount = 12
+            channelCount = 12,
+            movieCount = 0,
+            seriesCount = 0
         )
     }
 }

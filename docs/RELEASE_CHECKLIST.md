@@ -1,5 +1,10 @@
 # Release checklist
 
+Current gate status and the physical test handoff are in
+[PHASE_I_RELEASE_HANDOFF.md](PHASE_I_RELEASE_HANDOFF.md). An unchecked or blocked gate must
+not be inferred to pass from a previous build. Google TV external continuation is disabled for
+this release; see [PHASE_H_GOOGLE_TV.md](PHASE_H_GOOGLE_TV.md).
+
 ## Source and version
 
 - Work from a dedicated release branch with a clean `git status --short`.
@@ -14,6 +19,13 @@
 
 ## Automated verification
 
+The commands below are a build baseline, not complete release acceptance. The latest instruction
+defers execution until source fixes settle. At that point run the complete Android CI workflow
+on the same clean JDK 17 revision, including Python/web/edge tests, coverage, both lint variants,
+Maven and native review gates, exact-artifact checks and the device matrix. Do not infer current
+passes from the historical reports. Remaining targeted device cases are listed in
+`PHASE_G_RUNTIME_MATRIX.md`.
+
 ```bash
 ./gradlew clean
 ./gradlew :app:assembleDebug
@@ -26,6 +38,15 @@
 - Investigate every new lint warning; document intentional cleartext and target-SDK warnings.
 - Confirm Room schema export exists and every schema version has a registered migration path.
 - Inspect release mapping/native-symbol outputs before archiving them.
+- Follow `SOURCE_DISTRIBUTION.md`: retain the owner-selected Jellyfin audio extension and verify
+  its exact packaged identity. Prepare required application/component sources, build/relinking
+  materials and notices under the applicable terms. No publication is performed by this checklist.
+- Resolve `scripts/native_review.json` against the exact packaged AARs with reviewed evidence.
+  `check_native_review.py` intentionally blocks readiness while any native security/license review
+  is open. An inventoried library or Maven no-match is not a completed native review.
+- Verify restored Media3 software audio coverage using `FFMPEG_REMOVAL_REVIEW.md` and the codec
+  probe's `requireSoftwareAudioSupport=true` assertions. Do not use the platform-only experiment
+  APK as the candidate or equate VLC fallback alone with retained Media3 functionality.
 
 ## Signing and artifacts
 

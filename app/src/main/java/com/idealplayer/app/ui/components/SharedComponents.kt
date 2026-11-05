@@ -28,6 +28,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -39,11 +41,13 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.idealplayer.app.R
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import com.idealplayer.app.core.common.orderCategoryNames
 import com.idealplayer.app.core.common.isUsableArtworkUrl
+import com.idealplayer.app.core.common.ArtworkMetrics
 import com.idealplayer.app.core.designsystem.theme.A2Motion
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
 import com.idealplayer.app.core.designsystem.theme.LocalIdealPlayerDimens
@@ -277,22 +281,46 @@ fun PosterImage(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
     fallbackStyle: ArtworkFallbackStyle = ArtworkFallbackStyle.Cinematic,
+    decodeClass: ArtworkDecodeClass = ArtworkDecodeClass.Card,
+    sizeToLayout: Boolean = false,
     onError: () -> Unit = {}
 ) {
     val safeUrl = url.takeIf(::isUsableArtworkUrl)
     val isTvLayout = LocalIdealPlayerDimens.current.touchTargetMin >= 56.dp
     var isLoading by remember { mutableStateOf(true) }
     var hasImageError by remember(url) { mutableStateOf(false) }
+    val decodeBounds = remember(isTvLayout, decodeClass) {
+        artworkDecodeBounds(isTvLayout, decodeClass)
+    }
+    val layoutSizeResolver = if (sizeToLayout && isTvLayout && decodeClass == ArtworkDecodeClass.Card) {
+        remember(decodeBounds) { ArtworkLayoutSizeResolver(decodeBounds, A2Motion.FocusScale) }
+    } else null
+    val measurement = if (com.idealplayer.app.BuildConfig.COMPOSITION_METRICS_ENABLED &&
+        isTvLayout && decodeClass == ArtworkDecodeClass.Card
+    ) remember(url) { ArtworkMetrics.CardLayout() } else null
 
     Box(modifier = modifier) {
         AsyncImage(
             model = ImageRequest.Builder(LocalContext.current)
                 .data(safeUrl)
+                .apply {
+                    if (layoutSizeResolver != null) size(layoutSizeResolver)
+                    else size(decodeBounds.widthPx, decodeBounds.heightPx)
+                }
+                .precision(Precision.INEXACT)
                 .crossfade(!isTvLayout)
+                .apply { measurement?.let { tag(ArtworkMetrics.CardLayout::class.java, it) } }
                 .build(),
             contentDescription = contentDescription,
             contentScale = contentScale,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().then(
+                if (layoutSizeResolver == null) Modifier else Modifier.onSizeChanged(layoutSizeResolver::updateSize)
+            ).then(
+                if (measurement == null) Modifier else Modifier.onSizeChanged {
+                    measurement.width = it.width
+                    measurement.height = it.height
+                }
+            ),
             onState = { state ->
                 isLoading = state is AsyncImagePainter.State.Loading
                 hasImageError = state is AsyncImagePainter.State.Error
@@ -309,6 +337,29 @@ fun PosterImage(
                 modifier = Modifier.fillMaxSize()
             )
         }
+    }
+}
+
+enum class ArtworkDecodeClass {
+    Card,
+    Backdrop
+}
+
+internal data class ArtworkDecodeBounds(val widthPx: Int, val heightPx: Int)
+
+internal fun artworkDecodeBounds(
+    isTvLayout: Boolean,
+    decodeClass: ArtworkDecodeClass
+): ArtworkDecodeBounds = when (decodeClass) {
+    ArtworkDecodeClass.Card -> if (isTvLayout) {
+        ArtworkDecodeBounds(widthPx = 640, heightPx = 960)
+    } else {
+        ArtworkDecodeBounds(widthPx = 512, heightPx = 768)
+    }
+    ArtworkDecodeClass.Backdrop -> if (isTvLayout) {
+        ArtworkDecodeBounds(widthPx = 1280, heightPx = 720)
+    } else {
+        ArtworkDecodeBounds(widthPx = 960, heightPx = 540)
     }
 }
 
@@ -429,13 +480,14 @@ fun RatingBadge(
     rating: Double,
     modifier: Modifier = Modifier
 ) {
+    val locale = LocalConfiguration.current.locales[0]
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(6.dp),
         color = IdealPlayerColors.RatingStarColor.copy(alpha = 0.9f)
     ) {
         Text(
-            text = String.format(Locale.getDefault(), "%.1f", rating),
+            text = String.format(locale, "%.1f", rating),
             style = MaterialTheme.typography.labelSmall,
             color = Color.Black,
             fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
@@ -678,10 +730,7 @@ fun QuickCategoryBar(
 ) {
     val dimens = LocalIdealPlayerDimens.current
     val allLabel = stringResource(R.string.category_all)
-    val quickList = buildList {
-        add(allLabel)
-        categories.take(5).forEach { add(it) }
-    }
+    val quickList = remember(categories) { quickCategoryItems(categories) }
 
     LazyRow(
         modifier = modifier.fillMaxWidth(),
@@ -689,14 +738,14 @@ fun QuickCategoryBar(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        items(quickList) { cat ->
-            val isAll = cat == allLabel
-            val isSelected = if (isAll) selectedCategory == null else selectedCategory == cat
+        items(quickList, key = { it.key }) { item ->
+            val cat = item.category
+            val isSelected = selectedCategory == cat
             FilterChip(
                 modifier = Modifier.heightIn(min = dimens.touchTargetMin),
                 selected = isSelected,
-                onClick = { onCategorySelected(if (isAll) null else cat) },
-                label = { Text(cat, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                onClick = { onCategorySelected(cat) },
+                label = { Text(cat ?: allLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = IdealPlayerColors.SurfaceSelected,
                     selectedLabelColor = IdealPlayerColors.Secondary,
@@ -713,7 +762,7 @@ fun QuickCategoryBar(
         }
 
         // "Browse All" button
-        item {
+        item(key = "quick:browse") {
             AssistChip(
                 modifier = Modifier.heightIn(min = dimens.touchTargetMin),
                 onClick = onBrowseAll,

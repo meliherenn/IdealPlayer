@@ -1,5 +1,8 @@
 package com.idealplayer.app.ui.live
 
+import com.idealplayer.app.ui.components.tvRememberedScrollFocus
+import android.app.Activity
+import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -15,20 +18,37 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import com.idealplayer.app.ui.catalog.CatalogPager
+import com.idealplayer.app.ui.catalog.CatalogListUiState
+import com.idealplayer.app.ui.catalog.CatalogScrollResetEffect
+import com.idealplayer.app.ui.catalog.catalogListUiState
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -37,18 +57,36 @@ import com.idealplayer.app.core.designsystem.theme.LocalIdealPlayerDimens
 import com.idealplayer.app.core.designsystem.theme.A2Motion
 import com.idealplayer.app.core.designsystem.theme.A2Shape
 import com.idealplayer.app.core.model.Channel
+import com.idealplayer.app.core.player.FrameRateMatchingMode
+import com.idealplayer.app.core.player.PlaybackProfile
+import com.idealplayer.app.core.player.PlaybackState
 import com.idealplayer.app.data.repository.ContentRepository
 import com.idealplayer.app.data.repository.PlaylistRepository
 import com.idealplayer.app.ui.components.*
 import com.idealplayer.app.ui.navigation.Routes
+import com.idealplayer.app.ui.player.PlayerLifecycleEffect
+import com.idealplayer.app.ui.player.PlayerShellMode
+import com.idealplayer.app.ui.player.PlayerSurfaceHost
+import com.idealplayer.app.ui.player.PlayerSurfaceHostState
+import com.idealplayer.app.ui.player.PlayerViewModel
+import com.idealplayer.app.ui.player.playbackPresentationStates
+import com.idealplayer.app.ui.player.withoutPlaybackProgress
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import androidx.compose.ui.res.stringResource
 import com.idealplayer.app.R
+import com.idealplayer.app.BuildConfig
+import com.idealplayer.app.core.common.CompositionMetrics
+import com.idealplayer.app.core.common.LiveFocusMetrics
+import com.idealplayer.app.core.common.LiveNavigationProbe
+import com.idealplayer.app.core.common.rethrowIfCancellation
+import com.idealplayer.app.data.parser.epgLookupKeysForChannel
+import kotlinx.coroutines.ensureActive
 
 data class LiveTvState(
     val channels: List<Channel> = emptyList(),
@@ -58,6 +96,11 @@ data class LiveTvState(
     val groupCounts: Map<String, Int> = emptyMap(),
     val selectedGroup: String? = null,
     val isLoading: Boolean = true,
+    val isLoadingMore: Boolean = false,
+    val canLoadMore: Boolean = false,
+    val loadFailed: Boolean = false,
+    val totalCount: Int = 0,
+    val query: String = "",
     val epgPrograms: Map<Long, com.idealplayer.app.data.parser.EpgProgram> = emptyMap()
 )
 
@@ -69,98 +112,160 @@ class LiveTvViewModel @Inject constructor(
 ) : ViewModel() {
     private val _state = MutableStateFlow(LiveTvState())
     val state: StateFlow<LiveTvState> = _state.asStateFlow()
-    private var epgAutoDiscoveryPlaylistId: Long? = null
+
+    private val pager = CatalogPager<Channel>(keyOf = Channel::id)
+    private var activePlaylistId: Long? = null
+    private var sourceScope: kotlinx.coroutines.CoroutineScope? = null
+    private var visibleEpgJob: kotlinx.coroutines.Job? = null
+    private var visibleEpgChannels: List<Channel> = emptyList()
+    private var visibleEpgKeys: Map<Pair<Long, Long>, List<String>> = emptyMap()
+    private var selectionGeneration = 0L
+
+    private companion object {
+        const val VISIBLE_EPG_DEBOUNCE_MS = 200L
+        const val VISIBLE_EPG_REFRESH_MS = 30_000L
+        const val MAX_VISIBLE_EPG_CHANNELS = 50
+    }
 
     init {
         viewModelScope.launch {
-            playlistRepository.getActivePlaylist().collectLatest { playlist ->
-                if (playlist == null) {
-                    epgAutoDiscoveryPlaylistId = null
-                    _state.value = LiveTvState()
-                } else {
-                    _state.update {
-                        it.copy(
-                            channels = emptyList(),
-                            mobileChannels = emptyList(),
-                            groups = emptyList(),
-                            mobileGroups = emptyList(),
-                            groupCounts = emptyMap(),
-                            selectedGroup = null,
-                            isLoading = true
-                        )
+            pager.state.collect { page ->
+                _state.update { it.copy(
+                    channels = page.items, mobileChannels = page.items, totalCount = page.totalCount,
+                    isLoading = page.isLoading, isLoadingMore = page.isLoadingMore,
+                    canLoadMore = page.canLoadMore, loadFailed = page.failed
+                ) }
+            }
+        }
+        viewModelScope.launch {
+            playlistRepository.getActivePlaylistSummary().distinctUntilChangedBy { it?.id to it?.sourceRevision }
+                .collectLatest { playlist ->
+                    pager.clear()
+                    selectionGeneration++
+                    visibleEpgJob?.cancel()
+                    visibleEpgChannels = emptyList()
+                    visibleEpgKeys = emptyMap()
+                    sourceScope = null
+                    activePlaylistId = playlist?.id
+                    _state.value = LiveTvState(isLoading = playlist != null)
+                    if (playlist == null) return@collectLatest
+                    kotlinx.coroutines.coroutineScope {
+                        sourceScope = this
+                        pager.observeItems(this) { size ->
+                            val selection = _state.value
+                            contentRepository.observeChannelsWindow(playlist.id, selection.selectedGroup, selection.query, size)
+                        }
+                        launch { playlistRepository.ensureEpgSynced(playlist.id) }
+                        combine(
+                            contentRepository.getChannelGroupCounts(playlist.id).map { it.toList() },
+                            contentRepository.catalogAccessPolicy,
+                            contentRepository.observeCatalogRevision(playlist.id)
+                        ) { counts, policy, revision -> Triple(counts, policy, revision) }.distinctUntilChanged().collect { (entries, policy, _) ->
+                            val counts = entries.toMap()
+                            val groups = counts.keys.toList()
+                            val retained = _state.value.channels.filter { policy.allows(it.groupTitle) }
+                            _state.update { it.copy(
+                                groups = groups, mobileGroups = groups, groupCounts = counts,
+                                selectedGroup = it.selectedGroup?.takeIf(counts::containsKey),
+                                channels = retained, mobileChannels = retained
+                            ) }
+                            if (BuildConfig.COMPOSITION_METRICS_ENABLED) {
+                                val measured = _state.value
+                                CompositionMetrics.gauge("live.groups.count", measured.groups.size.toLong())
+                                CompositionMetrics.gauge("live.groups.same_reference", if (measured.groups === measured.mobileGroups) 1L else 0L)
+                                CompositionMetrics.gauge("live.groups.equal_values", if (measured.groups == measured.mobileGroups) 1L else 0L)
+                                CompositionMetrics.gauge("live.channels.same_reference", if (measured.channels === measured.mobileChannels) 1L else 0L)
+                            }
+                            reloadChannels(retained)
+                        }
                     }
-
-                    contentRepository.getChannels(playlist.id)
-                        .combine(contentRepository.getChannelGroups(playlist.id)) { channels, groups ->
-                            channels to groups
-                        }
-                        .collectLatest { (channels, groups) ->
-                            val orderedChannels = channels
-                            val processed = withContext(Dispatchers.Default) {
-                                val groupCounts = orderedChannels
-                                    .filter { it.groupTitle.isNotBlank() }
-                                    .groupBy { it.groupTitle }
-                                    .mapValues { it.value.size }
-
-                                ProcessedLiveTvContent(
-                                    groups = groups,
-                                    mobileGroups = groups,
-                                    mobileChannels = orderedChannels,
-                                    groupCounts = groupCounts
-                                )
-                            }
-
-                            _state.update { currentState ->
-                                val selectedGroup = currentState.selectedGroup
-                                    ?.takeIf { it in processed.groups }
-
-                                currentState.copy(
-                                    channels = orderedChannels,
-                                    mobileChannels = processed.mobileChannels,
-                                    groups = processed.groups,
-                                    mobileGroups = processed.mobileGroups,
-                                    groupCounts = processed.groupCounts,
-                                    selectedGroup = selectedGroup,
-                                    isLoading = false
-                                )
-                            }
-
-                            if (
-                                orderedChannels.isNotEmpty() &&
-                                epgAutoDiscoveryPlaylistId != playlist.id
-                            ) {
-                                epgAutoDiscoveryPlaylistId = playlist.id
-                                viewModelScope.launch {
-                                    val synced = playlistRepository.ensureEpgSynced(playlist)
-                                    if (synced) {
-                                        val channelsForEpg = _state.value.channels
-                                        if (channelsForEpg.isNotEmpty()) {
-                                            val programs = epgRepository.getCurrentProgramsForChannels(channelsForEpg)
-                                            _state.update { it.copy(epgPrograms = programs) }
-                                        }
-                                    }
-                                }
-                            }
-                        }
                 }
+        }
+    }
+
+    private fun reloadChannels(retained: List<Channel> = emptyList()) {
+        val scope = sourceScope ?: return
+        val playlistId = activePlaylistId ?: return
+        val selection = _state.value
+        selectionGeneration++
+        visibleEpgJob?.cancel()
+        val retainedById = retained.associateBy(Channel::id)
+        val visible = visibleEpgChannels.mapNotNull { retainedById[it.id] }
+        _state.update { it.copy(epgPrograms = it.epgPrograms.filterKeys(retainedById::containsKey)) }
+        pager.reset(scope, retained) { offset, limit ->
+            contentRepository.getChannelsPage(playlistId, selection.selectedGroup, limit, offset, selection.query)
+        }
+        // An unchanged viewport may not restart the UI effect after a publication refresh.
+        // Retain permitted EPG entries and resume the bounded polling window explicitly.
+        visibleEpgChannels = emptyList()
+        visibleEpgKeys = emptyMap()
+        if (visible.isNotEmpty()) loadEpgForVisibleChannels(visible)
+    }
+
+    fun selectGroup(group: String?) {
+        if (_state.value.selectedGroup == group) return
+        _state.update { it.copy(
+            selectedGroup = group, channels = emptyList(), mobileChannels = emptyList(),
+            isLoading = activePlaylistId != null, isLoadingMore = false,
+            canLoadMore = false, loadFailed = false, totalCount = 0
+        ) }
+        reloadChannels()
+    }
+
+    fun search(query: String) {
+        if (_state.value.query == query) return
+        _state.update { it.copy(
+            query = query, channels = emptyList(), mobileChannels = emptyList(),
+            isLoading = activePlaylistId != null, isLoadingMore = false,
+            canLoadMore = false, loadFailed = false, totalCount = 0
+        ) }
+        reloadChannels()
+    }
+
+    fun loadMore() = pager.append()
+    fun retryPage() = pager.retry()
+
+    fun toggleFavorite(channel: Channel) {
+        viewModelScope.launch { contentRepository.toggleChannelFavorite(channel.id, !channel.isFavorite) }
+    }
+
+    fun loadEpgForVisibleChannels(channels: List<Channel>) {
+        if (BuildConfig.COMPOSITION_METRICS_ENABLED) CompositionMetrics.count("epg.live.viewport_requests")
+        val requested = channels.distinctBy(Channel::id).take(MAX_VISIBLE_EPG_CHANNELS)
+        // Favorites/history and row order do not change the EPG lookup. Metadata/source edits do.
+        val keys = requested.associate { (it.playlistId to it.id) to epgLookupKeysForChannel(it) }
+        val hadWindow = visibleEpgChannels.isNotEmpty()
+        visibleEpgChannels = requested
+        if (keys == visibleEpgKeys && visibleEpgJob?.isActive == true) return
+        visibleEpgKeys = keys
+        visibleEpgJob?.cancel()
+        if (requested.isEmpty()) {
+            _state.update { it.copy(epgPrograms = emptyMap()) }
+            return
+        }
+        val generation = selectionGeneration
+        visibleEpgJob = sourceScope?.launch {
+            // First load stays immediate. Subsequent motion keeps its cached overlap until settled.
+            if (hadWindow) kotlinx.coroutines.delay(VISIBLE_EPG_DEBOUNCE_MS)
+            while (kotlinx.coroutines.currentCoroutineContext().isActive) {
+                if (BuildConfig.COMPOSITION_METRICS_ENABLED) CompositionMetrics.count("epg.live.lookup_started")
+                try {
+                    val programs = epgRepository.getCurrentProgramsForChannels(requested)
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    if (generation != selectionGeneration) return@launch
+                    if (BuildConfig.COMPOSITION_METRICS_ENABLED) CompositionMetrics.count("epg.live.lookup_completed")
+                    // Replace the bounded window after success: absent/expired programs must disappear.
+                    _state.update { it.copy(epgPrograms = programs) }
+                } catch (error: Exception) {
+                    error.rethrowIfCancellation()
+                    // A read failure must not cancel the catalog source; retain data and retry.
+                    timber.log.Timber.w("Visible EPG refresh failed: %s", error.javaClass.simpleName)
+                }
+                kotlinx.coroutines.delay(VISIBLE_EPG_REFRESH_MS)
             }
         }
     }
 
-    fun selectGroup(group: String?) = _state.update { it.copy(selectedGroup = group) }
-
-    fun toggleFavorite(channel: Channel) {
-        viewModelScope.launch {
-            contentRepository.toggleChannelFavorite(channel.id, !channel.isFavorite)
-        }
-    }
-
-    fun loadEpgForVisibleChannels(channels: List<Channel>) {
-        viewModelScope.launch {
-            val programs = epgRepository.getCurrentProgramsForChannels(channels)
-            _state.update { it.copy(epgPrograms = programs) }
-        }
-    }
 }
 
 @Composable
@@ -181,8 +286,7 @@ fun LiveTvScreen(
             onToggle = { isDrawerExpanded = !isDrawerExpanded },
             onNavigate = onNavigate
         ) {
-            if (state.isLoading) LoadingScreen()
-            else TvLiveTvContent(state, viewModel, onPlayChannel)
+            TvLiveTvContent(state, viewModel, onPlayChannel)
         }
     } else {
         MobileLiveTvContent(state, viewModel, onPlayChannel, onNavigate)
@@ -196,6 +300,17 @@ private fun TvLiveTvContent(
     viewModel: LiveTvViewModel,
     onPlayChannel: (String, String, Long, String?) -> Unit
 ) {
+    val navigationProbeId = if (BuildConfig.COMPOSITION_METRICS_ENABLED) remember {
+        LiveNavigationProbe.allocateLive()
+    } else 0
+    if (BuildConfig.COMPOSITION_METRICS_ENABLED) {
+        DisposableEffect(navigationProbeId) {
+            LiveNavigationProbe.attachLive(navigationProbeId)
+            onDispose { LiveNavigationProbe.detachLive(navigationProbeId) }
+        }
+    }
+    val compositionCpu = if (BuildConfig.COMPOSITION_METRICS_ENABLED) CompositionMetrics.beginCpu() else 0L
+    if (BuildConfig.COMPOSITION_METRICS_ENABLED) SideEffect { CompositionMetrics.count("live.root.commits") }
     val dimens = LocalIdealPlayerDimens.current
     val allCategoryLabel = stringResource(R.string.category_all)
     val displayCategories = remember(state.groups, allCategoryLabel) {
@@ -215,32 +330,143 @@ private fun TvLiveTvContent(
     }
     val initialCategoryFocusRequester = remember { FocusRequester() }
     var hasRequestedInitialFocus by remember { mutableStateOf(false) }
-    var query by remember { mutableStateOf("") }
-    var previewChannelId by remember { mutableStateOf<Long?>(null) }
-    Row(modifier = Modifier.fillMaxSize()) {
-        val display = remember(state.channels, state.selectedGroup, query) {
-            state.channels.filter { channel ->
-                (state.selectedGroup == null || channel.groupTitle == state.selectedGroup) &&
-                    (query.isBlank() || channel.name.contains(query, ignoreCase = true))
+    val query = state.query
+    var previewChannelId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var previewChannelIndex by rememberSaveable { mutableIntStateOf(-1) }
+    // Capture the saved anchor once without making normal focus writes invalidate the root.
+    val initialFocusAnchor = remember {
+        Snapshot.withoutReadObservation { previewChannelId to previewChannelIndex }
+    }
+    val initialFocusScope = remember { state.selectedGroup to state.query }
+    val searchFocusRequester = remember { FocusRequester() }
+    val previewFocusRequester = remember { FocusRequester() }
+    val context = LocalContext.current
+    val activity = context as? Activity
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val inlinePlayerViewModel: PlayerViewModel = hiltViewModel(key = "tv-live-inline-preview")
+    var activeInlineChannel by remember { mutableStateOf(inlinePlayerViewModel.session.value.currentChannel) }
+
+    if (activeInlineChannel != null) {
+        PlayerLifecycleEffect(inlinePlayerViewModel, activity, isTv = true)
+    }
+
+    LaunchedEffect(activeInlineChannel?.id, activeInlineChannel?.streamUrl) {
+        val channel = activeInlineChannel ?: return@LaunchedEffect
+        inlinePlayerViewModel.init(
+            url = channel.streamUrl,
+            title = channel.name,
+            startPos = 0L,
+            contentId = channel.id,
+            contentType = "LIVE",
+            groupContext = state.selectedGroup ?: channel.groupTitle
+        )
+    }
+
+    Row(modifier = Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+        // Real input takes priority over an asynchronous initial restore. Never consume it.
+        if (!hasRequestedInitialFocus && event.type == KeyEventType.KeyDown) hasRequestedInitialFocus = true
+        false
+    }) {
+        val bodyCpu = if (BuildConfig.COMPOSITION_METRICS_ENABLED) CompositionMetrics.beginCpu() else 0L
+        if (BuildConfig.COMPOSITION_METRICS_ENABLED) SideEffect { CompositionMetrics.count("live.body.commits") }
+        val display = state.channels
+        // Row handlers capture only the values they use. EPG snapshots must not replace
+        // every visible row's focus/key/click lambdas through the whole screen state.
+        val lastChannelIndex = display.lastIndex
+        val canLoadMore = state.canLoadMore
+        val loadFailed = state.loadFailed
+        val selectedGroup = state.selectedGroup
+        val previewChannel = activeInlineChannel
+            ?: display.firstOrNull { it.id == previewChannelId }
+            ?: display.firstOrNull()
+
+        val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+        CatalogScrollResetEffect(state.selectedGroup, query = state.query) {
+            listState.requestScrollToItem(0)
+        }
+        val contentState = catalogListUiState(display.size, state.isLoading, state.loadFailed)
+        val channelKeys = remember(display) { display.map { it.id } }
+        val channelFocus = rememberTvLazyListFocus(listState, channelKeys)
+        if (BuildConfig.COMPOSITION_METRICS_ENABLED) {
+            SideEffect {
+                LiveNavigationProbe.committed(navigationProbeId, activeInlineChannel?.id, previewChannel?.id,
+                    channelKeys.filter { it == activeInlineChannel?.id || it == previewChannel?.id }.take(2))
+            }
+            val groupIndex = state.selectedGroup?.let(state.groups::indexOf) ?: -1
+            LaunchedEffect(navigationProbeId, listState, channelKeys, state.totalCount, groupIndex) {
+                snapshotFlow {
+                    LiveNavigationProbe.Viewport(listState.firstVisibleItemIndex,
+                        listState.firstVisibleItemScrollOffset,
+                        listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? Long, previewChannelId)
+                }.collect { value ->
+                    LiveNavigationProbe.viewport(navigationProbeId, value, channelKeys.size, state.totalCount, groupIndex)
+                }
+            }
+            LaunchedEffect(navigationProbeId, inlinePlayerViewModel) {
+                inlinePlayerViewModel.session.map { it.currentChannel?.id }.distinctUntilChanged().collect {
+                    LiveNavigationProbe.session(navigationProbeId, it)
+                }
             }
         }
-        val previewChannel = display.firstOrNull { it.id == previewChannelId } ?: display.firstOrNull()
-
-        LaunchedEffect(display.map(Channel::id)) {
-            if (display.isNotEmpty()) {
-                viewModel.loadEpgForVisibleChannels(display)
+        fun focusChannelsFromSearch() {
+            keyboardController?.hide()
+            val layout = listState.layoutInfo
+            val visibleKey = layout.visibleItemsInfo.firstOrNull {
+                it.offset >= layout.viewportStartOffset && it.key in channelKeys
+            }?.key as? Long
+            val target = visibleKey ?: channelKeys.firstOrNull()
+            if (target != null) {
+                val focused = runCatching {
+                    channelFocus.requester(target)?.requestFocus() == true
+                }.getOrDefault(false)
+                if (!focused) channelFocus.navigator.moveTo(target)
             }
         }
+        LaunchedEffect(listState, display, state.canLoadMore, state.isLoadingMore, state.loadFailed) {
+            snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.index } }
+                .distinctUntilChanged().collect { indices ->
+                    viewModel.loadEpgForVisibleChannels(indices.mapNotNull(display::getOrNull))
+                    if ((indices.lastOrNull() ?: -1) >= display.size - 12 && state.canLoadMore && !state.loadFailed) {
+                        viewModel.loadMore()
+                    }
+                }
+        }
 
-        // A selected group and the first channel change frequently as EPG/content flows
-        // update. Re-requesting a category on each change interrupted D-pad navigation and
-        // made focus jump back to the category rail. Establish one deterministic entry focus
-        // only; normal focus traversal owns all subsequent updates.
-        LaunchedEffect(state.isLoading) {
-            if (!hasRequestedInitialFocus && !state.isLoading) {
-                withFrameNanos { }
-                initialCategoryFocusRequester.requestFocusSafely()
-                hasRequestedInitialFocus = true
+        // Restore the channel after returning from fullscreen. EPG/page updates must not
+        // steal focus from the search field or category rail during normal navigation.
+        LaunchedEffect(hasRequestedInitialFocus, state.isLoading, state.isLoadingMore,
+            state.canLoadMore, state.loadFailed, channelKeys, state.selectedGroup, state.query) {
+            if (!hasRequestedInitialFocus) {
+                val action = initialChannelFocusAction(
+                    target = initialFocusAnchor.first, targetIndex = initialFocusAnchor.second,
+                    keys = channelKeys, totalCount = state.totalCount, loading = state.isLoading,
+                    loadingMore = state.isLoadingMore, canLoadMore = state.canLoadMore,
+                    loadFailed = state.loadFailed, scopeChanged = initialFocusScope != (state.selectedGroup to state.query)
+                )
+                if (BuildConfig.COMPOSITION_METRICS_ENABLED) {
+                    android.util.Log.d("IdealRestoreProbe", "key=${initialFocusAnchor.first ?: 0L} index=${initialFocusAnchor.second} loaded=${channelKeys.size} total=${state.totalCount} loading=${state.isLoading} more=${state.isLoadingMore} action=$action")
+                }
+                when (action) {
+                    InitialChannelFocusAction.WAIT -> Unit
+                    InitialChannelFocusAction.WAIT_FOR_CATALOG -> {
+                        // The pager emits an empty state before its owner/first page is ready.
+                        // Keep a usable rail focus, but leave the saved target pending. Real input
+                        // cancels it through the parent key handler, even for an empty catalogue.
+                        withFrameNanos { }
+                        initialCategoryFocusRequester.requestFocusSafely()
+                    }
+                    InitialChannelFocusAction.LOAD_MORE -> viewModel.loadMore()
+                    InitialChannelFocusAction.CANCEL -> hasRequestedInitialFocus = true
+                    InitialChannelFocusAction.REQUEST_TARGET, InitialChannelFocusAction.FALLBACK -> {
+                        val restored = action == InitialChannelFocusAction.REQUEST_TARGET &&
+                            initialFocusAnchor.first?.let { channelFocus.navigator.focusItem(it) } == true
+                        if (!restored) {
+                            withFrameNanos { }
+                            initialCategoryFocusRequester.requestFocusSafely()
+                        }
+                        hasRequestedInitialFocus = true
+                    }
+                }
             }
         }
 
@@ -255,7 +481,7 @@ private fun TvLiveTvContent(
                             // Both rails are lazy and retain scroll state. Default spatial search
                             // selects a visible channel; an explicit index-zero requester can be
                             // detached after the channel list has scrolled.
-                            if (display.isEmpty()) right = FocusRequester.Cancel
+                            if (contentState.blocksContentFocus) right = FocusRequester.Cancel
                             // Prevent wrap-around: block UP on first item, DOWN on last item
                             if (index == 0) up = FocusRequester.Cancel
                             if (index == displayCategories.lastIndex) down = FocusRequester.Cancel
@@ -290,20 +516,35 @@ private fun TvLiveTvContent(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    LiveSearchField(
-                        query = query,
-                        onQueryChange = { query = it },
-                        isTv = true,
-                        modifier = Modifier.fillMaxWidth()
+                    TvLiveSearchField(
+                        initialQuery = query,
+                        onQueryChange = viewModel::search,
+                        onSearch = ::focusChannelsFromSearch,
+                        modifier = Modifier.fillMaxWidth().focusRequester(searchFocusRequester)
+                            .onPreviewKeyEvent { event ->
+                                if (event.type != KeyEventType.KeyDown ||
+                                    event.nativeKeyEvent.keyCode != AndroidKeyEvent.KEYCODE_DPAD_DOWN
+                                ) return@onPreviewKeyEvent false
+
+                                // Prefer a visible row so returning from search retains the viewport.
+                                focusChannelsFromSearch()
+                                // Empty/loading results keep focus in search, never a detached row.
+                                true
+                            }
                     )
-                    if (display.isEmpty()) {
+                    if (contentState == CatalogListUiState.Loading) {
+                        LoadingScreen(Modifier.weight(1f))
+                    } else if (contentState == CatalogListUiState.Failed) {
+                        com.idealplayer.app.ui.catalog.CatalogPageRetry(viewModel::retryPage)
+                    } else if (contentState == CatalogListUiState.Empty) {
                         EmptyScreen(
                             message = stringResource(R.string.no_content),
                             modifier = Modifier.weight(1f)
                         )
                     } else {
                         LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
+                            state = listState,
+                            modifier = Modifier.fillMaxSize().tvRememberedScrollFocus(),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             contentPadding = PaddingValues(vertical = 2.dp)
                         ) {
@@ -311,25 +552,66 @@ private fun TvLiveTvContent(
                                 ChannelListItem(
                                     channel = channel,
                                     isTv = true,
-                                    selected = previewChannel?.id == channel.id,
+                                    selected = activeInlineChannel?.id == channel.id || previewChannel?.id == channel.id,
                                     epgProgram = state.epgPrograms[channel.id],
-                                    modifier = Modifier.focusProperties {
-                                        left = FocusRequester.Default
-                                        right = FocusRequester.Cancel
-                                        if (index == 0) up = FocusRequester.Cancel
-                                        if (index == display.lastIndex) down = FocusRequester.Cancel
+                                    modifier = Modifier.tvLazyItemFocus(channelFocus, channel.id)
+                                        .focusProperties {
+                                            left = FocusRequester.Default
+                                            right = previewFocusRequester
+                                            if (index == 0) up = searchFocusRequester
+                                            if (index == lastChannelIndex && !canLoadMore && !loadFailed) down = FocusRequester.Cancel
+                                        }
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                            when (keyEvent.nativeKeyEvent.keyCode) {
+                                                AndroidKeyEvent.KEYCODE_PROG_YELLOW,
+                                                AndroidKeyEvent.KEYCODE_BOOKMARK -> {
+                                                    if (keyEvent.nativeKeyEvent.repeatCount == 0) viewModel.toggleFavorite(channel)
+                                                    true
+                                                }
+                                                AndroidKeyEvent.KEYCODE_PAGE_UP,
+                                                AndroidKeyEvent.KEYCODE_CHANNEL_UP,
+                                                AndroidKeyEvent.KEYCODE_MEDIA_REWIND -> {
+                                                    channelFocus.navigator.moveBy(channel.id, -10)
+                                                    true
+                                                }
+                                                AndroidKeyEvent.KEYCODE_PAGE_DOWN,
+                                                AndroidKeyEvent.KEYCODE_CHANNEL_DOWN,
+                                                AndroidKeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                                                    channelFocus.navigator.moveBy(channel.id, 10)
+                                                    if (index + 10 >= lastChannelIndex && canLoadMore && !loadFailed) {
+                                                        viewModel.loadMore()
+                                                    }
+                                                    true
+                                                }
+                                                else -> false
+                                            }
+                                        },
+                                    onFocused = {
+                                        previewChannelId = channel.id
+                                        previewChannelIndex = index
+                                        hasRequestedInitialFocus = true
                                     },
-                                    onFocused = { previewChannelId = channel.id },
                                     onClick = {
-                                        onPlayChannel(
-                                            channel.streamUrl,
-                                            channel.name,
-                                            channel.id,
-                                            state.selectedGroup ?: channel.groupTitle
-                                        )
+                                        if (activeInlineChannel?.id == channel.id) {
+                                            inlinePlayerViewModel.prepareSeamlessHandoff()
+                                            onPlayChannel(
+                                                channel.streamUrl,
+                                                channel.name,
+                                                channel.id,
+                                                selectedGroup ?: channel.groupTitle
+                                            )
+                                        } else {
+                                            activeInlineChannel = channel
+                                        }
                                     },
                                     onFavoriteToggle = { viewModel.toggleFavorite(channel) }
                                 )
+                            }
+                            if (state.loadFailed) {
+                                item(key = "live-page-retry") {
+                                    com.idealplayer.app.ui.catalog.CatalogPageRetry(viewModel::retryPage)
+                                }
                             }
                         }
                     }
@@ -337,11 +619,33 @@ private fun TvLiveTvContent(
                 TvChannelPreview(
                     channel = previewChannel,
                     epgProgram = previewChannel?.let { state.epgPrograms[it.id] },
+                    isInlinePlaying = activeInlineChannel != null && activeInlineChannel?.id == previewChannel?.id,
+                    inlinePlayerViewModel = inlinePlayerViewModel,
+                    previewFocusRequester = previewFocusRequester,
+                    onReturnToChannels = {
+                        val target = previewChannelId?.takeIf { it in channelKeys } ?: channelKeys.firstOrNull()
+                        if (target != null) channelFocus.navigator.moveTo(target)
+                        else initialCategoryFocusRequester.requestFocusSafely()
+                    },
+                    onExpandFullscreen = {
+                        val channel = previewChannel ?: return@TvChannelPreview
+                        if (activeInlineChannel?.id == channel.id) {
+                            inlinePlayerViewModel.prepareSeamlessHandoff()
+                        }
+                        onPlayChannel(
+                            channel.streamUrl,
+                            channel.name,
+                            channel.id,
+                            state.selectedGroup ?: channel.groupTitle
+                        )
+                    },
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
             }
         }
+        if (BuildConfig.COMPOSITION_METRICS_ENABLED) CompositionMetrics.endCpu("live.body", bodyCpu)
     }
+    if (BuildConfig.COMPOSITION_METRICS_ENABLED) CompositionMetrics.endCpu("live.root", compositionCpu)
 }
 
 @Composable
@@ -357,8 +661,7 @@ private fun MobileLiveTvContent(
     var showCategorySheet by remember { mutableStateOf(false) }
     var recentGroups by remember { mutableStateOf(listOf<String>()) }
     var pinnedGroups by remember { mutableStateOf(listOf<String>()) }
-    var query by remember { mutableStateOf("") }
-    val rankedChannels = state.mobileChannels
+    val query = state.query
     val mobileGroups = state.mobileGroups
 
     Column(
@@ -418,7 +721,7 @@ private fun MobileLiveTvContent(
         if (isTablet) {
             LiveSearchField(
                 query = query,
-                onQueryChange = { query = it },
+                onQueryChange = viewModel::search,
                 isTv = false,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -442,25 +745,33 @@ private fun MobileLiveTvContent(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        val display = remember(rankedChannels, state.selectedGroup, query) {
-            rankedChannels.filter { channel ->
-                (state.selectedGroup == null || channel.groupTitle == state.selectedGroup) &&
-                    (query.isBlank() || channel.name.contains(query, ignoreCase = true))
-            }
-        }
+        val display = state.mobileChannels
 
-        LaunchedEffect(display.map(Channel::id)) {
-            if (display.isNotEmpty()) {
-                viewModel.loadEpgForVisibleChannels(display)
-            }
+        val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+        CatalogScrollResetEffect(state.selectedGroup, query = state.query) {
+            listState.requestScrollToItem(0)
+        }
+        val channelKeys = remember(display) { display.map { it.id } }
+        val channelFocus = rememberTvLazyListFocus(listState, channelKeys)
+        LaunchedEffect(listState, display, state.canLoadMore, state.isLoadingMore, state.loadFailed) {
+            snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.index } }
+                .distinctUntilChanged().collect { indices ->
+                    viewModel.loadEpgForVisibleChannels(indices.mapNotNull(display::getOrNull))
+                    if ((indices.lastOrNull() ?: -1) >= display.size - 12 && state.canLoadMore && !state.loadFailed) {
+                        viewModel.loadMore()
+                    }
+                }
         }
 
         if (state.isLoading && display.isEmpty()) {
             ChannelListLoadingPlaceholder()
+        } else if (state.loadFailed && display.isEmpty()) {
+            com.idealplayer.app.ui.catalog.CatalogPageRetry(viewModel::retryPage)
         } else if (display.isEmpty()) {
             EmptyScreen(message = stringResource(R.string.no_content))
         } else {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(horizontal = dimens.screenPadding, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -474,6 +785,11 @@ private fun MobileLiveTvContent(
                         onClick = { onPlayChannel(channel.streamUrl, channel.name, channel.id, state.selectedGroup) },
                         onFavoriteToggle = { viewModel.toggleFavorite(channel) }
                     )
+                }
+                if (state.loadFailed) {
+                    item(key = "live-page-retry") {
+                        com.idealplayer.app.ui.catalog.CatalogPageRetry(viewModel::retryPage)
+                    }
                 }
             }
         }
@@ -614,8 +930,17 @@ private fun LiveSearchField(
 private fun TvChannelPreview(
     channel: Channel?,
     epgProgram: com.idealplayer.app.data.parser.EpgProgram?,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isInlinePlaying: Boolean = false,
+    inlinePlayerViewModel: PlayerViewModel,
+    onExpandFullscreen: () -> Unit = {},
+    previewFocusRequester: FocusRequester? = null,
+    onReturnToChannels: (() -> Unit)? = null
 ) {
+    if (BuildConfig.COMPOSITION_METRICS_ENABLED) SideEffect {
+        CompositionMetrics.count("live.preview.commits")
+        LiveFocusMetrics.previewApplied(channel?.id)
+    }
     if (channel == null) {
         EmptyScreen(
             message = stringResource(R.string.no_content),
@@ -623,6 +948,24 @@ private fun TvChannelPreview(
         )
         return
     }
+
+    val presentationStates = remember(inlinePlayerViewModel) {
+        inlinePlayerViewModel.state.playbackPresentationStates()
+    }
+    val initialPlayerState = remember(inlinePlayerViewModel) {
+        inlinePlayerViewModel.state.value.withoutPlaybackProgress()
+    }
+    val inlinePlayerState by presentationStates.collectAsStateWithLifecycle(
+        initialValue = initialPlayerState
+    )
+    val inlinePlayerReady by inlinePlayerViewModel.playerReady.collectAsStateWithLifecycle()
+    var previewFocused by remember { mutableStateOf(false) }
+    val expandLabel = stringResource(R.string.player_expand_fullscreen)
+    val playbackActive = isInlinePlaying && (
+        inlinePlayerState.playbackState == PlaybackState.PLAYING ||
+            inlinePlayerState.playbackState == PlaybackState.PAUSED ||
+            inlinePlayerState.playbackState == PlaybackState.BUFFERING
+        )
 
     Surface(
         modifier = modifier,
@@ -633,23 +976,69 @@ private fun TvChannelPreview(
         Column(modifier = Modifier.fillMaxSize().padding(20.dp)) {
             Box(
                 modifier = Modifier
+                    .then(previewFocusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
+                    .focusProperties {
+                        up = FocusRequester.Cancel
+                        right = FocusRequester.Cancel
+                        down = FocusRequester.Cancel
+                    }
+                    .onPreviewKeyEvent { event ->
+                        if (onReturnToChannels != null && event.type == KeyEventType.KeyDown &&
+                            event.nativeKeyEvent.keyCode == AndroidKeyEvent.KEYCODE_DPAD_LEFT
+                        ) {
+                            onReturnToChannels()
+                            true
+                        } else false
+                    }
+                    .onFocusChanged { previewFocused = it.isFocused }
+                    .semantics { contentDescription = "${channel.name}, $expandLabel" }
+                    .border(
+                        if (previewFocused) 3.dp else 0.dp,
+                        if (previewFocused) IdealPlayerColors.FocusBorder else Color.Transparent,
+                        A2Shape.large
+                    )
                     .fillMaxWidth()
                     .weight(1f)
                     .clip(A2Shape.large)
                     .background(
-                        androidx.compose.ui.graphics.Brush.verticalGradient(
-                            listOf(IdealPlayerColors.SurfaceElevated, IdealPlayerColors.SurfaceSelected)
-                        )
-                    ),
+                        if (isInlinePlaying) {
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(Color.Black, Color.Black)
+                            )
+                        } else {
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(IdealPlayerColors.SurfaceElevated, IdealPlayerColors.SurfaceSelected)
+                            )
+                        }
+                    )
+                    .clickable(onClick = onExpandFullscreen),
                 contentAlignment = Alignment.Center
             ) {
-                PosterImage(
-                    url = channel.logoUrl,
-                    contentDescription = channel.name,
-                    contentScale = ContentScale.Fit,
-                    fallbackStyle = ArtworkFallbackStyle.Channel,
-                    modifier = Modifier.fillMaxSize().padding(72.dp)
-                )
+                if (isInlinePlaying) {
+                    PlayerSurfaceHost(
+                        modifier = Modifier.fillMaxSize(),
+                        playerEngine = inlinePlayerViewModel.playerManager.getEngine(),
+                        playerState = inlinePlayerState,
+                        surfaceState = PlayerSurfaceHostState(
+                            playerReady = inlinePlayerReady,
+                            playbackActive = playbackActive,
+                            shellMode = PlayerShellMode.TV,
+                            playbackProfile = PlaybackProfile.LIVE,
+                            frameRateMatchingMode = FrameRateMatchingMode.OFF
+                        ),
+                        placeholder = {
+                            CircularProgressIndicator(color = IdealPlayerColors.Primary)
+                        }
+                    )
+                } else {
+                    PosterImage(
+                        url = channel.logoUrl,
+                        contentDescription = channel.name,
+                        contentScale = ContentScale.Fit,
+                        fallbackStyle = ArtworkFallbackStyle.Channel,
+                        modifier = Modifier.fillMaxSize().padding(72.dp)
+                    )
+                }
                 Surface(
                     modifier = Modifier.align(Alignment.TopStart).padding(16.dp),
                     shape = A2Shape.small,
@@ -707,13 +1096,25 @@ private fun ChannelListItem(
     onFavoriteToggle: () -> Unit,
     onFocused: () -> Unit = {}
 ) {
+    if (BuildConfig.COMPOSITION_METRICS_ENABLED && isTv) SideEffect { CompositionMetrics.count("live.row.${channel.id}.commits") }
+    val rowCpu = if (BuildConfig.COMPOSITION_METRICS_ENABLED && isTv) LiveFocusMetrics.beginCpu() else 0L
+    if (BuildConfig.COMPOSITION_METRICS_ENABLED && isTv) LiveFocusMetrics.calibrateClock()
     val interactionSource = remember(channel.id) {
         androidx.compose.foundation.interaction.MutableInteractionSource()
     }
     val isFocused by interactionSource.collectIsFocusedAsState()
+    val tvFocusDelivery = if (isTv) remember { FocusCallbackDelivery<Long>() } else null
     val itemShape = RoundedCornerShape(12.dp)
     LaunchedEffect(isFocused, channel.id) {
-        if (isFocused) onFocused()
+        if (isFocused) {
+            // Mobile keeps effect delivery. On TV the gain is delivered inline; this
+            // effect retains the existing refresh if the focused channel identity changes.
+            val delivered = if (tvFocusDelivery == null) {
+                onFocused()
+                true
+            } else tvFocusDelivery.onIdentityObserved(channel.id, onFocused)
+            if (BuildConfig.COMPOSITION_METRICS_ENABLED && isTv && delivered) LiveFocusMetrics.delivered(channel.id)
+        }
     }
 
     val targetBackgroundColor = when {
@@ -721,25 +1122,27 @@ private fun ChannelListItem(
         isTv && selected -> IdealPlayerColors.SurfaceSelected
         else -> IdealPlayerColors.CardBackground
     }
-    val backgroundColor by animateColorAsState(
+    val backgroundColor = animateColorAsState(
         targetBackgroundColor,
         tween(A2Motion.FastMillis),
         label = "channelBg"
     )
 
+    val textCpu = if (BuildConfig.COMPOSITION_METRICS_ENABLED && isTv) LiveFocusMetrics.beginCpu() else 0L
     val targetContentColor = IdealPlayerColors.TextPrimary
-    val contentColor by animateColorAsState(
+    val animatedContentColor = if (isTv) null else animateColorAsState(
         targetContentColor,
         tween(A2Motion.FastMillis),
         label = "channelText"
     )
 
     val targetSecondaryColor = if (isTv) IdealPlayerColors.TextSecondary else IdealPlayerColors.TextTertiary
-    val secondaryContentColor by animateColorAsState(
+    val animatedSecondaryContentColor = if (isTv) null else animateColorAsState(
         targetSecondaryColor,
         tween(A2Motion.FastMillis),
         label = "channelSecondaryText"
     )
+    if (BuildConfig.COMPOSITION_METRICS_ENABLED && isTv) LiveFocusMetrics.textCpu(channel.id, textCpu)
 
     val targetScale = if (isTv && isFocused) A2Motion.FocusScale else 1f
     val scale by animateFloatAsState(
@@ -747,6 +1150,14 @@ private fun ChannelListItem(
         tween(A2Motion.StandardMillis),
         label = "channelScale"
     )
+    if (BuildConfig.COMPOSITION_METRICS_ENABLED && isTv) SideEffect {
+        // Read inside the effect, outside a composition/draw observation scope.
+        LiveFocusMetrics.appearance(
+            channel.id, backgroundColor.value.value.toLong(),
+            (animatedContentColor?.value ?: targetContentColor).value.toLong(),
+            (animatedSecondaryContentColor?.value ?: targetSecondaryColor).value.toLong(), scale
+        )
+    }
 
     val borderWidth = when {
         isTv && isFocused -> 4.dp
@@ -761,6 +1172,13 @@ private fun ChannelListItem(
 
     Row(
         modifier = modifier
+            .then(if (tvFocusDelivery != null) {
+                Modifier.onFocusChanged {
+                    if (BuildConfig.COMPOSITION_METRICS_ENABLED) LiveFocusMetrics.focusChanged(channel.id, it.isFocused)
+                    val delivered = tvFocusDelivery.onFocusChanged(it.isFocused, channel.id, onFocused)
+                    if (BuildConfig.COMPOSITION_METRICS_ENABLED && delivered) LiveFocusMetrics.delivered(channel.id)
+                }
+            } else Modifier)
             .fillMaxWidth()
             .heightIn(min = if (isTv) 96.dp else 72.dp)
             .zIndex(if (isFocused) 1f else 0f)
@@ -771,7 +1189,14 @@ private fun ChannelListItem(
                 clip = false
             }
             .clip(itemShape)
-            .background(backgroundColor, itemShape)
+            .then(if (isTv) {
+                // Color animation only changes paint. Keep the same rounded outline
+                // and read the changing color in draw, without recomposing the row.
+                Modifier.drawWithCache {
+                    val outline = itemShape.createOutline(size, layoutDirection, this)
+                    onDrawBehind { drawOutline(outline, backgroundColor.value) }
+                }
+            } else Modifier.background(backgroundColor.value, itemShape))
             .border(borderWidth, borderColor, itemShape)
             .clickable(
                 interactionSource = interactionSource,
@@ -794,14 +1219,14 @@ private fun ChannelListItem(
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(channel.name, style = if (isTv) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
-                color = contentColor,
+                color = animatedContentColor?.value ?: targetContentColor,
                 fontWeight = if (isTv) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis)
             Text(
                 text = epgProgram?.title ?: stringResource(R.string.epg_no_data),
                 style = if (isTv) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodySmall,
-                color = secondaryContentColor,
+                color = animatedSecondaryContentColor?.value ?: targetSecondaryColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -836,6 +1261,7 @@ private fun ChannelListItem(
             modifier = Modifier.size(if (isTv) 32.dp else 24.dp)
         )
     }
+    if (BuildConfig.COMPOSITION_METRICS_ENABLED && isTv) LiveFocusMetrics.rowCpu(channel.id, rowCpu)
 }
 
 private data class TvCategoryRailItem(

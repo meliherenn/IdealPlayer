@@ -3,10 +3,26 @@ package com.idealplayer.app.core.database
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
 
+data class CategoryCountTuple(
+    @ColumnInfo(name = "categoryName") val categoryName: String,
+    @ColumnInfo(name = "count") val count: Int
+)
+
+data class GroupCountTuple(
+    @ColumnInfo(name = "groupTitle") val groupTitle: String,
+    @ColumnInfo(name = "count") val count: Int
+)
+
 @Dao
 interface PlaylistDao {
+    @Query("SELECT * FROM playlists WHERE id > :afterId AND ((url != '' AND (url NOT LIKE 'enc:v1:%' AND url NOT LIKE 'enc:v2:%')) OR (serverUrl != '' AND (serverUrl NOT LIKE 'enc:v1:%' AND serverUrl NOT LIKE 'enc:v2:%')) OR (username != '' AND (username NOT LIKE 'enc:v1:%' AND username NOT LIKE 'enc:v2:%')) OR (password != '' AND (password NOT LIKE 'enc:v1:%' AND password NOT LIKE 'enc:v2:%')) OR (epgUrl != '' AND (epgUrl NOT LIKE 'enc:v1:%' AND epgUrl NOT LIKE 'enc:v2:%'))) ORDER BY id LIMIT :limit")
+    suspend fun getLegacySecretPage(afterId: Long, limit: Int): List<PlaylistEntity>
+
     @Query("SELECT * FROM playlists ORDER BY lastUsed DESC")
     fun getAll(): Flow<List<PlaylistEntity>>
+
+    @Query("SELECT * FROM playlists ORDER BY id")
+    suspend fun getAllSnapshot(): List<PlaylistEntity>
 
     @Query("SELECT * FROM playlists WHERE id = :id")
     suspend fun getById(id: Long): PlaylistEntity?
@@ -29,15 +45,31 @@ interface PlaylistDao {
     @Query("UPDATE playlists SET isActive = 0")
     suspend fun deactivateAll()
 
-    @Query("UPDATE playlists SET isActive = 1, lastUsed = :time WHERE id = :id")
+    @Query("UPDATE playlists SET isActive = 1, lastUsed = :time, sourceRevision = sourceRevision + 1 WHERE id = :id")
     suspend fun activate(id: Long, time: Long = System.currentTimeMillis())
 
-    @Query("UPDATE playlists SET channelCount = :channels, movieCount = :movies, seriesCount = :series, lastUpdated = :time WHERE id = :id")
+    // Also identifies a completed catalog publication, including equal counts and clock rollback.
+    @Query("UPDATE playlists SET channelCount = :channels, movieCount = :movies, seriesCount = :series, lastUpdated = MAX(lastUpdated + 1, :time) WHERE id = :id")
     suspend fun updateCounts(id: Long, channels: Int, movies: Int, series: Int, time: Long = System.currentTimeMillis())
+
+    @Query("SELECT lastUpdated FROM playlists WHERE id = :id")
+    fun observeCatalogRevision(id: Long): Flow<Long?>
 }
 
 @Dao
 interface ChannelDao {
+    @RawQuery
+    suspend fun browse(query: androidx.sqlite.db.SupportSQLiteQuery): List<ChannelCatalogRow>
+
+    @RawQuery
+    suspend fun browseCount(query: androidx.sqlite.db.SupportSQLiteQuery): Int
+
+    @Query("SELECT * FROM channels WHERE playlistId = :playlistId AND id > :afterId ORDER BY id LIMIT :limit")
+    suspend fun getRefreshPage(playlistId: Long, afterId: Long, limit: Int): List<ChannelEntity>
+
+    @Query("SELECT * FROM channels WHERE id > :afterId AND ((streamUrl != '' AND (streamUrl NOT LIKE 'enc:v1:%' AND streamUrl NOT LIKE 'enc:v2:%')) OR (catchupSource != '' AND (catchupSource NOT LIKE 'enc:v1:%' AND catchupSource NOT LIKE 'enc:v2:%'))) ORDER BY id LIMIT :limit")
+    suspend fun getLegacySecretPage(afterId: Long, limit: Int): List<ChannelEntity>
+
     @Query("SELECT * FROM channels WHERE playlistId = :playlistId ORDER BY sortOrder, name")
     fun getByPlaylist(playlistId: Long): Flow<List<ChannelEntity>>
 
@@ -122,10 +154,52 @@ interface ChannelDao {
 
     @Query("SELECT COUNT(*) FROM channels WHERE playlistId = :playlistId")
     suspend fun countByPlaylist(playlistId: Long): Int
+
+    @Query("""
+        SELECT groupTitle, COUNT(*) as count
+        FROM channels
+        WHERE playlistId = :playlistId AND TRIM(groupTitle) != ''
+        GROUP BY groupTitle
+        ORDER BY MIN(sortOrder)
+    """)
+    fun getGroupCounts(playlistId: Long): Flow<List<GroupCountTuple>>
+
+    @Query("""
+        SELECT * FROM channels
+        WHERE playlistId = :playlistId
+        AND (:groupTitle IS NULL OR groupTitle = :groupTitle)
+        ORDER BY sortOrder ASC, id ASC
+        LIMIT :limit OFFSET :offset
+    """)
+    suspend fun getPaged(
+        playlistId: Long,
+        groupTitle: String?,
+        limit: Int,
+        offset: Int
+    ): List<ChannelEntity>
+
+    @Query("""
+        SELECT COUNT(*) FROM channels
+        WHERE playlistId = :playlistId
+        AND (:groupTitle IS NULL OR groupTitle = :groupTitle)
+    """)
+    suspend fun getFilteredCount(playlistId: Long, groupTitle: String?): Int
 }
 
 @Dao
 interface MovieDao {
+    @RawQuery
+    suspend fun browse(query: androidx.sqlite.db.SupportSQLiteQuery): List<MovieCatalogRow>
+
+    @RawQuery
+    suspend fun browseCount(query: androidx.sqlite.db.SupportSQLiteQuery): Int
+
+    @Query("SELECT * FROM movies WHERE playlistId = :playlistId AND id > :afterId ORDER BY id LIMIT :limit")
+    suspend fun getRefreshPage(playlistId: Long, afterId: Long, limit: Int): List<MovieEntity>
+
+    @Query("SELECT * FROM movies WHERE id > :afterId AND ((streamUrl != '' AND (streamUrl NOT LIKE 'enc:v1:%' AND streamUrl NOT LIKE 'enc:v2:%'))) ORDER BY id LIMIT :limit")
+    suspend fun getLegacySecretPage(afterId: Long, limit: Int): List<MovieEntity>
+
     @Query("SELECT * FROM movies WHERE playlistId = :playlistId ORDER BY name")
     fun getByPlaylist(playlistId: Long): Flow<List<MovieEntity>>
 
@@ -213,10 +287,66 @@ interface MovieDao {
 
     @Query("SELECT * FROM movies WHERE playlistId = :playlistId AND categoryName = :category AND id != :excludeId ORDER BY rating DESC LIMIT 10")
     fun getSimilar(playlistId: Long, category: String, excludeId: Long): Flow<List<MovieEntity>>
+
+    @Query("""
+        SELECT categoryName, COUNT(*) as count
+        FROM movies
+        WHERE playlistId = :playlistId AND TRIM(categoryName) != ''
+        GROUP BY categoryName
+        ORDER BY MIN(id)
+    """)
+    fun getCategoryCounts(playlistId: Long): Flow<List<CategoryCountTuple>>
+
+    @Query("""
+        SELECT * FROM movies
+        WHERE playlistId = :playlistId
+        AND (:category IS NULL OR categoryName = :category)
+        ORDER BY
+            CASE WHEN :sortOption = 0 THEN name END COLLATE NOCASE ASC,
+            CASE WHEN :sortOption = 1 THEN rating END DESC,
+            CASE WHEN :sortOption = 2 THEN addedAt END DESC,
+            CASE WHEN :sortOption = 2 THEN sourceOrder END ASC,
+            id ASC
+        LIMIT :limit OFFSET :offset
+    """)
+    suspend fun getPaged(
+        playlistId: Long,
+        category: String?,
+        sortOption: Int,
+        limit: Int,
+        offset: Int
+    ): List<MovieEntity>
+
+    @Query("""
+        SELECT COUNT(*) FROM movies
+        WHERE playlistId = :playlistId
+        AND (:category IS NULL OR categoryName = :category)
+    """)
+    suspend fun getFilteredCount(playlistId: Long, category: String?): Int
 }
 
 @Dao
 interface SeriesDao {
+    @Query("SELECT * FROM series WHERE playlistId = :playlistId AND name IN (:names)")
+    suspend fun getByNames(playlistId: Long, names: List<String>): List<SeriesEntity>
+
+    @Query("SELECT id FROM series WHERE playlistId = :playlistId AND id IN (:ids)")
+    suspend fun getSurvivingIds(playlistId: Long, ids: List<Long>): List<Long>
+
+    @Query("UPDATE series SET episodeCount = (SELECT COUNT(*) FROM episodes WHERE episodes.seriesId = series.id), seasonCount = (SELECT COUNT(DISTINCT seasonNumber) FROM episodes WHERE episodes.seriesId = series.id) WHERE playlistId = :playlistId")
+    suspend fun recountEpisodes(playlistId: Long)
+
+    @RawQuery
+    suspend fun browse(query: androidx.sqlite.db.SupportSQLiteQuery): List<SeriesEntity>
+
+    @RawQuery
+    suspend fun browseCount(query: androidx.sqlite.db.SupportSQLiteQuery): Int
+
+    @Query("SELECT * FROM series WHERE playlistId = :playlistId AND id > :afterId ORDER BY id LIMIT :limit")
+    suspend fun getRefreshPage(playlistId: Long, afterId: Long, limit: Int): List<SeriesEntity>
+
+    @Query("UPDATE series SET episodesRefreshedAt = :time, episodeCount = :episodes, seasonCount = :seasons WHERE id = :id")
+    suspend fun markEpisodesRefreshed(id: Long, time: Long, episodes: Int, seasons: Int)
     @Query("SELECT * FROM series WHERE playlistId = :playlistId ORDER BY name")
     fun getByPlaylist(playlistId: Long): Flow<List<SeriesEntity>>
 
@@ -292,10 +422,54 @@ interface SeriesDao {
 
     @Query("SELECT COUNT(*) FROM series WHERE playlistId = :playlistId")
     suspend fun countByPlaylist(playlistId: Long): Int
+
+    @Query("""
+        SELECT categoryName, COUNT(*) as count
+        FROM series
+        WHERE playlistId = :playlistId AND TRIM(categoryName) != ''
+        GROUP BY categoryName
+        ORDER BY MIN(id)
+    """)
+    fun getCategoryCounts(playlistId: Long): Flow<List<CategoryCountTuple>>
+
+    @Query("""
+        SELECT * FROM series
+        WHERE playlistId = :playlistId
+        AND (:category IS NULL OR categoryName = :category)
+        ORDER BY
+            CASE WHEN :sortOption = 0 THEN name END COLLATE NOCASE ASC,
+            CASE WHEN :sortOption = 1 THEN rating END DESC,
+            CASE WHEN :sortOption = 2 THEN addedAt END DESC,
+            CASE WHEN :sortOption = 2 THEN sourceOrder END ASC,
+            id ASC
+        LIMIT :limit OFFSET :offset
+    """)
+    suspend fun getPaged(
+        playlistId: Long,
+        category: String?,
+        sortOption: Int,
+        limit: Int,
+        offset: Int
+    ): List<SeriesEntity>
+
+    @Query("""
+        SELECT COUNT(*) FROM series
+        WHERE playlistId = :playlistId
+        AND (:category IS NULL OR categoryName = :category)
+    """)
+    suspend fun getFilteredCount(playlistId: Long, category: String?): Int
 }
 
 @Dao
 interface EpisodeDao {
+    @Query("SELECT * FROM episodes WHERE seriesId IN (SELECT id FROM series WHERE playlistId = :playlistId) AND id > :afterId ORDER BY id LIMIT :limit")
+    suspend fun getRefreshPage(playlistId: Long, afterId: Long, limit: Int): List<EpisodeEntity>
+
+    @Query("SELECT * FROM episodes WHERE id > :afterId AND ((streamUrl != '' AND (streamUrl NOT LIKE 'enc:v1:%' AND streamUrl NOT LIKE 'enc:v2:%'))) ORDER BY id LIMIT :limit")
+    suspend fun getLegacySecretPage(afterId: Long, limit: Int): List<EpisodeEntity>
+
+    @Query("SELECT * FROM episodes WHERE seriesId = :seriesId ORDER BY seasonNumber, episodeNumber")
+    suspend fun getBySeriesSnapshot(seriesId: Long): List<EpisodeEntity>
     @Query("SELECT * FROM episodes WHERE seriesId = :seriesId ORDER BY seasonNumber, episodeNumber")
     fun getBySeries(seriesId: Long): Flow<List<EpisodeEntity>>
 
@@ -350,24 +524,27 @@ interface CategoryDao {
 
 @Dao
 interface EpgDao {
-    @Query("SELECT * FROM epg_programs WHERE channelId = :channelId AND endTime > :now ORDER BY startTime LIMIT 10")
-    fun getPrograms(channelId: String, now: Long = System.currentTimeMillis()): Flow<List<EpgProgramEntity>>
+    @Query("SELECT * FROM epg_programs WHERE playlistId = :playlistId AND channelId = :channelId AND endTime > :now ORDER BY startTime LIMIT 10")
+    fun getPrograms(playlistId: Long, channelId: String, now: Long = System.currentTimeMillis()): Flow<List<EpgProgramEntity>>
 
-    @Query("SELECT * FROM epg_programs WHERE channelId = :channelId AND startTime <= :now AND endTime > :now LIMIT 1")
-    suspend fun getCurrentProgram(channelId: String, now: Long = System.currentTimeMillis()): EpgProgramEntity?
+    @Query("SELECT * FROM epg_programs WHERE playlistId = :playlistId AND channelId = :channelId AND startTime <= :now AND endTime > :now LIMIT 1")
+    suspend fun getCurrentProgram(playlistId: Long, channelId: String, now: Long = System.currentTimeMillis()): EpgProgramEntity?
 
-    @Query("SELECT * FROM epg_programs WHERE channelId IN (:channelIds) AND startTime <= :now AND endTime > :now ORDER BY startTime")
-    suspend fun getCurrentProgramsForIds(channelIds: List<String>, now: Long = System.currentTimeMillis()): List<EpgProgramEntity>
+    @Query("SELECT * FROM epg_programs WHERE playlistId = :playlistId AND channelId IN (:channelIds) AND startTime <= :now AND endTime > :now ORDER BY startTime")
+    suspend fun getCurrentProgramsForIds(playlistId: Long, channelIds: List<String>, now: Long = System.currentTimeMillis()): List<EpgProgramEntity>
 
-    @Query("SELECT * FROM epg_programs WHERE channelId IN (:channelIds) AND endTime > :now ORDER BY startTime LIMIT :limit")
+    @Query("SELECT * FROM epg_programs WHERE playlistId = :playlistId AND channelId IN (:channelIds) AND endTime > :now ORDER BY startTime LIMIT :limit")
     suspend fun getUpcomingProgramsForIds(
+        playlistId: Long,
         channelIds: List<String>,
         now: Long = System.currentTimeMillis(),
         limit: Int = 10
     ): List<EpgProgramEntity>
 
-    @Query("SELECT * FROM epg_programs WHERE channelId IN (:channelIds) AND startTime < :windowEnd AND endTime > :windowStart ORDER BY startTime")
+    // Bound the scan by the visible window's end instead of scanning all future programmes.
+    @Query("SELECT * FROM epg_programs INDEXED BY index_epg_programs_playlistId_channelId_startTime WHERE playlistId = :playlistId AND channelId IN (:channelIds) AND startTime < :windowEnd AND endTime > :windowStart ORDER BY startTime")
     suspend fun getProgramsInWindowForIds(
+        playlistId: Long,
         channelIds: List<String>,
         windowStart: Long,
         windowEnd: Long
@@ -376,12 +553,33 @@ interface EpgDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(programs: List<EpgProgramEntity>)
 
-    @Query("DELETE FROM epg_programs WHERE endTime < :time")
-    suspend fun deleteOld(time: Long = System.currentTimeMillis())
+    @Query("DELETE FROM epg_programs WHERE playlistId = :playlistId AND endTime < :time")
+    suspend fun deleteOld(playlistId: Long, time: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM epg_programs WHERE playlistId = :playlistId")
+    suspend fun deleteByPlaylist(playlistId: Long)
+
+    @Query("DELETE FROM epg_sync_state WHERE playlistId = :playlistId")
+    suspend fun deleteSyncState(playlistId: Long)
+
+    @Query("SELECT * FROM epg_sync_state WHERE playlistId = :playlistId")
+    fun observeSyncState(playlistId: Long): Flow<EpgSyncStateEntity?>
+
+    @Query("SELECT * FROM epg_sync_state WHERE playlistId = :playlistId")
+    suspend fun getSyncState(playlistId: Long): EpgSyncStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveSyncState(state: EpgSyncStateEntity)
 }
 
 @Dao
 interface WatchHistoryDao {
+    @Query("SELECT * FROM watch_history WHERE id > :afterId AND ((streamUrl != '' AND (streamUrl NOT LIKE 'enc:v1:%' AND streamUrl NOT LIKE 'enc:v2:%'))) ORDER BY id LIMIT :limit")
+    suspend fun getLegacySecretPage(afterId: Long, limit: Int): List<WatchHistoryEntity>
+
+    @Query("SELECT * FROM watch_history ORDER BY id")
+    suspend fun getAllSnapshot(): List<WatchHistoryEntity>
+
     @Query("SELECT * FROM watch_history ORDER BY timestamp DESC LIMIT :limit")
     fun getRecent(limit: Int = 50): Flow<List<WatchHistoryEntity>>
 
@@ -406,6 +604,12 @@ interface WatchHistoryDao {
 
 @Dao
 interface FavoriteDao {
+    @Query("SELECT * FROM favorites WHERE id > :afterId AND ((streamUrl != '' AND (streamUrl NOT LIKE 'enc:v1:%' AND streamUrl NOT LIKE 'enc:v2:%'))) ORDER BY id LIMIT :limit")
+    suspend fun getLegacySecretPage(afterId: Long, limit: Int): List<FavoriteEntity>
+
+    @Query("SELECT * FROM favorites ORDER BY id")
+    suspend fun getAllSnapshot(): List<FavoriteEntity>
+
     @Query("SELECT * FROM favorites ORDER BY timestamp DESC")
     fun getAll(): Flow<List<FavoriteEntity>>
 

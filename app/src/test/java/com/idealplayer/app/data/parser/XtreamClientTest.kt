@@ -14,6 +14,8 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.buffer
+import okio.source
 import retrofit2.HttpException
 import retrofit2.Response
 import java.io.IOException
@@ -24,17 +26,56 @@ class XtreamClientTest {
     private val client = XtreamClient(api)
     private val json = Json { ignoreUnknownKeys = true }
 
+    @Test fun `twenty thousand raw Xtream records arrive in bounded batches`() = runTest {
+        mockActiveAuthentication()
+        val file = kotlin.io.path.createTempFile("xtream-synthetic", ".json").toFile()
+        try {
+            file.bufferedWriter().use { out ->
+                out.write("[")
+                repeat(20_000) { index ->
+                    if (index > 0) out.write(",")
+                    out.write("{\"stream_id\":${index + 1},\"name\":\"Synthetic $index\"}")
+                }
+                out.write("]")
+            }
+            coEvery { api.getCatalog(any(), any(), any(), any()) } answers { "[]".toResponseBody() }
+            coEvery { api.getCatalog(any(), any(), any(), "get_live_streams") } answers {
+                object : okhttp3.ResponseBody() {
+                    private val input = file.source().buffer()
+                    override fun contentType() = null
+                    override fun contentLength() = file.length()
+                    override fun source() = input
+                }
+            }
+            var received = 0
+            val sections = client.loadContentStreaming("https://example.test", "user", "pass", 1,
+                object : XtreamStreamingSink {
+                    override fun onChannels(channels: List<com.idealplayer.app.core.database.ChannelEntity>) {
+                        assertThat(channels.size).isAtMost(500)
+                        assertThat(channels.first().streamId).isEqualTo(received + 1)
+                        received += channels.size
+                        assertThat(channels.last().streamId).isEqualTo(received)
+                    }
+                    override fun onMovies(movies: List<com.idealplayer.app.core.database.MovieEntity>) { assertThat(movies).isEmpty() }
+                    override fun onSeries(series: List<com.idealplayer.app.core.database.SeriesEntity>) { assertThat(series).isEmpty() }
+                    override fun onCategories(categories: List<com.idealplayer.app.core.database.CategoryEntity>) { assertThat(categories).isEmpty() }
+                })
+            assertThat(received).isEqualTo(20_000)
+            assertThat(sections).containsExactlyElementsIn(XtreamContentSection.entries)
+        } finally { file.delete() }
+    }
+
     @Test
     fun `content refresh fails instead of returning a destructive partial snapshot`() = runTest {
         mockActiveAuthentication()
         coEvery {
-            api.getLiveCategories(any(), any(), any(), any())
-        } returns listOf(XtreamCategory(categoryId = "1", categoryName = "News"))
+            api.getCatalog(any(), any(), any(), "get_live_categories")
+        } returns """[{"category_id":"1","category_name":"News"}]""".toResponseBody()
         coEvery {
-            api.getLiveStreams(any(), any(), any(), any(), any())
-        } returns listOf(XtreamLiveStream(streamId = 1, name = "Synthetic live", categoryId = "1"))
+            api.getCatalog(any(), any(), any(), "get_live_streams")
+        } returns """[{"stream_id":1,"name":"Synthetic live","category_id":"1"}]""".toResponseBody()
         coEvery {
-            api.getVodCategories(any(), any(), any(), any())
+            api.getCatalog(any(), any(), any(), "get_vod_categories")
         } throws IOException("Synthetic VOD timeout")
 
         val error = runCatching {
@@ -53,16 +94,16 @@ class XtreamClientTest {
     fun `live only provider keeps a successful live snapshot when optional catalogs are unsupported`() = runTest {
         mockActiveAuthentication()
         coEvery {
-            api.getLiveCategories(any(), any(), any(), any())
-        } returns listOf(XtreamCategory(categoryId = "1", categoryName = "News"))
+            api.getCatalog(any(), any(), any(), "get_live_categories")
+        } returns """[{"category_id":"1","category_name":"News"}]""".toResponseBody()
         coEvery {
-            api.getLiveStreams(any(), any(), any(), any(), any())
-        } returns listOf(XtreamLiveStream(streamId = 1, name = "Synthetic live", categoryId = "1"))
+            api.getCatalog(any(), any(), any(), "get_live_streams")
+        } returns """[{"stream_id":1,"name":"Synthetic live","category_id":"1"}]""".toResponseBody()
         coEvery {
-            api.getVodCategories(any(), any(), any(), any())
+            api.getCatalog(any(), any(), any(), "get_vod_categories")
         } throws unsupportedCatalogHttpException()
         coEvery {
-            api.getSeriesCategories(any(), any(), any(), any())
+            api.getCatalog(any(), any(), any(), "get_series_categories")
         } throws unsupportedCatalogHttpException()
 
         val result = client.loadContent(
@@ -95,7 +136,7 @@ class XtreamClientTest {
 
         assertThat(error).hasMessageThat().contains("Account not active")
         coVerify(exactly = 0) {
-            api.getLiveStreams(any(), any(), any(), any(), any())
+            api.getCatalog(any(), any(), any(), "get_live_streams")
         }
     }
 
@@ -103,16 +144,16 @@ class XtreamClientTest {
     fun `live stream uses a provider supported output format`() = runTest {
         mockActiveAuthentication(allowedOutputFormats = listOf("ts"))
         coEvery {
-            api.getLiveCategories(any(), any(), any(), any())
-        } returns listOf(XtreamCategory(categoryId = "1", categoryName = "News"))
+            api.getCatalog(any(), any(), any(), "get_live_categories")
+        } returns """[{"category_id":"1","category_name":"News"}]""".toResponseBody()
         coEvery {
-            api.getLiveStreams(any(), any(), any(), any(), any())
-        } returns listOf(XtreamLiveStream(streamId = 1, name = "Synthetic live", categoryId = "1"))
+            api.getCatalog(any(), any(), any(), "get_live_streams")
+        } returns """[{"stream_id":1,"name":"Synthetic live","category_id":"1"}]""".toResponseBody()
         coEvery {
-            api.getVodCategories(any(), any(), any(), any())
+            api.getCatalog(any(), any(), any(), "get_vod_categories")
         } throws unsupportedCatalogHttpException()
         coEvery {
-            api.getSeriesCategories(any(), any(), any(), any())
+            api.getCatalog(any(), any(), any(), "get_series_categories")
         } throws unsupportedCatalogHttpException()
 
         val result = client.loadContent(
@@ -277,6 +318,41 @@ class XtreamClientTest {
         assertThat(episodes).hasSize(1)
         assertThat(episodes.single().streamUrl)
             .isEqualTo("https://provider.example/series/user/pass/24680.ts")
+    }
+
+    @Test
+    fun `live vod and series sections stream in parallel while preserving sink order`() = runTest {
+        mockActiveAuthentication()
+        coEvery { api.getCatalog(any(), any(), any(), "get_live_categories") } returns
+            """[{"category_id":"1","category_name":"News"}]""".toResponseBody()
+        coEvery { api.getCatalog(any(), any(), any(), "get_vod_categories") } returns
+            """[{"category_id":"2","category_name":"Movies"}]""".toResponseBody()
+        coEvery { api.getCatalog(any(), any(), any(), "get_series_categories") } returns
+            """[{"category_id":"3","category_name":"Series"}]""".toResponseBody()
+
+        coEvery { api.getCatalog(any(), any(), any(), "get_live_streams") } returns
+            """[{"stream_id":10,"name":"Live 1","category_id":"1"},{"stream_id":11,"name":"Live 2","category_id":"1"}]""".toResponseBody()
+        coEvery { api.getCatalog(any(), any(), any(), "get_vod_streams") } returns
+            """[{"stream_id":20,"name":"Movie 1","category_id":"2","container_extension":"mp4"}]""".toResponseBody()
+        coEvery { api.getCatalog(any(), any(), any(), "get_series") } returns
+            """[{"series_id":30,"name":"Series 1","category_id":"3"}]""".toResponseBody()
+
+        val result = client.loadContent(
+            serverUrl = "https://provider.example",
+            username = "user",
+            password = "pass",
+            playlistId = 1L
+        )
+
+        assertThat(result.loadedSections).containsExactly(
+            XtreamContentSection.LIVE,
+            XtreamContentSection.MOVIES,
+            XtreamContentSection.SERIES
+        )
+        assertThat(result.channels.map { it.streamId }).containsExactly(10, 11).inOrder()
+        assertThat(result.movies.map { it.streamId }).containsExactly(20)
+        assertThat(result.series.map { it.seriesId }).containsExactly(30)
+        assertThat(result.categories).hasSize(3)
     }
 
     private fun mockActiveAuthentication(allowedOutputFormats: List<String> = listOf("m3u8", "ts")) {

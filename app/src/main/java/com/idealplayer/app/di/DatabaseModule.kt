@@ -28,7 +28,9 @@ object DatabaseModule {
                 IdealPlayerDatabase.MIGRATION_3_4,
                 IdealPlayerDatabase.MIGRATION_4_5,
                 IdealPlayerDatabase.MIGRATION_5_6,
-                IdealPlayerDatabase.MIGRATION_6_7
+                IdealPlayerDatabase.MIGRATION_6_7,
+                IdealPlayerDatabase.MIGRATION_7_8,
+                IdealPlayerDatabase.MIGRATION_8_9
             )
             .build()
     }

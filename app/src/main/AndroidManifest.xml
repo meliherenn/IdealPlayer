@@ -20,6 +20,12 @@
         android:name="android.software.picture_in_picture"
         android:required="false" />
 
+    <queries>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+    </queries>
+
     <application
         android:name=".IdealPlayerApp"
         android:allowBackup="false"
@@ -35,7 +41,14 @@
         android:localeConfig="@xml/locales_config"
         android:hardwareAccelerated="true"
         android:usesCleartextTraffic="true"
-        tools:targetApi="33">
+        tools:targetApi="33"
+        tools:ignore="PictureInPictureIssue">
+
+        <!-- Allows Macrobenchmark/ProfileInstaller diagnostics without making app data
+             debuggable or enabling background playback. -->
+        <profileable
+            android:shell="true"
+            tools:targetApi="29" />
 
         <!-- WorkManager uses the Application's Configuration.Provider interface,
              so we disable the default initializer to avoid double-init -->
@@ -54,6 +67,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:resizeableActivity="true"
             android:supportsPictureInPicture="true"
             tools:ignore="PictureInPictureIssue"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
@@ -64,7 +78,17 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- TV / Leanback Launcher -->
+        </activity>
+
+        <!-- TV-specific launcher contract. A separate entry point keeps mobile rotation/PiP
+             behavior intact while exposing an explicit landscape activity to Google Play. -->
+        <activity
+            android:name=".TvMainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:exported="true"
+            android:screenOrientation="landscape"
+            android:theme="@style/Theme.IdealPlayer.Splash"
+            tools:ignore="DiscouragedApi">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />

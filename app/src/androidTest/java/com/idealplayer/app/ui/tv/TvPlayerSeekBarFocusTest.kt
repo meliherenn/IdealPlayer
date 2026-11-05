@@ -5,7 +5,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsFocused
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performKeyInput
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerTheme
@@ -23,6 +23,7 @@ class TvPlayerSeekBarFocusTest {
     fun focusedSeekBarConsumesRightAndPublishesConfiguredTarget() {
         val seekRequester = FocusRequester()
         val playPauseRequester = FocusRequester()
+        val upRequester = FocusRequester()
         val currentPosition = mutableLongStateOf(30_000L)
         var targetPosition = -1L
 
@@ -35,7 +36,7 @@ class TvPlayerSeekBarFocusTest {
                     backwardStepMs = 10_000L,
                     forwardStepMs = 15_000L,
                     focusRequester = seekRequester,
-                    upFocusRequester = FocusRequester(),
+                    upFocusRequester = upRequester,
                     downFocusRequester = playPauseRequester,
                     onSeekTo = { targetPosition = it },
                     onFocused = {}

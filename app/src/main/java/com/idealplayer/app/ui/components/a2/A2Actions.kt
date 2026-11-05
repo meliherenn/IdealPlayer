@@ -39,6 +39,10 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import com.idealplayer.app.R
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -129,6 +133,7 @@ private fun A2ActionButtonImpl(
     val pressed = previewInteraction == PreviewInteraction.Pressed ||
         (previewInteraction == PreviewInteraction.Runtime && runtimePressed)
     val actionEnabled = enabled && !loading
+    val actionStateDescription = stateDescription ?: if (loading) stringResource(R.string.loading) else null
     val containerColor by animateColorAsState(
         targetValue = actionContainerColor(variant, selected, pressed, enabled),
         animationSpec = tween(A2Motion.FastMillis),
@@ -213,7 +218,8 @@ private fun A2ActionButtonImpl(
                 role = Role.Button
                 this.selected = selected
                 contentDescription?.let { this.contentDescription = it }
-                stateDescription?.let { this.stateDescription = it }
+                actionStateDescription?.let { this.stateDescription = it }
+                if (loading) liveRegion = LiveRegionMode.Polite
             }
             .padding(horizontal = A2Spacing.md, vertical = A2Spacing.sm),
         horizontalArrangement = Arrangement.Center,
@@ -240,9 +246,7 @@ private fun A2ActionButtonImpl(
             text = text,
             color = foreground,
             style = MaterialTheme.typography.labelLarge,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+            textAlign = TextAlign.Center
         )
     }
 }

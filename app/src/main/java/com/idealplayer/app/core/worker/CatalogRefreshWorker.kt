@@ -17,13 +17,14 @@ import com.idealplayer.app.core.database.PlaylistDao
 import com.idealplayer.app.core.database.toModel
 import com.idealplayer.app.data.repository.ContentRepository
 import com.idealplayer.app.data.repository.PlaylistRepository
+import com.idealplayer.app.core.security.SecretEnvelopeCodec
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import timber.log.Timber
 import java.util.concurrent.TimeUnit
 
 /**
- * Refreshes the active user-provided catalog whenever the app returns to the foreground, then
+ * Refreshes a stale active catalog when the app returns to the foreground, then
  * enriches a rotating metadata batch. The cursor is persisted separately from catalog rows so
  * an unmatchable title never prevents later movies or series from being processed.
  */
@@ -33,11 +34,17 @@ class CatalogRefreshWorker @AssistedInject constructor(
     @Assisted params: WorkerParameters,
     private val playlistDao: PlaylistDao,
     private val playlistRepository: PlaylistRepository,
-    private val contentRepository: ContentRepository
+    private val contentRepository: ContentRepository,
+    private val secretCodec: SecretEnvelopeCodec
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        val active = playlistDao.getActive()?.toModel() ?: return Result.success()
+        val source = playlistDao.getActive() ?: return Result.success()
+        if (!catalogNeedsForegroundRefresh(source.lastUpdated,
+                playlistRepository.hasSyncedContent(source.id), System.currentTimeMillis())) {
+            return Result.success()
+        }
+        val active = source.toModel(secretCodec)
         return try {
             val syncResult = playlistRepository.syncPlaylist(active)
             val hasContent = playlistRepository.hasSyncedContent(active.id)
@@ -94,7 +101,6 @@ class CatalogRefreshWorker @AssistedInject constructor(
         fun enqueueOnAppEntry(context: Context) {
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
-                .setRequiresBatteryNotLow(true)
                 .build()
             val request = OneTimeWorkRequestBuilder<CatalogRefreshWorker>()
                 .setConstraints(constraints)
@@ -116,4 +122,8 @@ class CatalogRefreshWorker @AssistedInject constructor(
 }
 
 internal fun catalogRefreshInitialDelaySeconds(isTv: Boolean): Long =
-    if (isTv) 90L else 10L
+    if (isTv) 5L else 3L
+
+/** Brief app switches should reuse a fresh local catalog. Explicit refresh bypasses this. */
+internal fun catalogNeedsForegroundRefresh(lastUpdated: Long, hasContent: Boolean, now: Long): Boolean =
+    !hasContent || lastUpdated <= 0L || now < lastUpdated || now - lastUpdated >= 15 * 60 * 1_000L

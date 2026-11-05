@@ -71,6 +71,7 @@ fun A2StatusSurface(
     icon: ImageVector? = null,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
+    actionModifier: Modifier = Modifier,
     actionVariant: A2ActionVariant = A2ActionVariant.Primary,
     actionContentDescription: String? = null,
     progress: Float? = null,
@@ -159,6 +160,7 @@ fun A2StatusSurface(
             A2ActionButton(
                 text = actionLabel,
                 onClick = onAction,
+                modifier = actionModifier,
                 variant = actionVariant,
                 contentDescription = actionContentDescription
             )

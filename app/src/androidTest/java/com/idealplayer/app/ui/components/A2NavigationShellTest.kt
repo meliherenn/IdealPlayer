@@ -4,6 +4,8 @@ import android.content.res.Configuration
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
@@ -11,13 +13,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.isSelectable
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerTheme
 import com.idealplayer.app.ui.navigation.Routes
 import kotlin.math.abs
@@ -123,7 +129,65 @@ class A2NavigationShellTest {
     }
 
     @Test
-    fun tvDrawerPushesContentByDrawerWidthPlus24DpGutter() {
+    fun compactHeightTabletScrollsSelectedDestinationIntoView() {
+        composeRule.setContent {
+            WithTestConfiguration(
+                smallestWidthDp = 600,
+                widthDp = 800,
+                heightDp = 420
+            ) {
+                IdealPlayerTheme {
+                    Box(modifier = Modifier.width(800.dp).height(420.dp)) {
+                        MobileScaffoldLayout(
+                            selectedRoute = Routes.SETTINGS,
+                            onNavigate = {}
+                        ) { _: PaddingValues ->
+                            Box(Modifier.fillMaxSize())
+                        }
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag(TABLET_COMPACT_RAIL_TAG).assertExists()
+        composeRule.onNodeWithTag(tabletTag(Routes.SETTINGS))
+            .assertIsSelected()
+            .assertIsDisplayed()
+            .assertHasClickAction()
+    }
+
+    @Test
+    fun phoneLandscapeKeepsAllTabsReachableAtTwoHundredPercentFontScale() {
+        composeRule.setContent {
+            WithTestConfiguration(
+                smallestWidthDp = 360,
+                widthDp = 800,
+                heightDp = 360,
+                fontScale = 2f
+            ) {
+                IdealPlayerTheme {
+                    Box(modifier = Modifier.width(800.dp).height(360.dp)) {
+                        MobileScaffoldLayout(
+                            selectedRoute = Routes.HOME,
+                            onNavigate = {}
+                        ) { _: PaddingValues ->
+                            Box(Modifier.fillMaxSize())
+                        }
+                    }
+                }
+            }
+        }
+
+        Routes.MOBILE_MAIN_TABS.forEach { route ->
+            composeRule.onNodeWithTag(mobileTag(route))
+                .assertIsDisplayed()
+                .assertHasClickAction()
+        }
+        composeRule.onAllNodes(isSelectable()).assertCountEquals(Routes.MOBILE_MAIN_TABS.size)
+    }
+
+    @Test
+    fun tvDrawerKeepsContentInsetWhenExpanded() {
         val isExpanded = mutableStateOf(false)
         val densityCapture = DensityCapture()
 
@@ -160,7 +224,9 @@ class A2NavigationShellTest {
         composeRule.runOnIdle { isExpanded.value = true }
         assertLeftPositionDp(
             tag = TV_CONTENT_TAG,
-            expectedDp = 256f,
+            // The expanding rail overlays the catalog; its stable inset avoids a grid
+            // reflow on every animation frame and was already the R5 shell contract.
+            expectedDp = 120f,
             densityCapture = densityCapture
         )
     }
@@ -207,15 +273,19 @@ private fun WithTestConfiguration(
     smallestWidthDp: Int,
     widthDp: Int,
     heightDp: Int,
+    fontScale: Float = LocalDensity.current.fontScale,
     content: @Composable () -> Unit
 ) {
+    val currentDensity = LocalDensity.current
     val configuration = Configuration(LocalConfiguration.current).apply {
         smallestScreenWidthDp = smallestWidthDp
         screenWidthDp = widthDp
         screenHeightDp = heightDp
+        this.fontScale = fontScale
     }
     CompositionLocalProvider(
         LocalConfiguration provides configuration,
+        LocalDensity provides Density(currentDensity.density, fontScale),
         content = content
     )
 }

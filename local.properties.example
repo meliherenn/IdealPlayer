@@ -7,13 +7,10 @@ sdk.dir=/path/to/your/Android/Sdk
 # Get your free API key from: https://www.themoviedb.org/settings/api
 TMDB_API_KEY=your_tmdb_api_key_here
 
-# Optional Connected IdealPlayer QR setup. Both HTTPS URLs are required to enable the feature.
-# Supabase deployment guide: docs/connected-idealplayer-supabase.md
+# Future Connected IdealPlayer QR setup destinations. The current source keeps this flow closed;
+# these values alone cannot enable it. Supabase deployment guide: docs/connected-idealplayer-supabase.md
 REMOTE_SETUP_API_BASE_URL=https://<project-ref>.supabase.co/functions/v1/idealplayer-remote-setup
 REMOTE_SETUP_WEB_BASE_URL=https://setup.example.com
-
-# Optional self-hosted release update channel. Ignored by normal Play release builds.
-UPDATE_MANIFEST_URL=https://updates.example.com/latest.json
 
 # Optional release signing configuration. Never commit the real values.
 IDEALPLAYER_RELEASE_STORE_FILE=keystores/idealplayer-release.jks

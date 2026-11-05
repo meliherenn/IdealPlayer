@@ -13,12 +13,14 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import timber.log.Timber
 
 @OptIn(UnstableApi::class)
 class IdealPlayerRenderersFactory(
     context: Context,
-    preferHardwareVideoDecoding: Boolean
+    preferHardwareVideoDecoding: Boolean,
+    private val preferFfmpegAudioDecoding: Boolean = false
 ) : DefaultRenderersFactory(context) {
 
     private val preferSoftwareVideoDecoding =
@@ -26,11 +28,38 @@ class IdealPlayerRenderersFactory(
 
     init {
         setEnableDecoderFallback(true)
-        setExtensionRendererMode(EXTENSION_RENDERER_MODE_OFF)
+        setExtensionRendererMode(
+            if (preferFfmpegAudioDecoding) EXTENSION_RENDERER_MODE_PREFER
+            else EXTENSION_RENDERER_MODE_ON
+        )
         setMediaCodecSelector(
             PreferredDecoderSelector(
                 preferSoftwareVideoDecoding = preferSoftwareVideoDecoding
             )
+        )
+    }
+
+    override fun buildVideoRenderers(
+        context: Context,
+        extensionRendererMode: Int,
+        mediaCodecSelector: MediaCodecSelector,
+        enableDecoderFallback: Boolean,
+        eventHandler: Handler,
+        eventListener: VideoRendererEventListener,
+        allowedVideoJoiningTimeMs: Long,
+        out: ArrayList<Renderer>
+    ) {
+        // Keep video rendering strictly on platform MediaCodec renderers so extension mode
+        // changes never activate experimental software video extensions ahead of hardware codecs.
+        super.buildVideoRenderers(
+            context,
+            EXTENSION_RENDERER_MODE_OFF,
+            mediaCodecSelector,
+            enableDecoderFallback,
+            eventHandler,
+            eventListener,
+            allowedVideoJoiningTimeMs,
+            out
         )
     }
 
@@ -44,9 +73,10 @@ class IdealPlayerRenderersFactory(
         eventListener: AudioRendererEventListener,
         out: ArrayList<Renderer>
     ) {
+        val initialSize = out.size
         super.buildAudioRenderers(
             context,
-            extensionRendererMode,
+            EXTENSION_RENDERER_MODE_OFF,
             mediaCodecSelector,
             enableDecoderFallback,
             audioSink,
@@ -55,11 +85,21 @@ class IdealPlayerRenderersFactory(
             out
         )
 
+        if (extensionRendererMode == EXTENSION_RENDERER_MODE_OFF) {
+            return
+        }
+
         try {
-            out += FfmpegAudioRenderer(eventHandler, eventListener, audioSink)
-            Timber.d("Media3 FFmpeg audio renderer appended for codec fallback")
+            val ffmpegRenderer = FfmpegAudioRenderer(eventHandler, eventListener, audioSink)
+            if (preferFfmpegAudioDecoding || extensionRendererMode == EXTENSION_RENDERER_MODE_PREFER) {
+                out.add(initialSize, ffmpegRenderer)
+                Timber.d("Media3 FFmpeg audio renderer prepended for preferred codec compatibility")
+            } else {
+                out += ffmpegRenderer
+                Timber.d("Media3 FFmpeg audio renderer appended for codec fallback")
+            }
         } catch (throwable: Throwable) {
-            Timber.w(throwable, "FFmpeg audio renderer unavailable, continuing with platform decoders only")
+            Timber.w("FFmpeg audio renderer unavailable: %s", throwable.javaClass.simpleName)
         }
     }
 
@@ -109,7 +149,9 @@ private class PreferredDecoderSelector(
             mimeType,
             requiresSecureDecoder,
             requiresTunnelingDecoder
-        )
+        ).filterNot {
+            isUnsafePlatformDecoder(mimeType, it.name, Build.DEVICE, Build.VERSION.SDK_INT)
+        }
         if (!mimeType.startsWith("video/") || decoderInfos.size < 2) {
             return decoderInfos
         }

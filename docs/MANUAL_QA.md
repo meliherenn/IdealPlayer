@@ -1,5 +1,8 @@
 # Manual QA checklist
 
+Release status and priority live in [QUALITY_LEDGER.md](QUALITY_LEDGER.md). This file contains the
+detailed device scenarios used to update that ledger.
+
 These checks require an Android phone, Android TV/emulator, or installed release artifact. Critical
 phone and TV flows were exercised on connected emulators for the 1.2.0 release candidate on
 2026-07-22; the complete matrix remains the certification checklist for additional devices and API
@@ -10,7 +13,7 @@ credentials to bug reports or screenshots.
 
 ## Android phone
 
-- Install the debug build on API 26, API 31, API 33, and API 35+ where available.
+- Install the debug build on API 26, API 31, API 33, and API 36+ where available.
 - Verify a fresh install opens onboarding and does not request broad photo/video storage access.
 - Add an M3U URL, Xtream account, and local M3U document through the system picker.
 - Force-stop/relaunch after local document import and verify persisted URI access still works.
@@ -20,6 +23,12 @@ credentials to bug reports or screenshots.
   history clearing, empty states, and loading states.
 - Verify portrait, landscape, split-screen, display-size changes, font scaling, and edge-to-edge
   insets on gesture and three-button navigation.
+  - Automated API 36 evidence covers portrait/landscape transition, 200% font scale, and a 420 dp
+    compact tablet-height layout. A localhost-only synthetic playback journey also covers first
+    frame, rotation/surface recreation, compact landscape player actions, screen lock, blocked seek
+    while locked, restored double-tap seek, PiP, full-screen resume, and clean player teardown.
+    Brightness/volume targeting and clamping have JVM coverage. True platform split-screen,
+    physical brightness/volume effects, API 26/31 phones, and physical insets remain manual/CI gates.
 - Play live HLS/TS and owned VOD samples with Media3; repeat with LibVLC.
 - Switch engines while buffering, playing, paused, and after an error. Confirm live restarts from the
   live edge and VOD resumes near its prior position.
@@ -53,6 +62,12 @@ credentials to bug reports or screenshots.
 - Verify all text is readable at typical 2-4 meter distance and at 720p, 1080p, and 4K output.
 - Play live and VOD with both engines. Verify black-frame handling, first-frame confirmation,
   buffering/error overlays, track dialogs, quality/aspect/speed dialogs, and sleep timer.
+- Verify AC3/E-AC3/Atmos HDMI passthrough on an Android TV connected to an AVR or soundbar, and confirm
+  silent platform audio decoders recover automatically through in-place FFmpeg or VLC fallback.
+- Verify external subtitle sidecar URLs (`.srt` / `.vtt`), including a 404 subtitle fixture, do not
+  abort primary video playback or leak stream authentication headers to third-party hosts.
+- Verify Live TV preferred stream format (`Auto`, `HLS (.m3u8)`, `MPEG-TS (.ts)`) and confirm rapid
+  channel zapping (< 15s dwell) does not pollute the Recent Channels list.
 - Exercise Back, Center, arrows, channel Up/Down, numeric channel entry, Play/Pause, Fast Forward,
   Rewind, and any device-specific media keys.
 - Switch channels quickly and queue another switch while the first is warming up. Confirm failure
@@ -66,8 +81,8 @@ credentials to bug reports or screenshots.
 - Build from a clean checkout with the intended `version.properties` and JDK 17.
 - Inspect signing certificate and confirm it matches the previous production certificate.
 - Install release over the previous production version and verify data/migration retention.
-- Verify `release`/Play artifacts contain no `REQUEST_INSTALL_PACKAGES` permission or update
-  `FileProvider`; verify `selfHostedRelease` contains them only when direct distribution is intended.
+- Verify the Play artifact contains no `REQUEST_INSTALL_PACKAGES` permission, APK installer
+  `FileProvider`, or in-app APK update code.
 - Run `apkanalyzer manifest permissions`, `apkanalyzer manifest print`, or equivalent against the
   exact upload artifact.
 - Verify minification does not break Hilt, Room, Retrofit serialization, Media3, LibVLC, metadata,
@@ -75,12 +90,10 @@ credentials to bug reports or screenshots.
 - Test offline cold start, process death, low-storage download/import, and low-memory backgrounding.
 - Confirm no debug logs, test endpoints, sample accounts, real streams, keys, keystores, or local
   paths are packaged.
-- For self-hosted update only: verify HTTPS manifest, version comparison, mandatory/optional UI,
-  SHA-256 rejection, oversized APK rejection, unknown-sources flow, signature continuity, and retry.
 
 ## Play Console and sensitive permissions
 
-- Upload only the Play-oriented `release` AAB, never `selfHostedRelease`.
+- Upload only the Play-oriented `release` AAB.
 - Confirm Play's App bundle explorer does not list `REQUEST_INSTALL_PACKAGES`, storage/media read,
   or media-playback foreground-service-type permissions from app code.
 - Review the final merged `FOREGROUND_SERVICE` permission added by WorkManager and confirm there is

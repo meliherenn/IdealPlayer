@@ -59,7 +59,6 @@ chmod 600 "$KEYSTORE_FILE"
 
 upsert_property "IDEALPLAYER_RELEASE_STORE_FILE" "keystores/idealplayer-release.jks"
 upsert_property "IDEALPLAYER_RELEASE_KEY_ALIAS" "$KEY_ALIAS"
-upsert_property "UPDATE_MANIFEST_URL" "https://github.com/meliherenn/IdealPlayer/releases/latest/download/latest.json"
 
 echo "Release signing is configured in local.properties."
 echo "Back up keystores/idealplayer-release.jks securely. Future updates must use this same keystore."

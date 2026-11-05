@@ -1,7 +1,7 @@
 package com.idealplayer.app.ui.tv
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.focusGroup
+import com.idealplayer.app.ui.components.tvRememberedScrollFocus
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,7 +45,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -76,7 +76,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
 import javax.inject.Inject
 
 data class TvContinueWatchingState(
@@ -124,38 +126,32 @@ class TvFavoritesViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            playlistRepository.getActivePlaylist().collectLatest { playlist ->
-                if (playlist == null) {
-                    _state.value = TvFavoritesState(isLoading = false)
-                } else {
-                    launch {
-                        contentRepository.getFavoriteMovies(playlist.id).collectLatest { movies ->
-                            _state.value = _state.value.copy(
-                                movies = movies,
-                                isLoading = false
-                            )
+            playlistRepository.getActivePlaylistSummary()
+                .distinctUntilChangedBy { it?.id to it?.sourceRevision }
+                .collectLatest { playlist ->
+                    _state.value = TvFavoritesState(isLoading = playlist != null)
+                    if (playlist == null) return@collectLatest
+                    coroutineScope {
+                        launch {
+                            contentRepository.getFavoriteMovies(playlist.id).collectLatest { movies ->
+                                _state.value = _state.value.copy(movies = movies, isLoading = false)
+                            }
                         }
-                    }
-                    launch {
-                        contentRepository.getFavoriteSeries(playlist.id).collectLatest { series ->
-                            _state.value = _state.value.copy(
-                                series = series,
-                                isLoading = false
-                            )
+                        launch {
+                            contentRepository.getFavoriteSeries(playlist.id).collectLatest { series ->
+                                _state.value = _state.value.copy(series = series, isLoading = false)
+                            }
                         }
-                    }
-                    launch {
-                        contentRepository.getFavoriteChannels(playlist.id).collectLatest { channels ->
-                            _state.value = _state.value.copy(
-                                channels = channels,
-                                isLoading = false
-                            )
+                        launch {
+                            contentRepository.getFavoriteChannels(playlist.id).collectLatest { channels ->
+                                _state.value = _state.value.copy(channels = channels, isLoading = false)
+                            }
                         }
                     }
                 }
-            }
         }
     }
+
 }
 
 @Composable
@@ -275,9 +271,17 @@ private fun TvContinueWatchingContent(
 ) {
     val dimens = LocalIdealPlayerDimens.current
     val featured = state.items.firstOrNull()
+    val filterCpu = if (com.idealplayer.app.BuildConfig.COMPOSITION_METRICS_ENABLED) {
+        com.idealplayer.app.core.common.CompositionMetrics.count("history.filter.runs")
+        com.idealplayer.app.core.common.CompositionMetrics.gauge("history.filter.items", state.items.size.toLong())
+        com.idealplayer.app.core.common.CompositionMetrics.beginCpu()
+    } else 0L
     val movies = state.items.filter { it.contentType == ContentType.MOVIE }
     val series = state.items.filter { it.contentType == ContentType.SERIES }
     val live = state.items.filter { it.contentType == ContentType.LIVE }
+    if (com.idealplayer.app.BuildConfig.COMPOSITION_METRICS_ENABLED) {
+        com.idealplayer.app.core.common.CompositionMetrics.endCpu("history.filter", filterCpu)
+    }
     val resumeFocusRequester = remember { FocusRequester() }
     var hasRequestedInitialFocus by remember { mutableStateOf(false) }
 
@@ -292,6 +296,7 @@ private fun TvContinueWatchingContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .tvRememberedScrollFocus()
             .verticalScroll(rememberScrollState())
             .padding(vertical = dimens.screenPadding)
     ) {
@@ -486,7 +491,7 @@ private fun TvHistoryRail(
     )
     Spacer(modifier = Modifier.height(12.dp))
     LazyRow(
-        modifier = Modifier.focusGroup(),
+        modifier = Modifier.tvRememberedScrollFocus(),
         contentPadding = PaddingValues(horizontal = dimens.screenPadding),
         horizontalArrangement = Arrangement.spacedBy(dimens.cardSpacing)
     ) {
@@ -601,6 +606,7 @@ private fun TvFavoritesContent(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .tvRememberedScrollFocus()
             .verticalScroll(rememberScrollState())
             .padding(vertical = dimens.screenPadding)
     ) {
@@ -642,7 +648,7 @@ private fun TvFavoritesContent(
             )
             Spacer(modifier = Modifier.height(12.dp))
             LazyRow(
-                modifier = Modifier.focusGroup(),
+                modifier = Modifier.tvRememberedScrollFocus(),
                 contentPadding = PaddingValues(horizontal = dimens.screenPadding),
                 horizontalArrangement = Arrangement.spacedBy(dimens.cardSpacing)
             ) {
@@ -719,7 +725,7 @@ private fun TvMovieRail(
     )
     Spacer(modifier = Modifier.height(12.dp))
     LazyRow(
-        modifier = Modifier.focusGroup(),
+        modifier = Modifier.tvRememberedScrollFocus(),
         contentPadding = PaddingValues(horizontal = dimens.screenPadding),
         horizontalArrangement = Arrangement.spacedBy(dimens.cardSpacing)
     ) {
@@ -775,7 +781,7 @@ private fun TvSeriesRail(
     )
     Spacer(modifier = Modifier.height(12.dp))
     LazyRow(
-        modifier = Modifier.focusGroup(),
+        modifier = Modifier.tvRememberedScrollFocus(),
         contentPadding = PaddingValues(horizontal = dimens.screenPadding),
         horizontalArrangement = Arrangement.spacedBy(dimens.cardSpacing)
     ) {

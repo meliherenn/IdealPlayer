@@ -24,7 +24,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -32,7 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.stringResource
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.idealplayer.app.R
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -67,7 +68,7 @@ data class DetailState(
     val isLoadingEpisodes: Boolean = false,
     val isEnrichingMetadata: Boolean = false,
     val metadataEnriched: Boolean = false,
-    val episodeError: String? = null,
+    val episodeError: Int? = null,
     // Enriched metadata fields (available after TMDB fetch)
     val tagline: String = "",
     val trailerUrl: String = ""
@@ -80,13 +81,26 @@ class DetailViewModel @Inject constructor(
     private val _state = MutableStateFlow(DetailState())
     val state: StateFlow<DetailState> = _state.asStateFlow()
 
+    private var contentJob: kotlinx.coroutines.Job? = null
+    private var activeContentScope: kotlinx.coroutines.CoroutineScope? = null
+
     fun loadContent(id: Long, type: String) {
-        viewModelScope.launch {
-            _state.value = DetailState(isLoading = true)
-            when (type) {
-                "MOVIE" -> loadMovie(id)
-                "SERIES" -> loadSeries(id)
-                else -> _state.update { it.copy(isLoading = false) }
+        contentJob?.cancel()
+        contentJob = viewModelScope.launch {
+            val contentType = runCatching { ContentType.valueOf(type) }.getOrNull()
+            if (contentType == null) { _state.value = DetailState(isLoading = false); return@launch }
+            contentRepository.observeContentAccess(id, contentType).collectLatest { allowed ->
+                kotlinx.coroutines.coroutineScope {
+                    activeContentScope = this
+                    _state.value = DetailState(isLoading = allowed)
+                    when (if (allowed) type else "") {
+                        "MOVIE" -> loadMovie(id)
+                        "SERIES" -> loadSeries(id)
+                        else -> _state.update { it.copy(isLoading = false) }
+                    }
+                    // All metadata/episode and UI work below is a child of this policy revision.
+                    kotlinx.coroutines.awaitCancellation()
+                }
             }
         }
     }
@@ -176,7 +190,7 @@ class DetailViewModel @Inject constructor(
         isUsableArtworkUrl(movie.posterUrl) && isUsableArtworkUrl(movie.backdropUrl)
 
     private fun enrichMovieMetadata(movie: Movie) {
-        viewModelScope.launch {
+        activeContentScope?.launch {
             _state.update { it.copy(isEnrichingMetadata = true) }
             val metadata = contentRepository.enrichMetadata(movie.name, movie.year, ContentType.MOVIE, movie.tmdbId)
             if (metadata != null) {
@@ -205,7 +219,7 @@ class DetailViewModel @Inject constructor(
     }
 
     fun repairMovieArtwork(movieId: Long) {
-        viewModelScope.launch {
+        activeContentScope?.launch {
             _state.update { it.copy(isEnrichingMetadata = true) }
             val repaired = contentRepository.repairMovieArtwork(movieId)
             val updatedMovie = contentRepository.getMovie(movieId)
@@ -232,7 +246,7 @@ class DetailViewModel @Inject constructor(
     }
 
     private fun enrichSeriesMetadata(series: Series) {
-        viewModelScope.launch {
+        activeContentScope?.launch {
             _state.update { it.copy(isEnrichingMetadata = true) }
             val metadata = contentRepository.enrichMetadata(series.name, series.year, ContentType.SERIES, series.tmdbId)
             if (metadata != null) {
@@ -260,13 +274,13 @@ class DetailViewModel @Inject constructor(
         }
     }
 
-    private fun refreshSeriesEpisodes(series: Series, showLoader: Boolean) {
-        viewModelScope.launch {
+    private fun refreshSeriesEpisodes(series: Series, showLoader: Boolean, force: Boolean = false) {
+        activeContentScope?.launch {
             if (showLoader) {
                 _state.update { it.copy(isLoadingEpisodes = true, episodeError = null) }
             }
             try {
-                contentRepository.syncSeriesEpisodes(series)
+                contentRepository.syncSeriesEpisodes(series, force = force)
                 val allEpisodes = contentRepository.getAllEpisodes(series.id)
                 val resumeEpisode = contentRepository.getSeriesResumeEpisode(series.id)
                 val seasons = allEpisodes.map { it.seasonNumber }.distinct().sorted()
@@ -288,26 +302,27 @@ class DetailViewModel @Inject constructor(
                     )
                 }
             } catch (e: Exception) {
-                _state.update { it.copy(isLoadingEpisodes = false, episodeError = "Failed to load episodes: ${e.localizedMessage}") }
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                _state.update { it.copy(isLoadingEpisodes = false, episodeError = R.string.error_episodes_load) }
             }
         }
     }
 
     fun retryEpisodes() {
         val series = _state.value.series ?: return
-        refreshSeriesEpisodes(series, showLoader = true)
+        refreshSeriesEpisodes(series, showLoader = true, force = true)
     }
 
     fun selectSeason(season: Int) {
         val seriesId = _state.value.series?.id ?: return
-        viewModelScope.launch {
+        activeContentScope?.launch {
             val episodes = contentRepository.getEpisodesForSeason(seriesId, season)
             _state.update { it.copy(selectedSeason = season, episodes = episodes) }
         }
     }
 
     fun toggleFavorite() {
-        viewModelScope.launch {
+        activeContentScope?.launch {
             val s = _state.value
             val newFav = !s.isFavorite
             _state.update { it.copy(isFavorite = newFav) }
@@ -347,23 +362,42 @@ fun DetailScreen(
         if (state.movie == null && state.series == null) {
             TvDetailUnavailableState(onBack = onBack)
         } else {
-            TvDetailContent(state, viewModel, onBack, onPlay)
+            TvDetailContent(
+                state = state,
+                onBack = onBack,
+                onPlay = onPlay,
+                onToggleFavorite = viewModel::toggleFavorite,
+                onRefreshEpisodes = viewModel::retryEpisodes,
+                onSelectSeason = viewModel::selectSeason,
+                onRepairMovieArtwork = viewModel::repairMovieArtwork
+            )
         }
     } else {
-        MobileDetailContent(state, viewModel, onBack, onPlay)
+        MobileDetailContent(
+                state = state,
+                onBack = onBack,
+                onPlay = onPlay,
+                onToggleFavorite = viewModel::toggleFavorite,
+                onRefreshEpisodes = viewModel::retryEpisodes,
+                onSelectSeason = viewModel::selectSeason,
+                onRepairMovieArtwork = viewModel::repairMovieArtwork
+            )
     }
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// TV Detail — horizontal layout (UNTOUCHED)
+// TV Detail — scrollable, adaptive actions
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 @Composable
-private fun TvDetailContent(
+internal fun TvDetailContent(
     state: DetailState,
-    viewModel: DetailViewModel,
     onBack: () -> Unit,
-    onPlay: (String, String, Long, String, Long) -> Unit
+    onPlay: (String, String, Long, String, Long) -> Unit,
+    onToggleFavorite: () -> Unit,
+    onRefreshEpisodes: () -> Unit,
+    onSelectSeason: (Int) -> Unit,
+    onRepairMovieArtwork: (Long) -> Unit
 ) {
     val movie = state.movie
     val series = state.series
@@ -377,12 +411,12 @@ private fun TvDetailContent(
     val cast = movie?.cast ?: series?.cast ?: ""
     val director = movie?.director ?: series?.director ?: ""
     val hasBackdrop = isUsableArtworkUrl(backdropUrl)
-    val onArtworkError: () -> Unit = { movie?.id?.let(viewModel::repairMovieArtwork) }
+    val onArtworkError: () -> Unit = { movie?.id?.let(onRepairMovieArtwork) }
     val dimens = LocalIdealPlayerDimens.current
     val scrollState = rememberScrollState()
     val backFocusRequester = remember { FocusRequester() }
-    val hasPlayableAction = movie?.streamUrl?.isNotBlank() == true ||
-        (state.resumeEpisode ?: state.episodes.firstOrNull())?.streamUrl?.isNotBlank() == true
+    val hasPlayableAction = movie?.playbackAvailable == true ||
+        (state.resumeEpisode ?: state.episodes.firstOrNull())?.playbackAvailable == true
     var hasRequestedBackFallback by remember(movie?.id, series?.id) { mutableStateOf(false) }
 
     LaunchedEffect(hasPlayableAction, movie?.id, series?.id) {
@@ -402,19 +436,18 @@ private fun TvDetailContent(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (series != null) 550.dp else 650.dp),
+                .heightIn(min = if (series != null) 550.dp else 650.dp),
             shape = RoundedCornerShape(16.dp),
             color = IdealPlayerColors.Surface,
             border = BorderStroke(1.dp, IdealPlayerColors.CardBorder)
         ) {
             Row(
                 modifier = Modifier.padding(28.dp),
-                horizontalArrangement = Arrangement.spacedBy(40.dp)
+                horizontalArrangement = Arrangement.spacedBy(24.dp)
             ) {
                 Column(
                     modifier = Modifier
-                        .width(if (series != null) 720.dp else 700.dp)
-                        .fillMaxHeight()
+                        .weight(1f)
                 ) {
                     TvDetailBackButton(
                         onBack = onBack,
@@ -454,7 +487,7 @@ private fun TvDetailContent(
                     }
                     MetadataLoadingIndicator(state.isEnrichingMetadata)
                     Spacer(modifier = Modifier.height(20.dp))
-                    DetailActionButtons(state, viewModel, onPlay, isTv = true)
+                    DetailActionButtons(state, onToggleFavorite, onPlay, isTv = true)
                     if (cast.isNotBlank()) {
                         Spacer(modifier = Modifier.height(16.dp))
                         DetailInfoSection(stringResource(R.string.cast), cast)
@@ -467,8 +500,8 @@ private fun TvDetailContent(
 
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
+                        .width(200.dp)
+                        .height(330.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(IdealPlayerColors.SurfaceElevated)
                 ) {
@@ -476,8 +509,11 @@ private fun TvDetailContent(
                         url = if (hasBackdrop) backdropUrl else posterUrl,
                         contentDescription = title,
                         contentScale = ContentScale.Crop,
+                        decodeClass = ArtworkDecodeClass.Backdrop,
                         onError = onArtworkError,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = 0.46f }
                     )
                     Box(
                         modifier = Modifier
@@ -485,8 +521,8 @@ private fun TvDetailContent(
                             .background(
                                 Brush.horizontalGradient(
                                     listOf(
-                                        IdealPlayerColors.Surface.copy(alpha = 0.34f),
-                                        Color.Transparent
+                                        IdealPlayerColors.Surface.copy(alpha = 0.88f),
+                                        IdealPlayerColors.Surface.copy(alpha = 0.52f)
                                     )
                                 )
                             )
@@ -504,6 +540,16 @@ private fun TvDetailContent(
             )
             Spacer(modifier = Modifier.height(12.dp))
 
+            if (series.seriesId > 0) {
+                A2ActionButton(
+                    text = stringResource(R.string.refresh_episodes),
+                    onClick = onRefreshEpisodes,
+                    modifier = Modifier.testTag("detail-refresh"),
+                    enabled = !state.isLoadingEpisodes,
+                    variant = A2ActionVariant.Secondary
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+            }
             when {
                 state.isLoadingEpisodes -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -526,7 +572,7 @@ private fun TvDetailContent(
                         seasons = state.seasons,
                         selected = state.selectedSeason,
                         isTv = true
-                    ) { viewModel.selectSeason(it) }
+                    ) { onSelectSeason(it) }
                     Spacer(modifier = Modifier.height(16.dp))
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(20.dp),
@@ -554,7 +600,7 @@ private fun TvDetailContent(
 
                 else -> {
                     Text(
-                        text = state.episodeError ?: stringResource(R.string.no_episodes_available),
+                        text = stringResource(state.episodeError ?: R.string.no_episodes_available),
                         style = MaterialTheme.typography.bodyMedium,
                         color = IdealPlayerColors.TextTertiary
                     )
@@ -562,7 +608,7 @@ private fun TvDetailContent(
                         Spacer(modifier = Modifier.height(8.dp))
                         A2ActionButton(
                             text = stringResource(R.string.retry),
-                            onClick = viewModel::retryEpisodes,
+                            onClick = onRefreshEpisodes,
                             variant = A2ActionVariant.Secondary
                         )
                     }
@@ -644,11 +690,14 @@ private fun TvDetailBackButton(
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 @Composable
-private fun MobileDetailContent(
+internal fun MobileDetailContent(
     state: DetailState,
-    viewModel: DetailViewModel,
     onBack: () -> Unit,
-    onPlay: (String, String, Long, String, Long) -> Unit
+    onPlay: (String, String, Long, String, Long) -> Unit,
+    onToggleFavorite: () -> Unit,
+    onRefreshEpisodes: () -> Unit,
+    onSelectSeason: (Int) -> Unit,
+    onRepairMovieArtwork: (Long) -> Unit
 ) {
     val movie = state.movie
     val series = state.series
@@ -664,11 +713,11 @@ private fun MobileDetailContent(
     val tagline = state.tagline
     val trailerUrl = state.trailerUrl
     val hasBackdrop = isUsableArtworkUrl(backdropUrl)
-    val onArtworkError: () -> Unit = { movie?.id?.let(viewModel::repairMovieArtwork) }
+    val onArtworkError: () -> Unit = { movie?.id?.let(onRepairMovieArtwork) }
     val dimens = LocalIdealPlayerDimens.current
     val scrollState = rememberScrollState()
-    val config = LocalConfiguration.current
-    val isLandscape = config.screenWidthDp > config.screenHeightDp
+    val windowSize = LocalWindowInfo.current.containerSize
+    val isLandscape = windowSize.width > windowSize.height
 
     Box(modifier = Modifier.fillMaxSize()) {
         // ─── Backdrop with multi-stop gradient ───
@@ -677,8 +726,12 @@ private fun MobileDetailContent(
                 url = backdropUrl, 
                 contentDescription = title, 
                 contentScale = ContentScale.Crop,
+                decodeClass = ArtworkDecodeClass.Backdrop,
                 onError = onArtworkError,
-                modifier = Modifier.fillMaxWidth().height(320.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(320.dp)
+                    .graphicsLayer { alpha = 0.52f }
             )
             Box(
                 modifier = Modifier
@@ -686,9 +739,9 @@ private fun MobileDetailContent(
                     .height(320.dp)
                     .background(
                         Brush.verticalGradient(
-                            0.0f to Color.Transparent,
-                            0.3f to IdealPlayerColors.Background.copy(alpha = 0.3f),
-                            0.6f to IdealPlayerColors.Background.copy(alpha = 0.7f),
+                            0.0f to IdealPlayerColors.Background.copy(alpha = 0.3f),
+                            0.3f to IdealPlayerColors.Background.copy(alpha = 0.48f),
+                            0.6f to IdealPlayerColors.Background.copy(alpha = 0.82f),
                             1.0f to IdealPlayerColors.Background
                         )
                     )
@@ -741,7 +794,7 @@ private fun MobileDetailContent(
                         }
                         MetadataLoadingIndicator(state.isEnrichingMetadata)
                         Spacer(modifier = Modifier.height(12.dp))
-                        DetailActionButtons(state, viewModel, onPlay, trailerUrl)
+                        DetailActionButtons(state, onToggleFavorite, onPlay, trailerUrl)
                     }
                 }
             } else {
@@ -790,7 +843,7 @@ private fun MobileDetailContent(
                 // ─── Action Row ───
                 Spacer(modifier = Modifier.height(16.dp))
                 Row(modifier = Modifier.padding(horizontal = dimens.screenPadding)) {
-                    DetailActionButtons(state, viewModel, onPlay, trailerUrl)
+                    DetailActionButtons(state, onToggleFavorite, onPlay, trailerUrl)
                 }
 
                 // ─── Overview / Description ───
@@ -849,6 +902,16 @@ private fun MobileDetailContent(
                 HorizontalDivider(color = IdealPlayerColors.DividerColor, modifier = sectionPadding)
                 Spacer(modifier = Modifier.height(12.dp))
 
+                if (series.seriesId > 0) {
+                    A2ActionButton(
+                        text = stringResource(R.string.refresh_episodes),
+                        onClick = onRefreshEpisodes,
+                        enabled = !state.isLoadingEpisodes,
+                        variant = A2ActionVariant.Secondary,
+                        modifier = sectionPadding.testTag("detail-refresh")
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
                 if (state.isLoadingEpisodes) {
                     Row(
                         modifier = sectionPadding,
@@ -864,20 +927,20 @@ private fun MobileDetailContent(
                         selected = state.selectedSeason,
                         isTv = false,
                         modifier = sectionPadding
-                    ) { viewModel.selectSeason(it) }
+                    ) { onSelectSeason(it) }
                     Spacer(modifier = Modifier.height(8.dp))
                     state.episodes.forEach { ep ->
                         EpisodeRow(ep, false) { onPlay(ep.streamUrl, "${series.name} S${ep.seasonNumber}E${ep.episodeNumber}", ep.id, "SERIES", ep.lastPosition) }
                     }
                 } else {
                     Column(modifier = sectionPadding) {
-                        Text(state.episodeError ?: stringResource(R.string.no_episodes_available),
+                        Text(stringResource(state.episodeError ?: R.string.no_episodes_available),
                             style = MaterialTheme.typography.bodyMedium, color = IdealPlayerColors.TextTertiary)
                         if (state.episodeError != null) {
                             Spacer(modifier = Modifier.height(8.dp))
                             A2ActionButton(
                                 text = stringResource(R.string.retry),
-                                onClick = viewModel::retryEpisodes,
+                                onClick = onRefreshEpisodes,
                                 variant = A2ActionVariant.Secondary
                             )
                         }
@@ -1067,7 +1130,7 @@ internal fun normalizeContentRating(rating: Double): Double = when {
 @Composable
 private fun DetailActionButtons(
     state: DetailState,
-    viewModel: DetailViewModel,
+    onToggleFavorite: () -> Unit,
     onPlay: (String, String, Long, String, Long) -> Unit,
     trailerUrl: String = "",
     isTv: Boolean = false
@@ -1076,8 +1139,8 @@ private fun DetailActionButtons(
     val series = state.series
     val context = LocalContext.current
     val resumeEpisode = state.resumeEpisode ?: state.episodes.firstOrNull()
-    val hasMoviePlayback = movie?.streamUrl?.isNotBlank() == true
-    val hasSeriesPlayback = resumeEpisode?.streamUrl?.isNotBlank() == true
+    val hasMoviePlayback = movie?.playbackAvailable == true
+    val hasSeriesPlayback = resumeEpisode?.playbackAvailable == true
     val primaryActionFocusRequester = remember(isTv, movie?.id, series?.id) { FocusRequester() }
     var hasRequestedInitialTvFocus by remember(isTv, movie?.id, series?.id) {
         mutableStateOf(false)
@@ -1098,13 +1161,17 @@ private fun DetailActionButtons(
         }
     }
 
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         if (movie != null) {
             A2ActionButton(
                 text = if (movie.lastPosition > 0) stringResource(R.string.action_resume) else stringResource(R.string.action_play),
                 icon = Icons.Filled.PlayArrow,
                 enabled = hasMoviePlayback,
-                modifier = if (isTv) Modifier.focusRequester(primaryActionFocusRequester) else Modifier,
+                modifier = Modifier.testTag("detail-play")
+                    .then(if (isTv) Modifier.focusRequester(primaryActionFocusRequester) else Modifier),
                 onClick = { onPlay(movie.streamUrl, movie.name, movie.id, "MOVIE", movie.lastPosition) }
             )
         } else if (series != null) {
@@ -1126,7 +1193,8 @@ private fun DetailActionButtons(
                 icon = Icons.Filled.PlayArrow,
                 enabled = hasSeriesPlayback,
                 loading = state.isLoadingEpisodes,
-                modifier = if (isTv) Modifier.focusRequester(primaryActionFocusRequester) else Modifier,
+                modifier = Modifier.testTag("detail-play")
+                    .then(if (isTv) Modifier.focusRequester(primaryActionFocusRequester) else Modifier),
                 onClick = {
                     val playableEpisode = resumeEpisode ?: return@A2ActionButton
                     onPlay(
@@ -1152,6 +1220,7 @@ private fun DetailActionButtons(
                         )
                     },
                     text = stringResource(R.string.next_episode),
+                    modifier = Modifier.testTag("detail-next"),
                     icon = Icons.Filled.SkipNext,
                     variant = A2ActionVariant.Secondary
                 )
@@ -1165,7 +1234,8 @@ private fun DetailActionButtons(
                 if (state.isFavorite) R.string.remove_from_favorites else R.string.add_to_favorites
             ),
             selected = state.isFavorite,
-            onClick = { viewModel.toggleFavorite() }
+            modifier = Modifier.testTag("detail-favorite"),
+            onClick = onToggleFavorite
         )
 
         // Trailer button (when available)
@@ -1204,7 +1274,7 @@ private fun DetailInfoSection(label: String, value: String, modifier: Modifier =
 }
 
 @Composable
-private fun SeasonSelector(
+internal fun SeasonSelector(
     seasons: List<Int>,
     selected: Int,
     isTv: Boolean,
@@ -1212,7 +1282,7 @@ private fun SeasonSelector(
     onSelect: (Int) -> Unit
 ) {
     LazyRow(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(seasons) { season ->
+        items(seasons, key = { it }) { season ->
             if (isTv) {
                 TvSeasonChip(
                     season = season,

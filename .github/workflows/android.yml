@@ -33,21 +33,125 @@ jobs:
       - name: Verify Gradle wrapper
         uses: gradle/actions/wrapper-validation@v4
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install artifact verification tools
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+
+      - name: Test verification tools
+        run: python3 -m unittest discover -s scripts/tests -v
+
+      - name: Set up Node for companion security tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Set up Deno for edge security tests
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: "v2.9.7"
+
+      - name: Verify companion and edge privacy behavior
+        run: |
+          node --test web/remote-setup/tests/security.test.cjs
+          deno test --allow-env=CONNECTED_IDEALPLAYER_ALLOWED_ORIGINS supabase/functions/idealplayer-remote-setup/index_test.ts
+
+      - name: Install checksum-pinned bundletool
+        run: bash scripts/ensure_bundletool.sh
+
       - name: Build, test, and lint
         run: >-
+          python3 scripts/verification.py --out build/verification/debug --variant debug
+          --junit 'app/build/test-results/testDebugUnitTest/TEST-*.xml'
+          --artifact 'app/build/outputs/apk/debug/*.apk'
+          --
           ./gradlew
           :app:assembleDebug
           :app:assembleDebugAndroidTest
           :app:testDebugUnitTest
+          --rerun-tasks
           :app:lintDebug
           :app:lintRelease
           --stacktrace
+
+      - name: Measure JVM line and branch coverage
+        run: |
+          python3 scripts/verification.py --out build/verification/coverage --variant debug-coverage \
+            --junit 'app/build/test-results/testDebugUnitTest/TEST-*.xml' \
+            --artifact 'app/build/reports/coverage/test/debug/report.xml' \
+            -- ./gradlew :app:createDebugUnitTestCoverageReport -Pcoverage=true \
+            --max-workers=2 --no-parallel --stacktrace
+          python3 scripts/summarize_coverage.py app/build/reports/coverage/test/debug/report.xml \
+            --output build/verification/coverage/summary.json
 
       # Compile the R8/minify/resource-shrink release pipeline so proguard-rules
       # regressions surface in CI rather than at release-cut time. The build is
       # unsigned here (no signing secrets in CI), which still exercises R8.
       - name: Assemble release (unsigned, verifies minify/proguard)
-        run: ./gradlew :app:assembleRelease --stacktrace
+        run: >-
+          python3 scripts/verification.py --out build/verification/release --variant release-unsigned
+          --artifact 'app/build/outputs/apk/release/*.apk'
+          --artifact 'app/build/outputs/apk/release/output-metadata.json'
+          --artifact 'app/build/outputs/bundle/release/*.aab'
+          --artifact 'app/build/outputs/mapping/release/mapping.txt'
+          --artifact 'app/build/reports/sbom/release-runtime.cdx.json'
+          --
+          ./gradlew
+          :app:assembleRelease
+          :app:bundleRelease
+          :benchmark:assembleBenchmarkRelease
+          :app:cyclonedxDirectBom
+          --stacktrace
+
+      - name: Assess release Maven dependencies against OSV
+        run: >-
+          python3 scripts/audit_dependencies.py
+          --sbom app/build/reports/sbom/release-runtime.cdx.json
+          --out build/verification/dependency-advisories
+
+      - name: Verify native 64-bit and 16 KB compatibility
+        run: bash scripts/check_native_compatibility.sh
+
+      # Byte provenance and publisher declarations do not clear embedded CVEs or licenses.
+      - name: Inventory exact native library origins
+        run: >-
+          python3 scripts/inventory_native_libraries.py
+          --aab app/build/outputs/bundle/release/app-release.aab
+          --sbom app/build/reports/sbom/release-runtime.cdx.json
+          --maven-repo third_party/maven
+          --out build/verification/native-inventory/result.json
+
+      - name: Verify privacy boundaries and Play artifact
+        run: |
+          bash scripts/check_privacy_boundaries.sh
+          python3 scripts/verification.py --out build/verification/play-artifact --variant release-unsigned \
+            --artifact 'app/build/outputs/apk/release/*.apk' \
+            --artifact 'app/build/outputs/bundle/release/*.aab' \
+            -- bash scripts/check_play_artifact.sh
+
+      - name: Enforce lint warning budget
+        run: |
+          bash scripts/check_lint_warning_budget.sh app/build/reports/lint-results-debug.txt
+          bash scripts/check_lint_warning_budget.sh app/build/reports/lint-results-release.txt
+
+      - name: Generate release dependency report
+        run: |
+          mkdir -p build/reports
+          ./gradlew :app:dependencies \
+            --configuration releaseRuntimeClasspath \
+            --console=plain \
+            > build/reports/release-runtime-dependencies.txt
+
+      # Keep this after build diagnostics: known open native reviews must prevent a
+      # green release-readiness result, while all artifacts are still uploaded below.
+      - name: Enforce recorded native release reviews
+        run: >-
+          python3 scripts/check_native_review.py
+          --inventory build/verification/native-inventory/result.json
+          --aab app/build/outputs/bundle/release/app-release.aab
+          --sbom app/build/reports/sbom/release-runtime.cdx.json
+          --out build/verification/native-review/result.json
 
       - name: Upload lint report
         if: always()
@@ -59,10 +163,203 @@ jobs:
             app/build/reports/lint-results-release.*
           if-no-files-found: ignore
 
+      - name: Upload verification evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/verification/**
+          if-no-files-found: error
+
+      # These are CI build outputs, not signed/frozen upload candidates. Keep the exact
+      # bytes and R8 mapping with the run that produced the hash/SBOM/native reports.
+      - name: Upload release CI artifacts and mapping
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-ci-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            app/build/outputs/apk/release/**
+            app/build/outputs/bundle/release/**
+            app/build/outputs/mapping/release/**
+            app/build/outputs/native-debug-symbols/release/**
+            app/build/reports/sbom/**
+          if-no-files-found: error
+
       - name: Upload unit test report
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: unit-test-report
           path: app/build/reports/tests/testDebugUnitTest/**
+          if-no-files-found: ignore
+
+      - name: Upload release dependency report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-runtime-dependencies
+          path: |
+            build/reports/release-runtime-dependencies.txt
+            app/build/reports/sbom/**
+          if-no-files-found: ignore
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jvm-coverage
+          path: app/build/reports/coverage/test/debug/**
+          if-no-files-found: error
+
+  tv-emulator-smoke:
+    name: TV smoke (API ${{ matrix.api-level }}, ${{ matrix.profile }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api-level: 26
+            arch: x86
+            profile: tv_720p
+          - api-level: 31
+            arch: x86
+            profile: tv_1080p
+          - api-level: 36
+            arch: x86_64
+            profile: tv_4k
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Set up Android SDK before emulator boot
+        uses: android-actions/setup-android@v3
+
+      - name: Compile TV test artifacts before emulator boot
+        run: >-
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+          :app:assembleBenchmarkRelease :benchmark:assembleBenchmarkRelease
+          --max-workers=2 --no-parallel --stacktrace
+
+      - name: Run TV D-pad and focus instrumentation smoke tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          target: android-tv
+          arch: ${{ matrix.arch }}
+          profile: ${{ matrix.profile }}
+          cores: 2
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            adb shell settings put global device_provisioned 1
+            adb shell settings put secure user_setup_complete 1
+            adb shell settings put secure tv_user_setup_complete 1
+            bash scripts/run_connected_smoke.sh tv ${{ matrix.api-level }} ${{ matrix.profile }}
+
+      - name: Upload TV connected-test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: connected-tests-tv-api-${{ matrix.api-level }}-${{ matrix.profile }}
+          path: |
+            app/build/reports/androidTests/connected/**
+            app/build/outputs/androidTest-results/connected/**
+            benchmark/build/outputs/androidTest-results/connected/**
+            app/build/outputs/connected_android_test_additional_output/**
+            benchmark/build/outputs/connected_android_test_additional_output/**
+            build/verification/**
+          if-no-files-found: ignore
+
+  mobile-emulator-smoke:
+    name: Mobile smoke (API ${{ matrix.api-level }}, ${{ matrix.profile }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api-level: 26
+            arch: x86
+            profile: pixel_2
+          - api-level: 31
+            arch: x86_64
+            profile: pixel_2
+          - api-level: 36
+            arch: x86_64
+            profile: pixel_2
+          - api-level: 36
+            arch: x86_64
+            profile: pixel_tablet
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Set up Android SDK before emulator boot
+        uses: android-actions/setup-android@v3
+
+      - name: Compile mobile test artifacts before emulator boot
+        run: >-
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+          :app:assembleBenchmarkRelease :benchmark:assembleBenchmarkRelease
+          --max-workers=2 --no-parallel --stacktrace
+
+      - name: Run mobile layout, rotation, PiP, and synthetic playback smoke tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          target: google_apis
+          arch: ${{ matrix.arch }}
+          profile: ${{ matrix.profile }}
+          cores: 2
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash scripts/run_connected_smoke.sh mobile ${{ matrix.api-level }} ${{ matrix.profile }}
+
+      - name: Upload mobile connected-test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: connected-tests-mobile-api-${{ matrix.api-level }}-${{ matrix.profile }}
+          path: |
+            app/build/reports/androidTests/connected/**
+            app/build/outputs/androidTest-results/connected/**
+            benchmark/build/reports/androidTests/connected/**
+            benchmark/build/outputs/androidTest-results/connected/**
+            app/build/outputs/connected_android_test_additional_output/**
+            benchmark/build/outputs/connected_android_test_additional_output/**
+            build/verification/**
           if-no-files-found: ignore

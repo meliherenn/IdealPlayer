@@ -14,11 +14,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         EpisodeEntity::class,
         CategoryEntity::class,
         EpgProgramEntity::class,
+        EpgSyncStateEntity::class,
         WatchHistoryEntity::class,
         FavoriteEntity::class,
         MetadataCacheEntity::class
     ],
-    version = 7,
+    version = 9,
     exportSchema = true
 )
 abstract class IdealPlayerDatabase : RoomDatabase() {
@@ -34,6 +35,41 @@ abstract class IdealPlayerDatabase : RoomDatabase() {
     abstract fun metadataCacheDao(): MetadataCacheDao
 
     companion object {
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Preserve every row and its stable ID; only add access paths for TV paging.
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_channels_playlistId_sortOrder_id ON channels (playlistId, sortOrder, id)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_channels_playlistId_groupTitle_sortOrder_id ON channels (playlistId, groupTitle, sortOrder, id)")
+            }
+        }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE playlists ADD COLUMN sourceRevision INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE series ADD COLUMN episodesRefreshedAt INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE episodes ADD COLUMN sourceEpisodeId TEXT NOT NULL DEFAULT ''")
+                // v7 guide rows have no provable owner. Only this disposable cache is rebuilt;
+                // playlists, catalog IDs, credentials, favorites and progress remain untouched.
+                db.execSQL("DROP TABLE epg_programs")
+                db.execSQL("""CREATE TABLE IF NOT EXISTS epg_programs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    playlistId INTEGER NOT NULL, channelId TEXT NOT NULL, title TEXT NOT NULL,
+                    description TEXT NOT NULL, startTime INTEGER NOT NULL, endTime INTEGER NOT NULL,
+                    posterUrl TEXT NOT NULL, genre TEXT NOT NULL,
+                    FOREIGN KEY(playlistId) REFERENCES playlists(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                )""")
+                db.execSQL("CREATE INDEX index_epg_programs_playlistId ON epg_programs (playlistId)")
+                db.execSQL("CREATE INDEX index_epg_programs_playlistId_channelId_endTime ON epg_programs (playlistId, channelId, endTime)")
+                db.execSQL("CREATE UNIQUE INDEX index_epg_programs_playlistId_channelId_startTime ON epg_programs (playlistId, channelId, startTime)")
+                db.execSQL("CREATE INDEX index_epg_programs_playlistId_endTime ON epg_programs (playlistId, endTime)")
+                db.execSQL("""CREATE TABLE IF NOT EXISTS epg_sync_state (
+                    playlistId INTEGER NOT NULL PRIMARY KEY,
+                    lastSuccessAt INTEGER NOT NULL, lastAttemptAt INTEGER NOT NULL, failure TEXT,
+                    FOREIGN KEY(playlistId) REFERENCES playlists(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                )""")
+            }
+        }
+
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE metadata_cache ADD COLUMN language TEXT NOT NULL DEFAULT ''")

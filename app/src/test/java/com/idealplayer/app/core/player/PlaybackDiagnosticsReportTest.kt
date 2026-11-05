@@ -20,6 +20,17 @@ class PlaybackDiagnosticsReportTest {
                 recovery = PlaybackRecoveryState(
                     automaticFallbackUsed = true,
                     lastErrorCategory = "decoder"
+                ),
+                metrics = PlaybackMetricsSnapshot(
+                    requestId = 3L,
+                    profile = PlaybackProfile.LIVE,
+                    engineName = "VLC",
+                    firstFrameAfterMs = 450L,
+                    confirmedAfterMs = 700L,
+                    zapAfterMs = 700L,
+                    rebufferCount = 1,
+                    automaticFallbackUsed = true,
+                    failureCategory = "decoder"
                 )
             ),
             state = PlayerState(
@@ -35,6 +46,8 @@ class PlaybackDiagnosticsReportTest {
         assertThat(report).contains("bufferAheadMs=4000")
         assertThat(report).contains("networkKbps=8000")
         assertThat(report).contains("requestHeaders=Referer,User-Agent")
+        assertThat(report).contains("startupMs=700 firstFrameMs=450")
+        assertThat(report).contains("zapMs=700 rebuffers=1")
         assertThat(report).doesNotContain("password")
         assertThat(report).doesNotContain("https://")
     }

@@ -10,27 +10,37 @@ import com.idealplayer.app.core.database.*
 import com.idealplayer.app.core.datastore.SettingsDataStore
 import com.idealplayer.app.core.model.*
 import com.idealplayer.app.core.player.parsePlaybackSource
+import com.idealplayer.app.core.security.SecretEnvelopeCodec
 import com.idealplayer.app.data.parser.M3uParser
 import com.idealplayer.app.data.parser.XtreamClient
-import com.idealplayer.app.data.parser.XtreamContentResult
 import com.idealplayer.app.data.parser.XtreamContentSection
+import com.idealplayer.app.data.parser.XtreamStreamingSink
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
+import okhttp3.Response
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import timber.log.Timber
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 @Singleton
 class PlaylistRepository @Inject constructor(
@@ -46,52 +56,127 @@ class PlaylistRepository @Inject constructor(
     private val epgRepository: EpgRepository,
     private val okHttpClient: OkHttpClient,
     private val settingsDataStore: SettingsDataStore,
+    private val secretCodec: SecretEnvelopeCodec,
+    private val ownedFiles: OwnedPlaylistFileStore,
     @ApplicationContext private val context: Context
 ) {
     private val epgDiscoveryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val epgDiscoveryJobs = ConcurrentHashMap<Long, Job>()
     private val activeEpgSyncJobs = ConcurrentHashMap<Long, Job>()
+    private val catalogSyncMutexes = ConcurrentHashMap<Long, Mutex>()
+    private val _catalogSyncProgress = MutableStateFlow<Map<Long, CatalogSyncProgress>>(emptyMap())
+    val catalogSyncProgress: StateFlow<Map<Long, CatalogSyncProgress>> =
+        _catalogSyncProgress.asStateFlow()
     // EPG rows/settings are app-global even though playlists are not. Serialize ownership
     // transitions with source/schedule commits so a late A result cannot overwrite B.
     private val epgSourceMutex = Mutex()
 
     fun getAllPlaylists(): Flow<List<Playlist>> =
-        playlistDao.getAll().map { list -> list.map { it.toModel() } }
+        playlistDao.getAll().map { list -> list.map { it.toModel(secretCodec) } }.flowOn(Dispatchers.IO)
 
     fun getActivePlaylist(): Flow<Playlist?> =
-        playlistDao.getActiveFlow().map { it?.toModel() }
+        playlistDao.getActiveFlow().map { it?.toModel(secretCodec) }.flowOn(Dispatchers.IO)
 
-    suspend fun getPlaylistById(id: Long): Playlist? =
-        playlistDao.getById(id)?.toModel()
+    fun getActivePlaylistSummary(): Flow<PlaylistSummary?> =
+        playlistDao.getActiveFlow().map { it?.toModel()?.toSummary() }.flowOn(Dispatchers.IO)
 
-    suspend fun savePlaylist(playlist: Playlist): Long {
-        val entity = playlist.toEntity()
-        return playlistDao.insert(entity)
+    suspend fun getPlaylistById(id: Long): Playlist? = withContext(Dispatchers.IO) {
+        playlistDao.getById(id)?.toModel(secretCodec)
     }
 
-    suspend fun updatePlaylist(playlist: Playlist) {
-        playlistDao.update(playlist.toEntity())
+    fun getPlaylistSummaries(): Flow<List<PlaylistSummary>> = playlistDao.getAll().map { entities ->
+        entities.map { entity ->
+            entity.toModel(secretCodec).toSummary(
+                requiresCredentialReentry = secretCodec.requiresReentry(
+                    entity.url,
+                    entity.serverUrl,
+                    entity.username,
+                    entity.password,
+                    entity.epgUrl
+                )
+            )
+        }
+    }.flowOn(Dispatchers.IO)
+
+    suspend fun getPlaylistSourceSecrets(id: Long): PlaylistSourceSecrets? = withContext(Dispatchers.IO) {
+        playlistDao.getById(id)?.let { entity ->
+            val playlist = entity.toModel(secretCodec)
+            PlaylistSourceSecrets(
+                playlistUrl = playlist.url,
+                serverUrl = playlist.serverUrl,
+                username = playlist.username,
+                password = playlist.password,
+                epgUrl = playlist.epgUrl,
+                requiresCredentialReentry = secretCodec.requiresReentry(
+                    entity.url,
+                    entity.serverUrl,
+                    entity.username,
+                    entity.password,
+                    entity.epgUrl
+                )
+            )
+        }
     }
 
-    suspend fun deletePlaylist(playlist: Playlist) {
+    suspend fun savePlaylist(playlist: Playlist): Long = withContext(Dispatchers.IO) {
+        if (playlist.id > 0) {
+            updatePlaylist(playlist)
+            return@withContext playlist.id
+        }
+        val entity = playlist.toSecureEntity(secretCodec)
+        playlistDao.insert(entity)
+    }
+
+    suspend fun updatePlaylist(playlist: Playlist) = withContext(Dispatchers.IO) {
         epgSourceMutex.withLock {
+            if (playlistDao.getById(playlist.id) == null) return@withLock
+            epgDiscoveryJobs.remove(playlist.id)?.cancel()
+            activeEpgSyncJobs.remove(playlist.id)?.cancel()
+            if (settingsDataStore.settings.first().epgOwnerPlaylistId == playlist.id) {
+                settingsDataStore.updateEpgSource("", 0)
+            }
+            database.withTransaction {
+                val previous = playlistDao.getById(playlist.id) ?: return@withTransaction
+                playlistDao.update(playlist.toSecureEntity(secretCodec).copy(sourceRevision = previous.sourceRevision + 1))
+                database.epgDao().deleteByPlaylist(playlist.id)
+                database.epgDao().deleteSyncState(playlist.id)
+            }
+        }
+    }
+
+    suspend fun deletePlaylist(id: Long) {
+        getPlaylistById(id)?.let { deletePlaylist(it) }
+    }
+
+    suspend fun syncPlaylist(id: Long): Resource<Unit> =
+        getPlaylistById(id)?.let { syncPlaylist(it) } ?: Resource.Error("Playlist unavailable")
+
+    suspend fun deletePlaylist(playlist: Playlist) = withContext(Dispatchers.IO) {
+        epgSourceMutex.withLock {
+            val ownedPath = playlistDao.getById(playlist.id)?.filePath.orEmpty()
             // EPG rows are app-wide and only the active playlist is scheduled. Do not cancel
             // the active source when deleting an unrelated inactive playlist that happens to
             // declare a matching URL; cancel only when the scheduled owner is being removed.
             if (playlistDao.getActive()?.id == playlist.id) {
                 val configuredEpgUrl = settingsDataStore.settings.first().epgUrl
-                setOf(playlist.epgUrl, configuredEpgUrl)
-                    .asSequence()
-                    .map(String::trim)
-                    .filter(String::isNotBlank)
-                    .forEach(epgRepository::cancelScheduledSync)
+                epgRepository.cancelScheduledSync(
+                    ownerPlaylistId = playlist.id,
+                    legacyUrl = configuredEpgUrl.ifBlank { playlist.epgUrl }
+                )
             }
             epgDiscoveryJobs.remove(playlist.id)?.cancel()
             activeEpgSyncJobs.remove(playlist.id)?.cancel()
 
             database.withTransaction {
                 replacePlaylistContent(playlist.id)
-                playlistDao.delete(playlist.toEntity())
+                playlistDao.delete(playlist.toSecureEntity(secretCodec))
+            }
+            // Never delete a SAF document or a legacy user-owned path. References can be shared
+            // by older records, so remove a private file only after its last owner is gone.
+            if (ownedFiles.owns(ownedPath) &&
+                playlistDao.getAll().first().none { it.filePath == ownedPath }
+            ) {
+                ownedFiles.delete(ownedPath)
             }
         }
     }
@@ -99,14 +184,15 @@ class PlaylistRepository @Inject constructor(
     suspend fun activatePlaylist(id: Long) {
         val activatedPlaylist = epgSourceMutex.withLock {
             val previousActiveId = playlistDao.getActive()?.id
-            // The EPG table is app-wide. Stop and cancel the previous owner's work before
-            // switching, then make the active flag transition one Room transaction so source
-            // commits and persistence guards observe a single, unambiguous owner.
+            // Cancel the previous owner's work and advance the activation revision atomically.
+            // A → B → A must not accept a response from A's earlier activation.
             if (previousActiveId != id) {
-                settingsDataStore.settings.first().epgUrl
-                    .trim()
-                    .takeIf(String::isNotBlank)
-                    ?.let(epgRepository::cancelScheduledSync)
+                previousActiveId?.let { previousId ->
+                    epgRepository.cancelScheduledSync(
+                        ownerPlaylistId = previousId,
+                        legacyUrl = settingsDataStore.settings.first().epgUrl
+                    )
+                }
                 previousActiveId?.let { previousId ->
                     epgDiscoveryJobs.remove(previousId)?.cancel()
                     activeEpgSyncJobs.remove(previousId)?.cancel()
@@ -115,15 +201,14 @@ class PlaylistRepository @Inject constructor(
             val playlist = database.withTransaction {
                 playlistDao.deactivateAll()
                 playlistDao.activate(id)
-                playlistDao.getById(id)?.toModel()
+                playlistDao.getById(id)?.toModel(secretCodec)
             }
             settingsDataStore.updateLastPlaylistId(id)
             playlist
         }
 
         // New playlists are synced before they become active during onboarding. Start EPG
-        // discovery only after this ownership transition, avoiding an inactive playlist that
-        // could otherwise replace the app-global EPG source or cancel the active schedule.
+        // discovery only after this ownership transition so the schedule has a valid owner.
         activatedPlaylist?.let(::syncActivePlaylistEpgInBackground)
     }
 
@@ -153,51 +238,142 @@ class PlaylistRepository @Inject constructor(
     }
 
     suspend fun syncPlaylist(playlist: Playlist): Resource<Unit> = withContext(Dispatchers.IO) {
-        try {
-            val normalizedPlaylist = playlist.normalizedForSync()
-            val content = when (normalizedPlaylist.type) {
-                PlaylistType.M3U_URL -> PlaylistSyncContent.M3u(loadM3uUrl(normalizedPlaylist))
-                PlaylistType.M3U_FILE -> PlaylistSyncContent.M3u(loadM3uFile(normalizedPlaylist))
-                PlaylistType.XTREAM_CODES -> PlaylistSyncContent.Xtream(loadXtream(normalizedPlaylist))
-            }
-            content.requireNonEmpty()
-            val epgDiscoverySeed = content.toEpgDiscoverySeed()
-            val syncTime = System.currentTimeMillis()
+        require(playlist.id > 0L) { "Playlist must be saved before synchronization" }
+        val syncMutex = catalogSyncMutexes.getOrPut(playlist.id) { Mutex() }
+        syncMutex.withLock {
+            val staging = CatalogStagingStore(context, playlist.id)
+            try {
+                reportCatalogSync(playlist.id, CatalogSyncStage.PREPARING)
+                val storedSource = playlistDao.getById(playlist.id)
+                    ?: return@withLock Resource.Error("Playlist is no longer available")
+                val expectedSource = storedSource.sourceIdentity()
+                val normalizedPlaylist = storedSource.toModel(secretCodec).normalizedForSync()
+                reportCatalogSync(playlist.id, CatalogSyncStage.LOADING_SOURCE)
+                val loadingStarted = System.nanoTime()
 
-            database.withTransaction {
-                val existingContent = loadExistingContentState(playlist.id)
-
-                when (content) {
-                    is PlaylistSyncContent.M3u -> {
-                        replacePlaylistContent(playlist.id)
-                        saveParseResult(content.result, existingContent, syncTime)
+                var capturedEpgUrls = emptyList<String>()
+                var loadedSections = XtreamContentSection.entries.toSet()
+                when (normalizedPlaylist.type) {
+                    PlaylistType.M3U_URL -> {
+                        capturedEpgUrls = streamM3uUrlToStaging(normalizedPlaylist, staging)
                     }
-                    is PlaylistSyncContent.Xtream -> {
-                        saveXtreamResult(playlist.id, content.result, existingContent, syncTime)
+                    PlaylistType.M3U_FILE -> {
+                        capturedEpgUrls = streamM3uFileToStaging(normalizedPlaylist, staging)
+                    }
+                    PlaylistType.XTREAM_CODES -> {
+                        loadedSections = streamXtreamToStaging(normalizedPlaylist, staging)
                     }
                 }
 
-                val channelCount = channelDao.countByPlaylist(playlist.id)
-                val movieCount = movieDao.countByPlaylist(playlist.id)
-                val seriesCount = seriesDao.countByPlaylist(playlist.id)
-                playlistDao.updateCounts(playlist.id, channelCount, movieCount, seriesCount)
+                val totalItems = staging.totalItems()
+                Timber.d("Catalog source and staging: items=%d elapsedMs=%d", totalItems,
+                    (System.nanoTime() - loadingStarted) / 1_000_000)
+                if (staging.channelCount() + staging.movieCount() + staging.seriesCount() <= 0) {
+                    throw IllegalStateException("Empty playlist")
+                }
+                currentCoroutineContext().ensureActive()
+
+                val syncTime = System.currentTimeMillis()
+                var persistedItems = 0
+                val onItemsPersisted: (Int) -> Unit = { count ->
+                    persistedItems += count
+                    reportCatalogSync(
+                        playlistId = playlist.id,
+                        stage = CatalogSyncStage.PERSISTING_CATALOG,
+                        processedItems = persistedItems,
+                        totalItems = totalItems
+                    )
+                }
+                reportCatalogSync(
+                    playlistId = playlist.id,
+                    stage = CatalogSyncStage.PERSISTING_CATALOG,
+                    totalItems = totalItems
+                )
+
+                val publishingStarted = System.nanoTime()
+                database.withTransaction {
+                    currentCoroutineContext().ensureActive()
+                    check(playlistDao.getById(playlist.id)?.sourceIdentity() == expectedSource) {
+                        "Playlist source changed during synchronization"
+                    }
+                    snapshotExistingContent(staging, playlist.id, loadedSections)
+
+                    replacePlaylistContent(playlist.id, loadedSections)
+                    publishStagedCatalog(
+                        staging = staging,
+                        playlistId = playlist.id,
+                        preserveExistingEpisodes = normalizedPlaylist.type == PlaylistType.XTREAM_CODES &&
+                            XtreamContentSection.SERIES in loadedSections,
+                        syncTime = syncTime,
+                        onItemsPersisted = onItemsPersisted
+                    )
+
+                    reportCatalogSync(playlist.id, CatalogSyncStage.FINALIZING)
+                    val channelCount = channelDao.countByPlaylist(playlist.id)
+                    val movieCount = movieDao.countByPlaylist(playlist.id)
+                    val seriesCount = seriesDao.countByPlaylist(playlist.id)
+                    playlistDao.updateCounts(playlist.id, channelCount, movieCount, seriesCount)
+                }
+                Timber.d("Catalog publication: items=%d elapsedMs=%d", totalItems,
+                    (System.nanoTime() - publishingStarted) / 1_000_000)
+
+                val epgDiscoverySeed = when (normalizedPlaylist.type) {
+                    PlaylistType.M3U_URL, PlaylistType.M3U_FILE -> EpgDiscoverySeed(
+                        type = EpgDiscoveryType.M3U,
+                        epgUrls = capturedEpgUrls.ifEmpty { staging.getEpgUrls() }
+                    )
+                    PlaylistType.XTREAM_CODES -> EpgDiscoverySeed(
+                        type = EpgDiscoveryType.XTREAM
+                    )
+                }
+
+                reportCatalogSync(playlist.id, CatalogSyncStage.SCHEDULING_EPG)
+                syncDiscoveredEpgInBackground(normalizedPlaylist, epgDiscoverySeed)
+                reportCatalogSync(playlist.id, CatalogSyncStage.COMPLETED)
+
+                Resource.Success(Unit)
+            } catch (e: Exception) {
+                e.rethrowIfCancellation()
+                Timber.e("Sync failed for playlist %d: %s", playlist.id, e.javaClass.simpleName)
+                // Transport exceptions can embed credential-bearing request URLs. Keep the
+                // throwable in-process for typed handling, but expose only stable safe copy.
+                Resource.Error("Playlist synchronization failed", e)
+            } finally {
+                staging.discard()
+                _catalogSyncProgress.update { progress -> progress - playlist.id }
             }
-
-            syncDiscoveredEpgInBackground(normalizedPlaylist, epgDiscoverySeed)
-
-            Resource.Success(Unit)
-        } catch (e: Exception) {
-            e.rethrowIfCancellation()
-            Timber.e("Sync failed for playlist %d: %s", playlist.id, e.javaClass.simpleName)
-            Resource.Error(e.message ?: "Sync failed", e)
         }
     }
+
+    fun observeCatalogSyncProgress(playlistId: Long): Flow<CatalogSyncProgress?> =
+        catalogSyncProgress.map { progress -> progress[playlistId] }.distinctUntilChanged()
+
+    private fun reportCatalogSync(
+        playlistId: Long,
+        stage: CatalogSyncStage,
+        processedItems: Int = 0,
+        totalItems: Int? = null
+    ) {
+        _catalogSyncProgress.update { progress ->
+            progress + (
+                playlistId to CatalogSyncProgress(
+                    playlistId = playlistId,
+                    stage = stage,
+                    processedItems = processedItems,
+                    totalItems = totalItems
+                )
+            )
+        }
+    }
+
+    suspend fun ensureEpgSynced(playlistId: Long, forceRefresh: Boolean = false): Boolean =
+        getPlaylistById(playlistId)?.let { ensureEpgSynced(it, forceRefresh) } ?: false
 
     suspend fun ensureEpgSynced(
         playlist: Playlist,
         forceRefresh: Boolean = false
     ): Boolean = withContext(Dispatchers.IO) {
-        if (!isActivePlaylist(playlist.id)) {
+        if (epgRepository.captureOwner(playlist.id) != playlist.sourceIdentity()) {
             Timber.d("Skipping EPG discovery for inactive playlist %d", playlist.id)
             return@withContext false
         }
@@ -205,16 +381,12 @@ class PlaylistRepository @Inject constructor(
             ?.takeIf(Job::isActive)
             ?.let { runningJob ->
                 runningJob.join()
-                val channels = channelDao.getByPlaylistSnapshot(playlist.id).map { it.toModel() }
-                return@withContext channels.isNotEmpty() &&
-                    epgRepository.getCurrentProgramsForChannels(channels).isNotEmpty()
+                return@withContext hasCurrentEpgMatches(playlist.id)
             }
 
         val settings = settingsDataStore.settings.first()
         if (!forceRefresh && settings.epgLastSync > 0L) {
-            val channels = channelDao.getByPlaylistSnapshot(playlist.id).map { it.toModel() }
-            val hasCurrentPrograms = channels.isNotEmpty() &&
-                epgRepository.getCurrentProgramsForChannels(channels).isNotEmpty()
+            val hasCurrentPrograms = hasCurrentEpgMatches(playlist.id)
             if (hasCurrentPrograms) {
                 return@withContext false
             }
@@ -223,23 +395,13 @@ class PlaylistRepository @Inject constructor(
 
         runCatching {
             val normalizedPlaylist = playlist.normalizedForSync()
-            val content = when (normalizedPlaylist.type) {
-                PlaylistType.M3U_URL -> PlaylistSyncContent.M3u(loadM3uUrl(normalizedPlaylist))
-                PlaylistType.M3U_FILE -> PlaylistSyncContent.M3u(loadM3uFile(normalizedPlaylist))
-                PlaylistType.XTREAM_CODES -> {
-                    val channels = channelDao.getByPlaylistSnapshot(normalizedPlaylist.id)
-                    PlaylistSyncContent.Xtream(
-                        XtreamContentResult(
-                            channels = channels,
-                            movies = emptyList(),
-                            series = emptyList(),
-                            categories = emptyList()
-                        )
-                    )
-                }
+            val seed = when (normalizedPlaylist.type) {
+                PlaylistType.M3U_URL -> EpgDiscoverySeed(EpgDiscoveryType.M3U, loadM3uEpgUrls(normalizedPlaylist))
+                PlaylistType.M3U_FILE -> EpgDiscoverySeed(EpgDiscoveryType.M3U, loadM3uFileEpgUrls(normalizedPlaylist))
+                PlaylistType.XTREAM_CODES -> EpgDiscoverySeed(EpgDiscoveryType.XTREAM)
             }
 
-            syncDiscoveredEpg(normalizedPlaylist, content.toEpgDiscoverySeed())
+            syncDiscoveredEpg(normalizedPlaylist, seed)
         }.getOrElse { error ->
             error.rethrowIfCancellation()
             Timber.w(
@@ -251,9 +413,9 @@ class PlaylistRepository @Inject constructor(
         }
     }
 
-    private suspend fun loadM3uUrl(playlist: Playlist): com.idealplayer.app.data.parser.M3uParseResult {
+    private suspend fun loadM3uEpgUrls(playlist: Playlist): List<String> {
         val request = Request.Builder().url(playlist.url).build()
-        okHttpClient.newCall(request).execute().use { response ->
+        okHttpClient.newCall(request).awaitResponse().use { response ->
             if (!response.isSuccessful) {
                 throw Exception("Playlist request failed: HTTP ${response.code}")
             }
@@ -261,13 +423,201 @@ class PlaylistRepository @Inject constructor(
             require(body.contentLength() <= MAX_PLAYLIST_BYTES || body.contentLength() < 0L) {
                 "Playlist is larger than the ${MAX_PLAYLIST_BYTES / MEBIBYTE} MiB limit"
             }
-            return m3uParser.parse(body.byteStream().limitedTo(MAX_PLAYLIST_BYTES), playlist.id)
+            val syncJob = currentCoroutineContext()[Job]
+            return m3uParser.discoverEpgUrls(
+                input = body.byteStream().limitedTo(MAX_PLAYLIST_BYTES),
+                cancellationCheck = { syncJob?.ensureActive() }
+            )
         }
     }
 
-    private suspend fun loadM3uFile(playlist: Playlist): com.idealplayer.app.data.parser.M3uParseResult {
+    private suspend fun loadM3uFileEpgUrls(playlist: Playlist): List<String> {
+        val syncJob = currentCoroutineContext()[Job]
         return openLocalPlaylist(playlist.filePath).use { input ->
-            m3uParser.parse(input.limitedTo(MAX_PLAYLIST_BYTES), playlist.id)
+            m3uParser.discoverEpgUrls(
+                input = input.limitedTo(MAX_PLAYLIST_BYTES),
+                cancellationCheck = { syncJob?.ensureActive() }
+            )
+        }
+    }
+
+    private suspend fun streamM3uUrlToStaging(
+        playlist: Playlist,
+        staging: CatalogStagingStore
+    ): List<String> {
+        val request = Request.Builder().url(playlist.url).build()
+        return okHttpClient.newCall(request).awaitResponse().use { response ->
+            if (!response.isSuccessful) {
+                throw Exception("Playlist request failed: HTTP ${response.code}")
+            }
+            val body = response.body ?: throw Exception("Empty response")
+            require(body.contentLength() <= MAX_PLAYLIST_BYTES || body.contentLength() < 0L) {
+                "Playlist is larger than the ${MAX_PLAYLIST_BYTES / MEBIBYTE} MiB limit"
+            }
+            val syncJob = currentCoroutineContext()[Job]
+            var capturedEpgUrls = emptyList<String>()
+            val sink = object : com.idealplayer.app.data.parser.M3uStreamingSink {
+                override fun onChannels(channels: List<ChannelEntity>) = staging.insertChannels(channels)
+                override fun onMovies(movies: List<MovieEntity>) = staging.insertMovies(movies)
+                override fun onSeries(series: List<SeriesEntity>) = staging.insertSeries(series)
+                override fun onEpisodes(seriesName: String, episodes: List<EpisodeEntity>) =
+                    staging.insertEpisodes(episodes, seriesName)
+                override fun onEpgUrls(urls: List<String>) {
+                    capturedEpgUrls = urls
+                    staging.insertEpgUrls(urls)
+                }
+            }
+            m3uParser.parseStreaming(
+                input = body.byteStream().limitedTo(MAX_PLAYLIST_BYTES),
+                playlistId = playlist.id,
+                sink = sink,
+                nextEpisodeIndex = staging::nextEpisodeIndex,
+                cancellationCheck = { syncJob?.ensureActive() }
+            )
+            capturedEpgUrls
+        }
+    }
+
+    private suspend fun streamM3uFileToStaging(
+        playlist: Playlist,
+        staging: CatalogStagingStore
+    ): List<String> {
+        val syncJob = currentCoroutineContext()[Job]
+        var capturedEpgUrls = emptyList<String>()
+        val sink = object : com.idealplayer.app.data.parser.M3uStreamingSink {
+            override fun onChannels(channels: List<ChannelEntity>) = staging.insertChannels(channels)
+            override fun onMovies(movies: List<MovieEntity>) = staging.insertMovies(movies)
+            override fun onSeries(series: List<SeriesEntity>) = staging.insertSeries(series)
+            override fun onEpisodes(seriesName: String, episodes: List<EpisodeEntity>) =
+                staging.insertEpisodes(episodes, seriesName)
+            override fun onEpgUrls(urls: List<String>) {
+                capturedEpgUrls = urls
+                staging.insertEpgUrls(urls)
+            }
+        }
+        openLocalPlaylist(playlist.filePath).use { input ->
+            m3uParser.parseStreaming(
+                input = input.limitedTo(MAX_PLAYLIST_BYTES),
+                playlistId = playlist.id,
+                sink = sink,
+                nextEpisodeIndex = staging::nextEpisodeIndex,
+                cancellationCheck = { syncJob?.ensureActive() }
+            )
+        }
+        return capturedEpgUrls
+    }
+
+    private suspend fun streamXtreamToStaging(
+        playlist: Playlist,
+        staging: CatalogStagingStore
+    ): Set<XtreamContentSection> {
+        val syncJob = currentCoroutineContext()[Job]
+        val sink = object : XtreamStreamingSink {
+            override fun onChannels(channels: List<ChannelEntity>) { staging.insertChannels(channels) }
+            override fun onMovies(movies: List<MovieEntity>) { staging.insertMovies(movies) }
+            override fun onSeries(series: List<SeriesEntity>) { staging.insertSeries(series) }
+            override fun onCategories(categories: List<CategoryEntity>) { staging.insertCategories(categories) }
+        }
+        return xtreamClient.loadContentStreaming(
+            serverUrl = playlist.serverUrl,
+            username = playlist.username,
+            password = playlist.password,
+            playlistId = playlist.id,
+            sink = sink,
+            batchSize = 500,
+            cancellationCheck = { syncJob?.ensureActive() }
+        )
+    }
+
+    private suspend fun publishStagedCatalog(
+        staging: CatalogStagingStore,
+        playlistId: Long,
+        preserveExistingEpisodes: Boolean,
+        syncTime: Long,
+        onItemsPersisted: (Int) -> Unit
+    ) {
+        val totalChannels = staging.channelCount()
+        var offset = 0
+        while (offset < totalChannels) {
+            currentCoroutineContext().ensureActive()
+            val chunk = staging.readChannels(limit = INSERT_CHUNK_SIZE, offset = offset)
+            if (chunk.isEmpty()) break
+            val prepared = staging.stateIndex.mergeChannels(chunk)
+                .encryptSecrets(secretCodec)
+            channelDao.insertAll(prepared)
+            onItemsPersisted(chunk.size)
+            offset += chunk.size
+        }
+
+        val totalMovies = staging.movieCount()
+        offset = 0
+        while (offset < totalMovies) {
+            currentCoroutineContext().ensureActive()
+            val chunk = staging.readMovies(limit = INSERT_CHUNK_SIZE, offset = offset)
+            if (chunk.isEmpty()) break
+            val prepared = staging.stateIndex.mergeMovies(chunk, syncTime)
+                .encryptSecrets(secretCodec)
+            movieDao.insertAll(prepared)
+            onItemsPersisted(chunk.size)
+            offset += chunk.size
+        }
+
+        val totalSeries = staging.seriesCount()
+        offset = 0
+        while (offset < totalSeries) {
+            currentCoroutineContext().ensureActive()
+            val chunk = staging.readSeries(limit = INSERT_CHUNK_SIZE, offset = offset)
+            if (chunk.isEmpty()) break
+            val prepared = staging.stateIndex.mergeSeries(chunk, syncTime)
+            seriesDao.insertAll(prepared)
+            onItemsPersisted(chunk.size)
+            offset += chunk.size
+        }
+
+        if (preserveExistingEpisodes) {
+            var afterId = 0L
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val page = staging.stateIndex.episodePage(afterId, INSERT_CHUNK_SIZE)
+                if (page.isEmpty()) break
+                val survivingIds = seriesDao.getSurvivingIds(playlistId, page.map { it.seriesId }.distinct()).toSet()
+                episodeDao.insertAll(page.filter { it.seriesId in survivingIds }.encryptSecrets(secretCodec))
+                afterId = page.last().id
+            }
+        }
+
+        // Insert staged M3U episodes and link with seriesId
+        val totalM3uEpisodes = staging.episodeCount()
+        var epOffset = 0
+        while (epOffset < totalM3uEpisodes) {
+            currentCoroutineContext().ensureActive()
+            val chunk = staging.readM3uEpisodesWithSeriesName(limit = INSERT_CHUNK_SIZE, offset = epOffset)
+            if (chunk.isEmpty()) break
+            val storedSeries = seriesDao.getByNames(playlistId, chunk.map { it.first }.distinct()).associateBy { it.name }
+            val resolvedEpisodes = staging.stateIndex.mergeEpisodes(chunk.mapNotNull { (seriesName, ep) ->
+                val series = storedSeries[seriesName] ?: return@mapNotNull null
+                ep.copy(seriesId = series.id)
+            })
+
+            if (resolvedEpisodes.isNotEmpty()) {
+                val encrypted = resolvedEpisodes.encryptSecrets(secretCodec)
+                episodeDao.insertAll(encrypted)
+            }
+            onItemsPersisted(chunk.size)
+            epOffset += chunk.size
+        }
+
+        if (totalM3uEpisodes > 0) seriesDao.recountEpisodes(playlistId)
+
+        val totalCategories = staging.categoryCount()
+        var catOffset = 0
+        while (catOffset < totalCategories) {
+            currentCoroutineContext().ensureActive()
+            val chunk = staging.readCategories(limit = INSERT_CHUNK_SIZE, offset = catOffset)
+            if (chunk.isEmpty()) break
+            categoryDao.insertAll(chunk)
+            onItemsPersisted(chunk.size)
+            catOffset += chunk.size
         }
     }
 
@@ -303,6 +653,7 @@ class PlaylistRepository @Inject constructor(
     private fun openLocalPlaylist(location: String): java.io.InputStream {
         val trimmed = location.trim()
         require(trimmed.isNotBlank()) { "Playlist file is not selected" }
+        if (ownedFiles.owns(trimmed)) return ownedFiles.open(trimmed)
 
         if (trimmed.startsWith("content://", ignoreCase = true)) {
             return context.contentResolver.openInputStream(Uri.parse(trimmed))
@@ -314,68 +665,22 @@ class PlaylistRepository @Inject constructor(
         return file.inputStream()
     }
 
-    private suspend fun loadXtream(playlist: Playlist): XtreamContentResult =
-        xtreamClient.loadContent(
-            playlist.serverUrl, playlist.username, playlist.password, playlist.id
-        )
-
-    private suspend fun replacePlaylistContent(playlistId: Long) {
-        channelDao.deleteByPlaylist(playlistId)
-        movieDao.deleteByPlaylist(playlistId)
-        episodeDao.deleteByPlaylist(playlistId)
-        seriesDao.deleteByPlaylist(playlistId)
-        categoryDao.deleteByPlaylist(playlistId)
-    }
-
-    private suspend fun saveXtreamResult(
+    private suspend fun replacePlaylistContent(
         playlistId: Long,
-        result: XtreamContentResult,
-        existingContent: ExistingContentState,
-        syncTime: Long
+        sections: Set<XtreamContentSection> = XtreamContentSection.entries.toSet()
     ) {
-        // Xtream panels may be live-only. A section omitted from [loadedSections] was rejected
-        // as unsupported, so leave its previous snapshot untouched rather than deleting a
-        // user's existing VOD/series catalog during an otherwise valid live refresh.
-        if (XtreamContentSection.LIVE in result.loadedSections) {
+        if (XtreamContentSection.LIVE in sections) {
             channelDao.deleteByPlaylist(playlistId)
             categoryDao.deleteByPlaylistAndContentType(playlistId, ContentType.LIVE.name)
-            insertChunked(result.channels.withPreservedChannelState(existingContent.channelByKey)) {
-                channelDao.insertAll(it)
-            }
-            insertChunked(result.categories.filter { it.contentType == ContentType.LIVE.name }) {
-                categoryDao.insertAll(it)
-            }
         }
-
-        if (XtreamContentSection.MOVIES in result.loadedSections) {
+        if (XtreamContentSection.MOVIES in sections) {
             movieDao.deleteByPlaylist(playlistId)
             categoryDao.deleteByPlaylistAndContentType(playlistId, ContentType.MOVIE.name)
-            insertChunked(result.movies.withPreservedMovieState(existingContent.movieByKey, syncTime)) {
-                movieDao.insertAll(it)
-            }
-            insertChunked(result.categories.filter { it.contentType == ContentType.MOVIE.name }) {
-                categoryDao.insertAll(it)
-            }
         }
-
-        if (XtreamContentSection.SERIES in result.loadedSections) {
-            // Episodes are loaded on demand. Preserve rows belonging to series that survive
-            // this successful series snapshot so progress and favorites retain their ids.
+        if (XtreamContentSection.SERIES in sections) {
             episodeDao.deleteByPlaylist(playlistId)
             seriesDao.deleteByPlaylist(playlistId)
             categoryDao.deleteByPlaylistAndContentType(playlistId, ContentType.SERIES.name)
-
-            val series = result.series.withPreservedSeriesState(existingContent.seriesByKey, syncTime)
-            insertChunked(series) { seriesDao.insertAll(it) }
-            insertChunked(result.categories.filter { it.contentType == ContentType.SERIES.name }) {
-                categoryDao.insertAll(it)
-            }
-
-            val preservedSeriesIds = series.mapNotNull { it.id.takeIf { id -> id > 0L } }.toSet()
-            val preservedEpisodes = existingContent.episodes.filter { it.seriesId in preservedSeriesIds }
-            if (preservedEpisodes.isNotEmpty()) {
-                insertChunked(preservedEpisodes) { episodeDao.insertAll(it) }
-            }
         }
     }
 
@@ -387,11 +692,31 @@ class PlaylistRepository @Inject constructor(
             Timber.d("Skipping EPG source discovery for inactive playlist %d", playlist.id)
             return false
         }
-        val storedChannels = channelDao.getByPlaylistSnapshot(playlist.id).map { it.toModel() }
-        val channels = storedChannels.ifEmpty { seed.channels }
-        if (channels.isEmpty()) return false
-
-        val streamUrls = seed.streamUrls.ifEmpty { channels.map { it.streamUrl } }
+        val channelIdMap = linkedMapOf<String, String>()
+        val fallbackChannels = mutableListOf<Channel>()
+        val streamUrls = mutableListOf<String>()
+        var afterId = 0L
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val page = channelDao.getRefreshPage(playlist.id, afterId, INSERT_CHUNK_SIZE)
+            if (page.isEmpty()) break
+            epgRepository.buildChannelIdMap(page.map { it.toCatalogModel() }).forEach { (key, value) ->
+                channelIdMap.putIfAbsent(key, value)
+            }
+            page.take((XTREAM_SHORT_EPG_CHANNEL_LIMIT - streamUrls.size).coerceAtLeast(0))
+                .forEach { streamUrls += secretCodec.decryptOrEmpty(it.streamUrl) }
+            page.filter { it.streamId > 0 }.take((XTREAM_SHORT_EPG_CHANNEL_LIMIT - fallbackChannels.size).coerceAtLeast(0))
+                .forEach { ch ->
+                    val decryptedUrl = if (playlist.type == PlaylistType.XTREAM_CODES) {
+                        ""
+                    } else {
+                        secretCodec.decryptOrEmpty(ch.streamUrl)
+                    }
+                    fallbackChannels += ch.toCatalogModel().copy(streamUrl = decryptedUrl)
+                }
+            afterId = page.last().id
+        }
+        if (afterId == 0L) return false
         val discoveredEpgUrls = when (seed.type) {
             EpgDiscoveryType.M3U -> resolveM3uEpgUrls(
                 epgUrls = seed.epgUrls,
@@ -405,7 +730,7 @@ class PlaylistRepository @Inject constructor(
             .filter(String::isNotBlank)
             .distinct()
 
-        if (discoveredEpgUrls.isNotEmpty() && syncXmltvEpgUrls(playlist, channels, discoveredEpgUrls)) {
+        if (discoveredEpgUrls.isNotEmpty() && syncXmltvEpgUrls(playlist, channelIdMap, discoveredEpgUrls)) {
             return true
         }
 
@@ -413,7 +738,7 @@ class PlaylistRepository @Inject constructor(
             Timber.d("No EPG URL discovered for playlist ${playlist.id}")
         }
 
-        if (syncXtreamApiEpg(playlist, channels)) {
+        if (syncXtreamApiEpg(playlist, fallbackChannels)) {
             return true
         }
 
@@ -426,13 +751,12 @@ class PlaylistRepository @Inject constructor(
         playlist: Playlist,
         seed: EpgDiscoverySeed
     ) {
-        if (seed.channels.isEmpty()) return
         if (epgDiscoveryJobs[playlist.id]?.isActive == true) {
             Timber.d("EPG discovery already running for playlist ${playlist.id}")
             return
         }
 
-        epgDiscoveryJobs[playlist.id] = epgDiscoveryScope.launch {
+        val job = epgDiscoveryScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 if (isActivePlaylist(playlist.id)) {
                     syncDiscoveredEpg(playlist, seed)
@@ -447,15 +771,17 @@ class PlaylistRepository @Inject constructor(
                     error.javaClass.simpleName
                 )
             } finally {
-                epgDiscoveryJobs.remove(playlist.id)
+                epgDiscoveryJobs.remove(playlist.id, currentCoroutineContext()[Job])
             }
         }
+        epgDiscoveryJobs.put(playlist.id, job)?.cancel()
+        job.start()
     }
 
     private fun syncActivePlaylistEpgInBackground(playlist: Playlist) {
         if (activeEpgSyncJobs[playlist.id]?.isActive == true) return
 
-        activeEpgSyncJobs[playlist.id] = epgDiscoveryScope.launch {
+        val job = epgDiscoveryScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             try {
                 ensureEpgSynced(playlist, forceRefresh = true)
             } catch (error: Exception) {
@@ -466,9 +792,11 @@ class PlaylistRepository @Inject constructor(
                     error.javaClass.simpleName
                 )
             } finally {
-                activeEpgSyncJobs.remove(playlist.id)
+                activeEpgSyncJobs.remove(playlist.id, currentCoroutineContext()[Job])
             }
         }
+        activeEpgSyncJobs.put(playlist.id, job)?.cancel()
+        job.start()
     }
 
     private suspend fun isActivePlaylist(playlistId: Long): Boolean =
@@ -476,40 +804,34 @@ class PlaylistRepository @Inject constructor(
 
     private suspend fun syncXmltvEpgUrls(
         playlist: Playlist,
-        channels: List<Channel>,
+        channelIdMap: Map<String, String>,
         epgUrls: List<String>
     ): Boolean {
         if (!isActivePlaylist(playlist.id)) return false
-        val channelIdMap = epgRepository.buildChannelIdMap(channels)
 
         for (discoveredEpgUrl in epgUrls) {
+            val owner = playlist.sourceIdentity()
+            if (epgRepository.captureOwner(playlist.id) != owner) return false
             val result = epgRepository.fetchAndSave(
                 url = discoveredEpgUrl,
                 channelIdMap = channelIdMap,
-                expectedActivePlaylistId = playlist.id
+                expectedActivePlaylistId = playlist.id,
+                expectedOwner = owner
             )
-            val savedProgramCount = result.getOrNull() ?: 0
-            val error = result.exceptionOrNull()
-            if (error != null) {
-                Timber.w(
-                    "Auto EPG sync failed for playlist %d: %s",
-                    playlist.id,
-                    error.javaClass.simpleName
-                )
-                continue
-            }
+            if (result == EpgSyncResult.StaleSource) return false
+            val savedProgramCount = (result as? EpgSyncResult.Success)?.programCount ?: continue
 
             if (savedProgramCount <= 0) {
                 Timber.w("Auto EPG sync parsed no programs for playlist ${playlist.id}")
                 continue
             }
 
-            if (!hasCurrentEpgMatches(channels)) {
+            if (!hasCurrentEpgMatches(playlist.id)) {
                 Timber.w("Auto EPG sync parsed programs but matched no current channels for playlist ${playlist.id}")
                 continue
             }
 
-            if (!commitXmltvEpgSource(playlist.id, discoveredEpgUrl)) return false
+            if (!commitXmltvEpgSource(owner, discoveredEpgUrl)) return false
             Timber.d("Auto EPG sync completed for playlist ${playlist.id}: $savedProgramCount programs")
             return true
         }
@@ -532,39 +854,40 @@ class PlaylistRepository @Inject constructor(
             .take(XTREAM_SHORT_EPG_CHANNEL_LIMIT)
         if (targetChannels.isEmpty()) return false
 
+        val owner = playlist.sourceIdentity()
+        if (epgRepository.captureOwner(playlist.id) != owner) return false
         val programs = xtreamClient.loadLiveEpgPrograms(
             serverUrl = credentials.serverUrl,
             username = credentials.username,
             password = credentials.password,
             channels = targetChannels
         )
-        val savedProgramCount = epgRepository.savePrograms(
+        val savedProgramCount = (epgRepository.savePrograms(
             programs = programs,
-            expectedActivePlaylistId = playlist.id
-        )
+            owner = owner
+        ) as? EpgSyncResult.Success)?.programCount ?: return false
         if (savedProgramCount <= 0) {
             Timber.w("Xtream API EPG sync parsed no programs for playlist ${playlist.id}")
             return false
         }
 
-        if (!commitXtreamEpgSource(playlist.id)) return false
+        if (!commitXtreamEpgSource(owner)) return false
         Timber.d("Xtream API EPG sync completed for playlist ${playlist.id}: $savedProgramCount programs")
         return true
     }
 
-    /** Atomically commits the global XMLTV source only while [playlistId] still owns it. */
-    private suspend fun commitXmltvEpgSource(playlistId: Long, epgUrl: String): Boolean =
+    /** Commits only while the captured source revision still owns the schedule. */
+    private suspend fun commitXmltvEpgSource(owner: PlaylistSourceIdentity, epgUrl: String): Boolean =
         epgSourceMutex.withLock {
-            if (!isActivePlaylist(playlistId)) return@withLock false
+            if (epgRepository.captureOwner(owner.playlistId) != owner) return@withLock false
+            val playlistId = owner.playlistId
 
             val freshSettings = settingsDataStore.settings.first()
             if (freshSettings.epgUrl != epgUrl) {
-                freshSettings.epgUrl
-                    .trim()
-                    .takeIf(String::isNotBlank)
-                    ?.let(epgRepository::cancelScheduledSync)
-                settingsDataStore.updateEpgUrl(epgUrl)
+                epgRepository.cancelScheduledSync(playlistId, freshSettings.epgUrl)
             }
+            // Rewrites legacy plaintext even when the logical source did not change.
+            settingsDataStore.updateEpgSource(epgUrl, playlistId)
             settingsDataStore.updateEpgLastSync(System.currentTimeMillis())
             if (freshSettings.epgAutoSync) {
                 epgRepository.scheduleDailySync(epgUrl, playlistId)
@@ -573,171 +896,80 @@ class PlaylistRepository @Inject constructor(
         }
 
     /** Xtream API EPG has no durable XMLTV URL, so clear any previous XMLTV schedule safely. */
-    private suspend fun commitXtreamEpgSource(playlistId: Long): Boolean =
+    private suspend fun commitXtreamEpgSource(owner: PlaylistSourceIdentity): Boolean =
         epgSourceMutex.withLock {
-            if (!isActivePlaylist(playlistId)) return@withLock false
+            if (epgRepository.captureOwner(owner.playlistId) != owner) return@withLock false
+            val playlistId = owner.playlistId
 
             val freshSettings = settingsDataStore.settings.first()
-            freshSettings.epgUrl
-                .trim()
-                .takeIf(String::isNotBlank)
-                ?.let(epgRepository::cancelScheduledSync)
+            epgRepository.cancelScheduledSync(playlistId, freshSettings.epgUrl)
             if (freshSettings.epgUrl.isNotBlank()) {
-                settingsDataStore.updateEpgUrl("")
+                settingsDataStore.updateEpgSource("", playlistId)
             }
             settingsDataStore.updateEpgLastSync(System.currentTimeMillis())
             true
         }
 
-    private suspend fun hasCurrentEpgMatches(channels: List<Channel>): Boolean =
-        epgRepository.getCurrentProgramsForChannels(channels).isNotEmpty()
+    private suspend fun hasCurrentEpgMatches(playlistId: Long): Boolean {
+        var afterId = 0L
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val page = channelDao.getRefreshPage(playlistId, afterId, INSERT_CHUNK_SIZE)
+            if (page.isEmpty()) return false
+            if (epgRepository.getCurrentProgramsForChannels(page.map { it.toCatalogModel() }).isNotEmpty()) return true
+            afterId = page.last().id
+        }
+    }
 
-    private suspend fun saveParseResult(
-        result: com.idealplayer.app.data.parser.M3uParseResult,
-        existingContent: ExistingContentState,
-        syncTime: Long
+    private suspend fun snapshotExistingContent(
+        staging: CatalogStagingStore,
+        playlistId: Long,
+        sections: Set<XtreamContentSection>
     ) {
-        insertChunked(result.channels.withPreservedChannelState(existingContent.channelByKey)) { channelDao.insertAll(it) }
-        insertChunked(result.movies.withPreservedMovieState(existingContent.movieByKey, syncTime)) { movieDao.insertAll(it) }
-
-        val series = result.series.withPreservedSeriesState(existingContent.seriesByKey, syncTime)
-        if (series.isEmpty()) return
-
-        insertChunked(series) { seriesDao.insertAll(it) }
-
-        val playlistId = result.series.firstOrNull()?.playlistId
-            ?: result.channels.firstOrNull()?.playlistId
-            ?: result.movies.firstOrNull()?.playlistId
-            ?: return
-
-        val storedSeries = seriesDao.getByPlaylistSnapshot(playlistId).associateBy { it.name }
-        val episodeEntities = buildM3uEpisodes(result.seriesEpisodes, storedSeries)
-            .withPreservedEpisodeState(existingContent.episodeByKey)
-
-        if (episodeEntities.isNotEmpty()) {
-            insertChunked(episodeEntities) { episodeDao.insertAll(it) }
-
-            val countsBySeriesId = episodeEntities.groupBy { it.seriesId }
-            val updatedSeries = storedSeries.values.mapNotNull { series ->
-                val episodes = countsBySeriesId[series.id] ?: return@mapNotNull null
-                val seasonCount = episodes.map { it.seasonNumber }.distinct().count()
-                series.copy(
-                    seasonCount = seasonCount,
-                    episodeCount = episodes.size
-                )
-            }
-
-            if (updatedSeries.isNotEmpty()) {
-                insertChunked(updatedSeries) { seriesDao.insertAll(it) }
+        val index = staging.stateIndex
+        suspend fun <T> copyPages(load: suspend (Long) -> List<T>, id: (T) -> Long, save: (List<T>) -> Unit) {
+            var afterId = 0L
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val page = load(afterId)
+                if (page.isEmpty()) break
+                save(page)
+                afterId = id(page.last())
             }
         }
-    }
-
-    private suspend fun loadExistingContentState(playlistId: Long): ExistingContentState {
-        val channels = channelDao.getByPlaylistSnapshot(playlistId)
-        val movies = movieDao.getByPlaylistSnapshot(playlistId)
-        val series = seriesDao.getByPlaylistSnapshot(playlistId)
-        val episodes = episodeDao.getByPlaylistSnapshot(playlistId)
-
-        return ExistingContentState(
-            channelByKey = channels.associateBy { it.stableContentKey() },
-            movieByKey = movies.associateBy { it.stableContentKey() },
-            seriesByKey = series.associateBy { it.stableContentKey() },
-            episodeByKey = episodes.associateBy { it.stableContentKey() },
-            episodes = episodes
-        )
-    }
-
-    private suspend fun <T> insertChunked(items: List<T>, insert: suspend (List<T>) -> Unit) {
-        items.chunked(INSERT_CHUNK_SIZE).forEach { chunk ->
-            insert(chunk)
+        if (XtreamContentSection.LIVE in sections) copyPages(
+            { channelDao.getRefreshPage(playlistId, it, INSERT_CHUNK_SIZE) }, ChannelEntity::id
+        ) { rows ->
+            // Provider IDs own Xtream identity; old URLs are not needed for merging state.
+            // M3U rows still need their plaintext URL as the natural identity.
+            val clear = rows.map { if (it.streamId > 0) it else it.decryptSecrets(secretCodec) }
+            index.rememberChannels(clear)
+            index.channelArtwork(clear)
         }
-    }
-
-    private data class ExistingContentState(
-        val channelByKey: Map<String, ChannelEntity>,
-        val movieByKey: Map<String, MovieEntity>,
-        val seriesByKey: Map<String, SeriesEntity>,
-        val episodeByKey: Map<String, EpisodeEntity>,
-        val episodes: List<EpisodeEntity>
-    )
-
-    private fun buildM3uEpisodes(
-        seriesEpisodes: Map<String, List<com.idealplayer.app.data.parser.M3uEntry>>,
-        storedSeries: Map<String, SeriesEntity>
-    ): List<EpisodeEntity> {
-        return buildList {
-            seriesEpisodes.forEach { (seriesName, entries) ->
-                val seriesEntity = storedSeries[seriesName] ?: return@forEach
-
-                entries.forEachIndexed { index, entry ->
-                    val parsedEpisode = parseEpisode(entry.name, seriesName, index)
-                    add(
-                        EpisodeEntity(
-                            seriesId = seriesEntity.id,
-                            seasonNumber = parsedEpisode.seasonNumber,
-                            episodeNumber = parsedEpisode.episodeNumber,
-                            name = parsedEpisode.displayName,
-                            posterUrl = entry.logoUrl,
-                            streamUrl = entry.url
-                        )
-                    )
-                }
+        if (XtreamContentSection.MOVIES in sections) copyPages(
+            { movieDao.getRefreshPage(playlistId, it, INSERT_CHUNK_SIZE) }, MovieEntity::id
+        ) { rows ->
+            val clear = rows.map { if (it.streamId > 0) it else it.decryptSecrets(secretCodec) }
+            index.rememberMovies(clear)
+            index.movieArtwork(clear)
+        }
+        if (XtreamContentSection.SERIES in sections) {
+            copyPages({ seriesDao.getRefreshPage(playlistId, it, INSERT_CHUNK_SIZE) }, SeriesEntity::id) {
+                index.rememberSeries(it)
+                index.seriesArtwork(it)
+            }
+            copyPages({ episodeDao.getRefreshPage(playlistId, it, INSERT_CHUNK_SIZE) }, EpisodeEntity::id) { rows ->
+                index.rememberEpisodes(rows.map { it.decryptSecrets(secretCodec) })
             }
         }
     }
-
-    private fun parseEpisode(
-        rawTitle: String,
-        seriesName: String,
-        index: Int
-    ): ParsedEpisode {
-        val normalizedTitle = rawTitle.trim()
-        val patterns = listOf(
-            Regex("""(?i)\bS(\d{1,2})\s*E(\d{1,3})\b"""),
-            Regex("""(?i)\b(\d{1,2})x(\d{1,3})\b"""),
-            Regex("""(?i)\bseason\s*(\d{1,2})\D+episode\s*(\d{1,3})\b""")
-        )
-
-        patterns.forEach { pattern ->
-            val match = pattern.find(normalizedTitle) ?: return@forEach
-            val seasonNumber = match.groupValues.getOrNull(1)?.toIntOrNull() ?: 1
-            val episodeNumber = match.groupValues.getOrNull(2)?.toIntOrNull() ?: (index + 1)
-            val cleanedTitle = normalizedTitle
-                .replace(seriesName, "", ignoreCase = true)
-                .replace(pattern, "")
-                .replace("""^[\s\-_:|]+|[\s\-_:|]+$""".toRegex(), "")
-                .ifBlank { "Episode $episodeNumber" }
-
-            return ParsedEpisode(
-                seasonNumber = seasonNumber,
-                episodeNumber = episodeNumber,
-                displayName = cleanedTitle
-            )
-        }
-
-        return ParsedEpisode(
-            seasonNumber = 1,
-            episodeNumber = index + 1,
-            displayName = normalizedTitle
-                .replace(seriesName, "", ignoreCase = true)
-                .replace("""^[\s\-_:|]+|[\s\-_:|]+$""".toRegex(), "")
-                .ifBlank { "Episode ${index + 1}" }
-        )
-    }
-
-    private data class ParsedEpisode(
-        val seasonNumber: Int,
-        val episodeNumber: Int,
-        val displayName: String
-    )
 
     private companion object {
         const val INSERT_CHUNK_SIZE = 500
         const val XTREAM_SHORT_EPG_CHANNEL_LIMIT = 160
         const val MEBIBYTE = 1024L * 1024L
         // Direct URL/file imports can be larger than a Connected setup payload, but parsing
-        // retains content entities in memory, so imports still need a clear upper bound.
+        // streams into isolated staging; the source still needs a clear byte bound.
         const val MAX_PLAYLIST_BYTES = 10L * MEBIBYTE
     }
 }
@@ -921,9 +1153,21 @@ private fun buildXtreamEpgUrl(playlist: Playlist): String {
         ?: "$base/xmltv.php?username=${playlist.username}&password=${playlist.password}"
 }
 
-private sealed interface PlaylistSyncContent {
-    data class M3u(val result: com.idealplayer.app.data.parser.M3uParseResult) : PlaylistSyncContent
-    data class Xtream(val result: XtreamContentResult) : PlaylistSyncContent
+internal suspend fun Call.awaitResponse(): Response = suspendCancellableCoroutine { continuation ->
+    continuation.invokeOnCancellation { cancel() }
+    enqueue(
+        object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                continuation.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                continuation.resume(response) { _, cancelledResponse, _ ->
+                    cancelledResponse.close()
+                }
+            }
+        }
+    )
 }
 
 private enum class EpgDiscoveryType {
@@ -933,40 +1177,8 @@ private enum class EpgDiscoveryType {
 
 private data class EpgDiscoverySeed(
     val type: EpgDiscoveryType,
-    val channels: List<Channel>,
-    val epgUrls: List<String>,
-    val streamUrls: List<String>
+    val epgUrls: List<String> = emptyList()
 )
-
-private fun PlaylistSyncContent.toEpgDiscoverySeed(): EpgDiscoverySeed {
-    return when (this) {
-        is PlaylistSyncContent.M3u -> EpgDiscoverySeed(
-            type = EpgDiscoveryType.M3U,
-            channels = result.channels.map { it.toModel() },
-            epgUrls = result.epgUrls,
-            streamUrls = result.channels.map { it.streamUrl }
-        )
-
-        is PlaylistSyncContent.Xtream -> EpgDiscoverySeed(
-            type = EpgDiscoveryType.XTREAM,
-            channels = result.channels.map { it.toModel() },
-            epgUrls = emptyList(),
-            streamUrls = result.channels.map { it.streamUrl }
-        )
-    }
-}
-
-private fun PlaylistSyncContent.requireNonEmpty() {
-    val hasContent = when (this) {
-        is PlaylistSyncContent.M3u ->
-            result.channels.isNotEmpty() || result.movies.isNotEmpty() || result.series.isNotEmpty()
-        is PlaylistSyncContent.Xtream ->
-            result.channels.isNotEmpty() || result.movies.isNotEmpty() || result.series.isNotEmpty()
-    }
-    if (!hasContent) {
-        throw IllegalStateException("Playlist sync returned no playable content")
-    }
-}
 
 private fun Playlist.normalizedForSync(): Playlist {
     return when (type) {

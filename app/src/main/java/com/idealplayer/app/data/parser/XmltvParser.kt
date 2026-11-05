@@ -4,10 +4,13 @@ import com.idealplayer.app.core.database.EpgProgramEntity
 import com.idealplayer.app.core.common.rethrowIfCancellation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.xml.sax.Attributes
 import org.xml.sax.helpers.DefaultHandler
 import timber.log.Timber
 import java.io.InputStream
+import java.io.IOException
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -49,26 +52,70 @@ class XmltvParser @Inject constructor() {
     suspend fun parseDocument(
         inputStream: InputStream,
         channelIdMap: Map<String, String>? = null
+    ): XmltvParseResult = parseDocument(inputStream, channelIdMap, XmltvParserLimits())
+
+    internal suspend fun parseDocumentStreaming(
+        inputStream: InputStream,
+        channelIdMap: Map<String, String>? = null,
+        limits: XmltvParserLimits = XmltvParserLimits(),
+        batchSize: Int = 500,
+        onProgramBatch: suspend (List<EpgProgramEntity>) -> Unit
     ): XmltvParseResult {
         return withContext(Dispatchers.IO) {
-            val result = try {
-                parseInternal(inputStream, channelIdMap)
+            val coroutineContext = currentCoroutineContext()
+            try {
+                inputStream.use {
+                    parseInternalStreaming(it, channelIdMap, limits, batchSize, { batch ->
+                        // SAX callbacks are synchronous. Retain the caller's cancellation and
+                        // Room transaction context when bridging to the suspending sink.
+                        kotlinx.coroutines.runBlocking(
+                            coroutineContext.minusKey(kotlin.coroutines.ContinuationInterceptor)
+                        ) { onProgramBatch(batch) }
+                    }) {
+                        coroutineContext.ensureActive()
+                    }
+                }
             } catch (e: Exception) {
                 e.rethrowIfCancellation()
+                e.findXmltvInputFailure()?.let { throw it }
+                Timber.e("XMLTV parse failed: %s", e.javaClass.simpleName)
+                if (e is IOException) throw e
+                throw XmltvDocumentException()
+            }
+        }
+    }
+
+    internal suspend fun parseDocument(
+        inputStream: InputStream,
+        channelIdMap: Map<String, String>?,
+        limits: XmltvParserLimits
+    ): XmltvParseResult {
+        return withContext(Dispatchers.IO) {
+            val coroutineContext = currentCoroutineContext()
+            try {
+                inputStream.use {
+                    parseInternal(it, channelIdMap, limits) { coroutineContext.ensureActive() }
+                }
+            } catch (e: Exception) {
+                e.rethrowIfCancellation()
+                e.findXmltvInputFailure()?.let { throw it }
                 // Provider XML can be embedded in parser exception messages.
                 Timber.e("XMLTV parse failed: %s", e.javaClass.simpleName)
-                XmltvParseResult()
+                if (e is IOException) throw e
+                throw XmltvDocumentException()
             }
-            try { inputStream.close() } catch (_: Exception) {}
-            result
         }
     }
 
     private fun parseInternal(
         inputStream: InputStream,
-        channelIdMap: Map<String, String>?
+        channelIdMap: Map<String, String>?,
+        limits: XmltvParserLimits,
+        checkCancellation: () -> Unit
     ): XmltvParseResult {
         val programBuilders = mutableListOf<ProgramBuilder>()
+        val programKeys = hashSetOf<String>()
+        val channelIds = hashSetOf<String>()
         val channelDisplayNames = linkedMapOf<String, MutableList<String>>()
         val channelIcons = linkedMapOf<String, String>()
         val factory = SAXParserFactory.newInstance().apply {
@@ -82,6 +129,7 @@ class XmltvParser @Inject constructor() {
         var currentTag: String? = null
         var currentLang: String = ""
         var currentChannelId: String? = null
+        var rootSeen = false
         val textBuffer = StringBuilder()
 
         factory.newSAXParser().parse(inputStream, object : DefaultHandler() {
@@ -91,13 +139,26 @@ class XmltvParser @Inject constructor() {
                 qName: String,
                 attributes: Attributes
             ) {
+                checkCancellation()
+                if (!rootSeen) {
+                    if (qName != "tv") throw XmltvDocumentException()
+                    rootSeen = true
+                }
                 when (qName) {
                     "channel" -> {
-                        currentChannelId = attributes.getValue("id").orEmpty()
+                        currentChannelId = attributes.getValue("id").orEmpty().take(limits.maxTextChars)
+                        currentChannelId?.takeIf(String::isNotBlank)?.let { id ->
+                            enforceChannelLimit(channelIds, id, limits.maxChannels)
+                        }
                     }
 
                     "programme" -> {
-                        val channelXmlId = attributes.getValue("channel").orEmpty()
+                        val channelXmlId = attributes.getValue("channel")
+                            .orEmpty()
+                            .take(limits.maxTextChars)
+                        if (channelXmlId.isNotBlank()) {
+                            enforceChannelLimit(channelIds, channelXmlId, limits.maxChannels)
+                        }
                         val startMs = parseXmltvTimeToEpochMillis(attributes.getValue("start").orEmpty())
                         val stopMs = parseXmltvTimeToEpochMillis(attributes.getValue("stop").orEmpty())
 
@@ -123,7 +184,10 @@ class XmltvParser @Inject constructor() {
                     }
 
                     "icon" -> {
-                        val iconUrl = attributes.getValue("src").orEmpty().trim()
+                        val iconUrl = attributes.getValue("src")
+                            .orEmpty()
+                            .trim()
+                            .take(limits.maxTextChars)
                         if (currentProgram != null) {
                             currentProgram?.iconUrl = iconUrl
                         } else if (iconUrl.isNotBlank()) {
@@ -136,8 +200,12 @@ class XmltvParser @Inject constructor() {
             }
 
             override fun characters(ch: CharArray, start: Int, length: Int) {
+                checkCancellation()
                 if (currentTag != null) {
-                    textBuffer.append(ch, start, length)
+                    val remaining = limits.maxTextChars - textBuffer.length
+                    if (remaining > 0) {
+                        textBuffer.append(ch, start, minOf(length, remaining))
+                    }
                 }
             }
 
@@ -149,7 +217,12 @@ class XmltvParser @Inject constructor() {
                         if (text.isNotBlank()) {
                             currentChannelId
                                 ?.takeIf(String::isNotBlank)
-                                ?.let { id -> channelDisplayNames.getOrPut(id) { mutableListOf() }.add(text) }
+                                ?.let { id ->
+                                    val names = channelDisplayNames.getOrPut(id) { mutableListOf() }
+                                    if (text !in names && names.size < limits.maxDisplayNamesPerChannel) {
+                                        names.add(text)
+                                    }
+                                }
                         }
                     }
 
@@ -158,7 +231,14 @@ class XmltvParser @Inject constructor() {
                     "category" -> currentProgram?.consumeCategory(text)
                     "sub-title" -> currentProgram?.consumeSubTitle(text)
                     "programme" -> {
-                        currentProgram?.takeIf(ProgramBuilder::isValid)?.let { programBuilders.add(it) }
+                        currentProgram?.takeIf(ProgramBuilder::isValid)?.let { builder ->
+                            if (programKeys.add(builder.deduplicationKey())) {
+                                if (programBuilders.size >= limits.maxPrograms) {
+                                    throw XmltvParseLimitExceededException("program count", limits.maxPrograms)
+                                }
+                                programBuilders.add(builder)
+                            }
+                        }
                         currentProgram = null
                     }
                 }
@@ -170,6 +250,8 @@ class XmltvParser @Inject constructor() {
                 }
             }
         })
+        checkCancellation()
+        if (!rootSeen) throw XmltvDocumentException()
 
         val programs = programBuilders.mapNotNull { builder ->
             val resolvedChannelId = resolveEpgChannelId(
@@ -203,8 +285,207 @@ class XmltvParser @Inject constructor() {
         return XmltvParseResult(programs, resolvedChannelIcons)
     }
 
+    private fun parseInternalStreaming(
+        inputStream: InputStream,
+        channelIdMap: Map<String, String>?,
+        limits: XmltvParserLimits,
+        batchSize: Int,
+        onProgramBatch: (List<EpgProgramEntity>) -> Unit,
+        checkCancellation: () -> Unit
+    ): XmltvParseResult {
+        val programKeys = hashSetOf<String>()
+        val channelIds = hashSetOf<String>()
+        val channelDisplayNames = linkedMapOf<String, MutableList<String>>()
+        val channelIcons = linkedMapOf<String, String>()
+        val currentBatch = mutableListOf<EpgProgramEntity>()
+        var totalProgramCount = 0
+
+        val factory = SAXParserFactory.newInstance().apply {
+            isNamespaceAware = false
+            disableFeature("http://xml.org/sax/features/external-general-entities")
+            disableFeature("http://xml.org/sax/features/external-parameter-entities")
+            disableFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd")
+        }
+
+        var currentProgram: ProgramBuilder? = null
+        var currentTag: String? = null
+        var currentLang: String = ""
+        var currentChannelId: String? = null
+        var rootSeen = false
+        val textBuffer = StringBuilder()
+
+        factory.newSAXParser().parse(inputStream, object : DefaultHandler() {
+            override fun startElement(
+                uri: String?,
+                localName: String?,
+                qName: String,
+                attributes: Attributes
+            ) {
+                checkCancellation()
+                if (!rootSeen) {
+                    if (qName != "tv") throw XmltvDocumentException()
+                    rootSeen = true
+                }
+                when (qName) {
+                    "channel" -> {
+                        currentChannelId = attributes.getValue("id").orEmpty().take(limits.maxTextChars)
+                        currentChannelId?.takeIf(String::isNotBlank)?.let { id ->
+                            enforceChannelLimit(channelIds, id, limits.maxChannels)
+                        }
+                    }
+
+                    "programme" -> {
+                        val channelXmlId = attributes.getValue("channel")
+                            .orEmpty()
+                            .take(limits.maxTextChars)
+                        if (channelXmlId.isNotBlank()) {
+                            enforceChannelLimit(channelIds, channelXmlId, limits.maxChannels)
+                        }
+                        val startMs = parseXmltvTimeToEpochMillis(attributes.getValue("start").orEmpty())
+                        val stopMs = parseXmltvTimeToEpochMillis(attributes.getValue("stop").orEmpty())
+
+                        currentProgram = if (
+                            channelXmlId.isNotBlank() &&
+                            startMs > 0 &&
+                            stopMs > startMs
+                        ) {
+                            ProgramBuilder(
+                                channelId = channelXmlId,
+                                startTime = startMs,
+                                endTime = stopMs
+                            )
+                        } else {
+                            null
+                        }
+                    }
+
+                    "title", "desc", "category", "sub-title", "display-name" -> {
+                        currentTag = qName
+                        currentLang = attributes.getValue("lang").orEmpty()
+                        textBuffer.setLength(0)
+                    }
+
+                    "icon" -> {
+                        val iconUrl = attributes.getValue("src")
+                            .orEmpty()
+                            .trim()
+                            .take(limits.maxTextChars)
+                        if (currentProgram != null) {
+                            currentProgram?.iconUrl = iconUrl
+                        } else if (iconUrl.isNotBlank()) {
+                            currentChannelId
+                                ?.takeIf(String::isNotBlank)
+                                ?.let { id -> channelIcons.putIfAbsent(id, iconUrl) }
+                        }
+                    }
+                }
+            }
+
+            override fun characters(ch: CharArray, start: Int, length: Int) {
+                checkCancellation()
+                if (currentTag != null) {
+                    val remaining = limits.maxTextChars - textBuffer.length
+                    if (remaining > 0) {
+                        textBuffer.append(ch, start, minOf(length, remaining))
+                    }
+                }
+            }
+
+            override fun endElement(uri: String?, localName: String?, qName: String) {
+                val text = textBuffer.toString().trim()
+                when (qName) {
+                    "channel" -> currentChannelId = null
+                    "display-name" -> {
+                        if (text.isNotBlank()) {
+                            currentChannelId
+                                ?.takeIf(String::isNotBlank)
+                                ?.let { id ->
+                                    val names = channelDisplayNames.getOrPut(id) { mutableListOf() }
+                                    if (text !in names && names.size < limits.maxDisplayNamesPerChannel) {
+                                        names.add(text)
+                                    }
+                                }
+                        }
+                    }
+
+                    "title" -> currentProgram?.consumeTitle(text, currentLang)
+                    "desc" -> currentProgram?.consumeDescription(text, currentLang)
+                    "category" -> currentProgram?.consumeCategory(text)
+                    "sub-title" -> currentProgram?.consumeSubTitle(text)
+                    "programme" -> {
+                        currentProgram?.takeIf(ProgramBuilder::isValid)?.let { builder ->
+                            if (programKeys.add(builder.deduplicationKey())) {
+                                if (++totalProgramCount > limits.maxPrograms) {
+                                    throw XmltvParseLimitExceededException("program count", limits.maxPrograms)
+                                }
+                                val resolvedChannelId = resolveEpgChannelId(
+                                    xmlChannelId = builder.channelId,
+                                    displayNames = channelDisplayNames[builder.channelId].orEmpty(),
+                                    channelIdMap = channelIdMap
+                                )
+                                if (resolvedChannelId.isNotBlank()) {
+                                    currentBatch.add(builder.build(resolvedChannelId))
+                                    if (currentBatch.size >= batchSize) {
+                                        onProgramBatch(ArrayList(currentBatch))
+                                        currentBatch.clear()
+                                    }
+                                }
+                            }
+                        }
+                        currentProgram = null
+                    }
+                }
+
+                if (currentTag == qName) {
+                    currentTag = null
+                    currentLang = ""
+                    textBuffer.setLength(0)
+                }
+            }
+
+            override fun endDocument() {
+                if (currentBatch.isNotEmpty()) {
+                    onProgramBatch(ArrayList(currentBatch))
+                    currentBatch.clear()
+                }
+            }
+        })
+        checkCancellation()
+        if (!rootSeen) throw XmltvDocumentException()
+
+        val resolvedChannelIcons = linkedMapOf<String, String>()
+        channelIcons.forEach { (xmlChannelId, iconUrl) ->
+            val resolvedChannelId = resolveEpgChannelId(
+                xmlChannelId = xmlChannelId,
+                displayNames = channelDisplayNames[xmlChannelId].orEmpty(),
+                channelIdMap = channelIdMap
+            )
+            if (resolvedChannelId.isNotBlank()) {
+                resolvedChannelIcons.putIfAbsent(resolvedChannelId, iconUrl)
+            }
+        }
+
+        Timber.d(
+            "XMLTV stream-parsed %d total programs and %d channel icons",
+            totalProgramCount,
+            resolvedChannelIcons.size
+        )
+        return XmltvParseResult(emptyList(), resolvedChannelIcons)
+    }
+
     private fun SAXParserFactory.disableFeature(feature: String) {
         runCatching { setFeature(feature, false) }
+    }
+
+    private fun enforceChannelLimit(
+        channelIds: MutableSet<String>,
+        channelId: String,
+        maxChannels: Int
+    ) {
+        if (channelId !in channelIds && channelIds.size >= maxChannels) {
+            throw XmltvParseLimitExceededException("channel count", maxChannels)
+        }
+        channelIds.add(channelId)
     }
 
     // ─── Builder helpers ────────────────────────────────────────────────────────
@@ -248,6 +529,8 @@ class XmltvParser @Inject constructor() {
 
         fun isValid() = title.isNotBlank() && startTime > 0 && endTime > startTime
 
+        fun deduplicationKey(): String = "$channelId\u0000$startTime\u0000$endTime\u0000$title"
+
         fun build(resolvedChannelId: String = channelId) = EpgProgramEntity(
             channelId = resolvedChannelId,
             title = buildFullTitle(),
@@ -262,6 +545,37 @@ class XmltvParser @Inject constructor() {
             return if (subTitle.isNotBlank()) "$title: $subTitle" else title
         }
     }
+}
+
+internal data class XmltvParserLimits(
+    val maxPrograms: Int = 150_000,
+    val maxChannels: Int = 50_000,
+    val maxTextChars: Int = 16_384,
+    val maxDisplayNamesPerChannel: Int = 8
+) {
+    init {
+        require(maxPrograms > 0)
+        require(maxChannels > 0)
+        require(maxTextChars > 0)
+        require(maxDisplayNamesPerChannel > 0)
+    }
+}
+
+internal class XmltvParseLimitExceededException(
+    limitName: String,
+    limit: Int
+) : IOException("XMLTV $limitName exceeds the configured limit of $limit")
+
+class XmltvDocumentException : IOException("Invalid XMLTV document")
+
+private fun Throwable.findXmltvInputFailure(): Throwable? {
+    var candidate: Throwable? = this
+    val visited = hashSetOf<Throwable>()
+    while (candidate != null && visited.add(candidate)) {
+        if (candidate is IOException || candidate is kotlinx.coroutines.CancellationException) return candidate
+        candidate = candidate.cause
+    }
+    return null
 }
 
 data class XmltvParseResult(

@@ -18,6 +18,7 @@ app/build/
 local.properties
 *.hprof
 *.log
+__pycache__/
 keystores/
 *.jks
 *.keystore

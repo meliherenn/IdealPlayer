@@ -3,6 +3,8 @@ package com.idealplayer.app.core.database
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 import androidx.room.Index
+import androidx.room.ColumnInfo
+import androidx.room.ForeignKey
 
 @Entity(tableName = "playlists")
 data class PlaylistEntity(
@@ -20,13 +22,19 @@ data class PlaylistEntity(
     val isActive: Boolean = false,
     val channelCount: Int = 0,
     val movieCount: Int = 0,
-    val seriesCount: Int = 0
+    val seriesCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val sourceRevision: Long = 0
 )
 
 @Entity(
     tableName = "channels",
-    indices = [Index(value = ["playlistId"]), Index(value = ["groupTitle"])]
+    indices = [
+        Index(value = ["playlistId"]), Index(value = ["groupTitle"]),
+        Index(value = ["playlistId", "sortOrder", "id"]),
+        Index(value = ["playlistId", "groupTitle", "sortOrder", "id"])
+    ]
 )
+@kotlinx.serialization.Serializable
 data class ChannelEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val playlistId: Long,
@@ -51,6 +59,7 @@ data class ChannelEntity(
         Index(value = ["playlistId", "addedAt", "sourceOrder"])
     ]
 )
+@kotlinx.serialization.Serializable
 data class MovieEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val playlistId: Long,
@@ -88,6 +97,7 @@ data class MovieEntity(
         Index(value = ["playlistId", "addedAt", "sourceOrder"])
     ]
 )
+@kotlinx.serialization.Serializable
 data class SeriesEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val playlistId: Long,
@@ -110,6 +120,7 @@ data class SeriesEntity(
     val lastWatchedEpisodeId: Long = 0,
     val seasonCount: Int = 0,
     val episodeCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val episodesRefreshedAt: Long = 0,
     val addedAt: Long = 0,
     val sourceOrder: Int = 0
 )
@@ -118,8 +129,10 @@ data class SeriesEntity(
     tableName = "episodes",
     indices = [Index(value = ["seriesId"]), Index(value = ["seasonNumber"])]
 )
+@kotlinx.serialization.Serializable
 data class EpisodeEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @ColumnInfo(defaultValue = "''") val sourceEpisodeId: String = "",
     val seriesId: Long,
     val seasonNumber: Int,
     val episodeNumber: Int,
@@ -152,19 +165,21 @@ data class CategoryEntity(
 
 @Entity(
     tableName = "epg_programs",
+    foreignKeys = [ForeignKey(
+        entity = PlaylistEntity::class, parentColumns = ["id"], childColumns = ["playlistId"],
+        onDelete = ForeignKey.CASCADE
+    )],
     indices = [
-        Index(value = ["channelId"]),
-        Index(value = ["channelId", "endTime"]),
-        // A channel airs exactly one programme at a given start time, so this is the
-        // natural key. Making it unique lets EpgDao.insertAll (OnConflictStrategy.REPLACE)
-        // overwrite the previous copy of a slot on every sync instead of accumulating
-        // duplicate rows (the auto-generated id never collides, so REPLACE was a no-op).
-        Index(value = ["channelId", "startTime"], unique = true),
-        Index(value = ["endTime"])
+        Index(value = ["playlistId"]),
+        Index(value = ["playlistId", "channelId", "endTime"]),
+        Index(value = ["playlistId", "channelId", "startTime"], unique = true),
+        Index(value = ["playlistId", "endTime"])
     ]
 )
 data class EpgProgramEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    // Parsers have no database owner. Repositories must stamp the captured playlist before insert.
+    val playlistId: Long = 0,
     val channelId: String,
     val title: String,
     val description: String = "",
@@ -172,6 +187,20 @@ data class EpgProgramEntity(
     val endTime: Long,
     val posterUrl: String = "",
     val genre: String = ""
+)
+
+@Entity(
+    tableName = "epg_sync_state",
+    foreignKeys = [ForeignKey(
+        entity = PlaylistEntity::class, parentColumns = ["id"], childColumns = ["playlistId"],
+        onDelete = ForeignKey.CASCADE
+    )]
+)
+data class EpgSyncStateEntity(
+    @PrimaryKey val playlistId: Long,
+    val lastSuccessAt: Long = 0,
+    val lastAttemptAt: Long = 0,
+    val failure: String? = null
 )
 
 @Entity(

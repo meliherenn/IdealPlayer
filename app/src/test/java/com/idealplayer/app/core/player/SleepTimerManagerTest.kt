@@ -18,7 +18,7 @@ class SleepTimerManagerTest {
     @Before
     fun setup() {
         Dispatchers.setMain(testDispatcher)
-        sleepTimer = SleepTimerManager(testDispatcher)
+        sleepTimer = SleepTimerManager(testDispatcher) { testDispatcher.scheduler.currentTime }
     }
 
     @After
@@ -118,5 +118,52 @@ class SleepTimerManagerTest {
         val state = sleepTimer.state.value
         assertThat(state.selectedMinutes).isEqualTo(15)
         assertThat(firstExpired).isFalse()
+    }
+
+    @Test fun `extension survives subsequent ticks and expires exactly once`() = runTest(testDispatcher) {
+        var expirations = 0
+        sleepTimer.start(1) { expirations++ }
+        advanceTimeBy(30_000)
+        runCurrent()
+        sleepTimer.extend(1)
+        advanceTimeBy(31_000)
+        runCurrent()
+        assertThat(sleepTimer.state.value.remainingMs).isEqualTo(59_000)
+        assertThat(expirations).isEqualTo(0)
+        advanceTimeBy(59_000)
+        runCurrent()
+        assertThat(expirations).isEqualTo(1)
+        advanceTimeBy(60_000)
+        assertThat(expirations).isEqualTo(1)
+    }
+
+    @Test fun `delayed wake uses elapsed time instead of number of ticks`() = runTest(testDispatcher) {
+        var elapsed = 0L
+        val delayedTimer = SleepTimerManager(testDispatcher) { elapsed }
+        var expirations = 0
+        delayedTimer.start(1) { expirations++ }
+        runCurrent()
+        elapsed = 90_000L
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertThat(delayedTimer.state.value.isActive).isFalse()
+        assertThat(expirations).isEqualTo(1)
+        delayedTimer.release()
+    }
+
+    @Test fun `cancel and restart discard old expiration callback`() = runTest(testDispatcher) {
+        var old = 0
+        var current = 0
+        sleepTimer.start(1) { old++ }
+        advanceTimeBy(59_000)
+        sleepTimer.cancel()
+        sleepTimer.start(2) { current++ }
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertThat(old).isEqualTo(0)
+        assertThat(current).isEqualTo(0)
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertThat(current).isEqualTo(1)
     }
 }

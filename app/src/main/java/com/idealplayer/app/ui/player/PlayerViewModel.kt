@@ -5,16 +5,23 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.idealplayer.app.BuildConfig
 import com.idealplayer.app.core.common.SensitiveLog
+import com.idealplayer.app.core.common.rethrowIfCancellation
 import com.idealplayer.app.core.datastore.AppSettings
 import com.idealplayer.app.core.datastore.SettingsDataStore
 import com.idealplayer.app.core.model.Channel
 import com.idealplayer.app.core.model.ContentType
 import com.idealplayer.app.core.model.Episode
-import com.idealplayer.app.core.model.WatchHistoryItem
 import com.idealplayer.app.core.player.AspectRatioMode
+import com.idealplayer.app.core.player.LiveStreamFormat
+import com.idealplayer.app.core.player.PlaybackVisibility
+import com.idealplayer.app.core.player.PlaybackLifecycleAction
+import com.idealplayer.app.core.player.playbackLifecycleAction
+import com.idealplayer.app.core.player.playbackRetryPosition
 import com.idealplayer.app.core.player.PlaybackState
 import com.idealplayer.app.core.player.PlaybackProfile
 import com.idealplayer.app.core.player.PlaybackDiagnostics
+import com.idealplayer.app.core.player.PlaybackMetricsSnapshot
+import com.idealplayer.app.core.player.PlaybackSessionState
 import com.idealplayer.app.core.player.buildPlaybackDiagnosticsReport
 import com.idealplayer.app.core.player.PlayerManager
 import com.idealplayer.app.core.player.PlayerState
@@ -24,13 +31,18 @@ import com.idealplayer.app.core.player.RetryState
 import com.idealplayer.app.core.player.SleepTimerManager
 import com.idealplayer.app.core.player.SleepTimerState
 import com.idealplayer.app.core.player.StreamRetryManager
+import com.idealplayer.app.core.player.TvMediaSessionBridge
 import com.idealplayer.app.core.player.VideoQualityMode
 import com.idealplayer.app.data.repository.ContentRepository
 import com.idealplayer.app.data.repository.EpgRepository
 import com.idealplayer.app.data.repository.PlaylistRepository
+import com.idealplayer.app.data.repository.PlaybackSourceResolver
+import com.idealplayer.app.data.repository.ResolvedPlaybackSource
+import com.idealplayer.app.core.model.CatchupWindow
 
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -58,12 +70,14 @@ data class PlayerSessionState(
     val currentEpisode: Episode? = null,
     val previousEpisode: Episode? = null,
     val nextEpisode: Episode? = null,
+    val seasonEpisodes: List<Episode> = emptyList(),
     val currentChannel: Channel? = null,
     val previousChannel: Channel? = null,
     val nextChannel: Channel? = null,
     val availableChannels: List<Channel> = emptyList(),
     val liveGroups: List<String> = emptyList(),
-    val liveGroup: String = ""
+    val liveGroup: String = "",
+    val isCatchup: Boolean = false
 )
 
 data class LiveChannelSwitchState(
@@ -74,6 +88,7 @@ data class LiveChannelSwitchState(
 )
 
 private data class PlaybackRecoverySnapshot(
+    val requestId: Long,
     val playbackState: PlaybackState,
     val isPlaybackConfirmed: Boolean,
     val errorMessage: String?
@@ -93,10 +108,15 @@ class PlayerViewModel @Inject constructor(
     private val playlistRepository: PlaylistRepository,
     val retryManager: StreamRetryManager,
     val sleepTimer: SleepTimerManager,
-    private val epgRepository: EpgRepository
+    private val epgRepository: EpgRepository,
+    private val tvMediaSessionBridge: TvMediaSessionBridge,
+    private val progressWriter: PlaybackProgressWriter,
+    private val sourceResolver: PlaybackSourceResolver
 ) : ViewModel() {
     val state: StateFlow<PlayerState> = playerManager.state
     val diagnostics: StateFlow<PlaybackDiagnostics> = playerManager.diagnostics
+    val playbackSessionState: StateFlow<PlaybackSessionState> = playerManager.sessionState
+    val playbackMetrics: StateFlow<PlaybackMetricsSnapshot> = playerManager.metrics
     val settings: StateFlow<AppSettings> = settingsDataStore.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
     val retryState: StateFlow<RetryState> = retryManager.state
@@ -125,6 +145,7 @@ class PlayerViewModel @Inject constructor(
     private val _channelBrowserChannels = MutableStateFlow<List<Channel>>(emptyList())
     val channelBrowserChannels: StateFlow<List<Channel>> = _channelBrowserChannels.asStateFlow()
 
+    private var currentCatchup: CatchupWindow? = null
     private var currentUrl = ""
     private var currentOriginalUrl = ""
     private var currentTitle = ""
@@ -137,15 +158,28 @@ class PlayerViewModel @Inject constructor(
     private var currentPlaybackCandidateIndex = 0
     private var currentStartPosition = 0L
     private var hasConfirmedCurrentContent = false
+    private var contentRequestId: Long? = null
     private var livePlaybackJob: Job? = null
+    private var liveHistoryDwellJob: Job? = null
     private var contentPlaybackJob: Job? = null
     private var httpRetryJob: Job? = null
+    private var destinationResolutionJob: Job? = null
+    private var destinationResolutionSequence = 0L
     private val playbackOperationMutex = Mutex()
     private var liveNavigationAnchorChannelId: Long? = null
     private var liveNavigationChannels: List<Channel> = emptyList()
     private var liveEpgAutoDiscoveryPlaylistId: Long? = null
     private var autoPlayNextTriggeredContentId: Long? = null
     private var playerReleaseRequested = false
+    private var accessDenied = false
+    private val playbackOwner = Any()
+    private var playbackAllowed = true
+    private var exitRequested = false
+    private var resumeAfterVisibility = false
+    private var lifecycleJob: Job? = null
+    private var visibilityGeneration = 0L
+    private var lastProgressSnapshot: PlaybackProgressSnapshot? = null
+
 
     private var httpRetryCount = 0
     private val maxHttpRetries = 3
@@ -157,11 +191,41 @@ class PlayerViewModel @Inject constructor(
         private const val LIVE_PRIMARY_CANDIDATE_TIMEOUT_MS = 6_000L
         private const val LIVE_FALLBACK_CANDIDATE_TIMEOUT_MS = 5_000L
         private const val LIVE_CONFIRMATION_WINDOW_MS = 300L
+        internal const val LIVE_HISTORY_DWELL_MS = 15_000L
         private const val AUTO_PLAY_NEXT_MIN_DURATION_MS = 30_000L
         private const val AUTO_PLAY_NEXT_END_TOLERANCE_MS = 2_500L
     }
 
     init {
+        playerManager.claimOwnership(playbackOwner)
+        viewModelScope.launch {
+            state.collect { value ->
+                if (playerManager.isOwner(playbackOwner) && playbackAllowed && !accessDenied && value.requestId == contentRequestId && value.isPlaybackConfirmed) {
+                    hasConfirmedCurrentContent = true
+                    captureProgress()?.let { lastProgressSnapshot = it }
+                }
+            }
+        }
+        viewModelScope.launch {
+            contentRepository.accessChanges.collect {
+                if (currentContentType.isNotBlank()) {
+                    val id = currentContentId
+                    val type = currentContentType
+                    if (!contentRepository.canPlay(id, type) && id == currentContentId && type == currentContentType) {
+                        accessDenied = true
+                        destinationResolutionJob?.cancelAndJoin()
+                        livePlaybackJob?.cancelAndJoin()
+                        contentPlaybackJob?.cancelAndJoin()
+                        httpRetryJob?.cancelAndJoin()
+                        blockContentAccess()
+                    } else if (!accessDenied) {
+                        // Drop cached browser/neighbour data on policy changes as well.
+                        refreshSessionContext(currentOriginalUrl, currentTitle, currentContentId, currentContentType, currentGroupContext)
+                        loadChannelBrowser(currentGroupContext)
+                    }
+                }
+            }
+        }
         viewModelScope.launch {
             while (true) {
                 delay(15_000)
@@ -177,6 +241,7 @@ class PlayerViewModel @Inject constructor(
             state
                 .map { playerState ->
                     PlaybackRecoverySnapshot(
+                        requestId = playerState.requestId,
                         playbackState = playerState.playbackState,
                         isPlaybackConfirmed = playerState.isPlaybackConfirmed,
                         errorMessage = playerState.errorMessage
@@ -184,6 +249,7 @@ class PlayerViewModel @Inject constructor(
                 }
                 .distinctUntilChanged()
                 .collect { recovery ->
+                    if (accessDenied || !playbackAllowed || exitRequested || !playerManager.isOwner(playbackOwner) || recovery.requestId != contentRequestId) return@collect
                     if (recovery.playbackState == PlaybackState.ERROR &&
                         !retryManager.state.value.isRetrying &&
                         !isManagedLivePlaybackRunning()
@@ -202,18 +268,20 @@ class PlayerViewModel @Inject constructor(
                             httpRetryCount++
                             val failedContentId = currentContentId
                             val failedUrl = currentUrl
+                            val failedType = currentContentType
+                            val failedPosition = retryPosition()
                             httpRetryJob?.cancel()
                             httpRetryJob = viewModelScope.launch {
                                 delay(2000L * httpRetryCount)
                                 Timber.d("HTTP error retry $httpRetryCount/$maxHttpRetries")
                                 if (
-                                    currentContentId == failedContentId &&
+                                    currentContentId == failedContentId && currentContentType == failedType &&
                                     currentUrl == failedUrl &&
                                     failedUrl.isNotBlank()
                                 ) {
-                                    playerManager.play(
+                                    playAuthorized(
                                         url = failedUrl,
-                                        startPosition = 0L,
+                                        startPosition = failedPosition,
                                         profile = currentPlaybackProfile()
                                     )
                                 }
@@ -225,7 +293,7 @@ class PlayerViewModel @Inject constructor(
 
                             val autoRetry = settings.value.liveReconnectOnFailure
                             if (autoRetry &&
-                                currentContentType == ContentType.LIVE.name &&
+                                currentContentType == ContentType.LIVE.name && currentCatchup == null &&
                                 !isNonRetryablePlaybackError
                             ) {
                                 retryManager.startRetry(
@@ -234,7 +302,7 @@ class PlayerViewModel @Inject constructor(
                                     onExhausted = { Timber.w("Auto-retry exhausted") }
                                 )
                             } else if (isNonRetryablePlaybackError &&
-                                currentContentType == ContentType.LIVE.name
+                                currentContentType == ContentType.LIVE.name && currentCatchup == null
                             ) {
                                 _liveChannelSwitch.value = LiveChannelSwitchState(
                                     errorMessage = errorMessage ?: buildPlaybackFailureMessage(
@@ -268,6 +336,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     private fun maybeAutoPlayNextEpisode(snapshot: AutoPlayNextSnapshot) {
+        if (!playbackAllowed || exitRequested || !playerManager.isOwner(playbackOwner)) return
         val contentId = currentContentId.takeIf { it > 0L } ?: return
         val nextEpisode = session.value.nextEpisode ?: return
         if (!shouldTriggerAutoPlayNextEpisode(
@@ -318,8 +387,12 @@ class PlayerViewModel @Inject constructor(
 
     fun setSleepTimer(minutes: Int) {
         sleepTimer.start(minutes) {
-            viewModelScope.launch {
-                playerManager.pause()
+            if (playerManager.isOwner(playbackOwner)) {
+                resumeAfterVisibility = false
+                visibilityGeneration++
+                cancelPlaybackWork()
+                saveProgress()
+                viewModelScope.launch { playerManager.pause(playbackOwner) }
             }
         }
     }
@@ -327,14 +400,6 @@ class PlayerViewModel @Inject constructor(
     fun cancelSleepTimer() = sleepTimer.cancel()
 
     fun extendSleepTimer(minutes: Int) = sleepTimer.extend(minutes)
-
-    fun loadEpg(epgChannelId: String) {
-        if (epgChannelId.isBlank()) return
-        viewModelScope.launch {
-            _currentEpgProgram.value = epgRepository.getCurrentProgram(epgChannelId)
-            _nextEpgProgram.value = epgRepository.getNextProgram(epgChannelId)
-        }
-    }
 
     fun loadEpgForChannel(channel: Channel?) {
         if (channel == null) {
@@ -374,7 +439,7 @@ class PlayerViewModel @Inject constructor(
 
     fun loadChannelBrowser(group: String?) {
         viewModelScope.launch(Dispatchers.IO) {
-            val playlist = playlistRepository.getActivePlaylist().first()
+            val playlist = playlistRepository.getActivePlaylistSummary().first()
             if (playlist == null) {
                 _channelBrowserChannels.value = emptyList()
                 _channelListEpgPrograms.value = emptyMap()
@@ -399,11 +464,11 @@ class PlayerViewModel @Inject constructor(
 
     private fun ensureLiveEpgSynced() {
         viewModelScope.launch {
-            val playlist = playlistRepository.getActivePlaylist().first() ?: return@launch
+            val playlist = playlistRepository.getActivePlaylistSummary().first() ?: return@launch
             if (liveEpgAutoDiscoveryPlaylistId == playlist.id) return@launch
 
             liveEpgAutoDiscoveryPlaylistId = playlist.id
-            val synced = playlistRepository.ensureEpgSynced(playlist)
+            val synced = playlistRepository.ensureEpgSynced(playlist.id)
             if (synced) {
                 loadEpgForChannel(session.value.currentChannel)
                 loadEpgForChannels(session.value.availableChannels)
@@ -417,19 +482,53 @@ class PlayerViewModel @Inject constructor(
         startPos: Long,
         contentId: Long,
         contentType: String,
-        groupContext: String
+        groupContext: String,
+        catchupStart: Long = 0,
+        catchupEnd: Long = 0
     ) {
+        val catchupWindow = if (catchupStart == 0L && catchupEnd == 0L) null else
+            runCatching { CatchupWindow(catchupStart, catchupEnd) }.getOrNull()
+        if ((catchupStart != 0L || catchupEnd != 0L) &&
+            (catchupWindow == null || contentType != ContentType.LIVE.name)) {
+            rejectPlaybackDestination()
+            return
+        }
+        if (url.isBlank()) {
+            val resolutionId = ++destinationResolutionSequence
+            destinationResolutionJob?.cancel()
+            destinationResolutionJob = viewModelScope.launch {
+                val resolved = resolvePlaybackDestination(contentId, contentType, catchupWindow)
+                if (resolutionId != destinationResolutionSequence) return@launch
+                if (resolved == null || resolved.url.isBlank()) {
+                    rejectPlaybackDestination()
+                    return@launch
+                }
+                init(
+                    url = resolved.url,
+                    title = resolved.title,
+                    startPos = startPos,
+                    contentId = contentId,
+                    contentType = contentType,
+                    groupContext = resolved.groupContext,
+                    catchupStart = catchupStart, catchupEnd = catchupEnd
+                )
+            }
+            return
+        }
+
         if (
             currentOriginalUrl == url &&
             currentTitle == title &&
             currentContentId == contentId &&
             currentContentType == contentType &&
+            currentCatchup == catchupWindow &&
             currentGroupContext == groupContext &&
             state.value.playbackState != PlaybackState.IDLE
         ) {
             return
         }
 
+        currentCatchup = catchupWindow
         val playbackCandidates = resolvePlaybackCandidates(url, contentType)
         val resolvedUrl = playbackCandidates.firstOrNull().orEmpty()
 
@@ -439,19 +538,20 @@ class PlayerViewModel @Inject constructor(
         currentPlaybackCandidateIndex = 0
         currentStartPosition = 0L
         hasConfirmedCurrentContent = false
+        contentRequestId = null
         currentTitle = title
         currentContentId = contentId
         currentContentType = contentType
         currentGroupContext = groupContext
         autoPlayNextTriggeredContentId = null
 
-        val isLiveContent = contentType.equals(ContentType.LIVE.name, ignoreCase = true)
+        val isLiveContent = contentType.equals(ContentType.LIVE.name, ignoreCase = true) && catchupWindow == null
         liveNavigationAnchorChannelId = contentId.takeIf { isLiveContent && it > 0L }
         retryManager.cancel()
         httpRetryJob?.cancel()
         httpRetryJob = null
 
-        val initializeAndPlay: suspend () -> Unit = {
+        val initializeAndPlay: suspend () -> Unit = initializeAndPlay@{
             // A previous live switch may finish its cancellation cleanup before this block
             // acquires the operation mutex. Re-apply the latest route request afterwards so
             // stale rollback state cannot become the active content identity.
@@ -461,6 +561,7 @@ class PlayerViewModel @Inject constructor(
             currentPlaybackCandidateIndex = 0
             currentStartPosition = 0L
             hasConfirmedCurrentContent = false
+            contentRequestId = null
             currentTitle = title
             currentContentId = contentId
             currentContentType = contentType
@@ -469,6 +570,11 @@ class PlayerViewModel @Inject constructor(
             liveNavigationAnchorChannelId = contentId.takeIf { isLiveContent && it > 0L }
 
             val playbackSettings = settingsDataStore.settings.first()
+            val preferredFormat = LiveStreamFormat.fromStoredValue(playbackSettings.preferredLiveStreamFormat)
+            val resolvedCandidates = resolvePlaybackCandidates(url, contentType, preferredFormat)
+            val effectiveResolvedUrl = resolvedCandidates.firstOrNull().orEmpty()
+            currentUrl = effectiveResolvedUrl
+            currentPlaybackCandidates = resolvedCandidates
             val effectiveStartPosition = playbackStartPosition(
                 requestedPosition = startPos,
                 autoResumeEnabled = playbackSettings.autoResumePlayback
@@ -477,21 +583,21 @@ class PlayerViewModel @Inject constructor(
             clearLiveChannelSwitchError()
             if (!isInitialized) {
                 _playerReady.value = false
-                playerManager.initializeWithSettings()
+                playerManager.initializeWithSettings(playbackOwner)
                 isInitialized = true
                 _playerReady.value = true
             }
+            if (!checkContentAccess()) return@initializeAndPlay
             refreshSessionContext(url, title, contentId, contentType, groupContext)
 
             val playbackStarted = if (isLiveContent) {
-                startLiveChannelPlayback(playbackCandidates, effectiveStartPosition)
+                startLiveChannelPlayback(resolvedCandidates, effectiveStartPosition)
             } else {
-                playerManager.play(
-                    url = resolvedUrl,
+                playAuthorized(
+                    url = effectiveResolvedUrl,
                     startPosition = effectiveStartPosition,
                     profile = playbackProfileFor(contentType)
                 )
-                true
             }
 
             if (
@@ -501,10 +607,10 @@ class PlayerViewModel @Inject constructor(
                 contentId > 0L
             ) {
                 if (playbackSettings.rememberLastChannel) {
-                    contentRepository.updateChannelLastWatched(contentId)
+                    scheduleLiveHistoryDwell(contentId, url)
                 }
                 ensureLiveEpgSynced()
-            } else if (!playbackStarted && isCurrentPlaybackRequest(contentId, contentType, url)) {
+            } else if (!accessDenied && !playbackStarted && isCurrentPlaybackRequest(contentId, contentType, url)) {
                 publishLivePlaybackFailure(
                     channelId = contentId,
                     title = title,
@@ -529,6 +635,18 @@ class PlayerViewModel @Inject constructor(
 
     fun configureTvPlayback(enabled: Boolean) {
         enableTvPlaybackWorkarounds = enabled
+        if (enabled) {
+            tvMediaSessionBridge.activate(
+                playerManager = playerManager,
+                title = { currentTitle },
+                onPlay = ::resumePlayback,
+                onNext = ::playNextMediaItem,
+                onPrevious = ::playPreviousMediaItem,
+                owner = playbackOwner
+            )
+        } else {
+            tvMediaSessionBridge.deactivate(playbackOwner)
+        }
     }
 
     fun clearLiveChannelSwitchError() {
@@ -538,73 +656,83 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun togglePlayPause() {
+        if (!playbackAllowed || exitRequested) return
         val snapshot = state.value
         viewModelScope.launch {
             if (snapshot.isPlaying) {
-                playerManager.pause()
-            } else {
-                playerManager.resume()
+                playerManager.pause(playbackOwner)
+            } else if (checkContentAccess()) {
+                resumePlayback()
             }
+        }
+    }
+
+    private fun resumePlayback() {
+        if (!playbackAllowed || exitRequested) return
+        if (state.value.playbackState in listOf(PlaybackState.IDLE, PlaybackState.STOPPED)) {
+            retryCurrent()
+        } else viewModelScope.launch {
+            if (checkContentAccess()) playerManager.resume(playbackOwner)
         }
     }
 
     fun seekForward() {
         viewModelScope.launch {
-            playerManager.seekForward(settings.value.seekForwardMs)
+            playerManager.seekForward(settings.value.seekForwardMs, playbackOwner)
         }
     }
 
     fun seekBackward() {
         viewModelScope.launch {
-            playerManager.seekBackward(settings.value.seekBackwardMs)
+            playerManager.seekBackward(settings.value.seekBackwardMs, playbackOwner)
         }
     }
 
     fun seekTo(pos: Long) {
         viewModelScope.launch {
-            playerManager.seekTo(pos)
+            playerManager.seekTo(pos, playbackOwner)
         }
     }
 
     fun setSpeed(speed: Float) {
         viewModelScope.launch {
-            playerManager.setPlaybackSpeed(speed)
+            playerManager.setPlaybackSpeed(speed, playbackOwner)
         }
     }
 
     fun selectAudio(index: Int) {
         viewModelScope.launch {
-            playerManager.selectAudioTrack(index)
+            playerManager.selectAudioTrack(index, playbackOwner)
         }
     }
 
     fun selectSubtitle(index: Int) {
         viewModelScope.launch {
-            playerManager.selectSubtitleTrack(index)
+            playerManager.selectSubtitleTrack(index, playbackOwner)
         }
     }
 
     fun disableSubtitles() {
         viewModelScope.launch {
-            playerManager.disableSubtitles()
+            playerManager.disableSubtitles(playbackOwner)
         }
     }
 
     fun setAspectRatio(mode: AspectRatioMode) {
         viewModelScope.launch {
-            playerManager.setAspectRatio(mode)
+            playerManager.setAspectRatio(mode, playbackOwner)
         }
     }
 
     fun setVideoQualityMode(mode: VideoQualityMode) {
         viewModelScope.launch {
-            playerManager.setVideoQualityMode(mode)
+            playerManager.setVideoQualityMode(mode, playbackOwner)
         }
     }
 
     fun selectVideoTrack(index: Int) {
         viewModelScope.launch {
-            playerManager.selectVideoTrack(index)
+            playerManager.selectVideoTrack(index, playbackOwner)
         }
     }
 
@@ -618,13 +746,18 @@ class PlayerViewModel @Inject constructor(
     )
 
     fun saveProgress() {
-        viewModelScope.launch(Dispatchers.IO) {
-            saveProgressInternal()
-        }
+        captureProgress()?.let { progressWriter.enqueue(it) }
     }
 
+    private fun retryPosition(): Long = playbackRetryPosition(
+        currentPlaybackProfile(), state.value.currentPosition,
+        lastProgressSnapshot?.takeIf { it.contentId == currentContentId && it.contentType.name == currentContentType }?.position
+            ?: currentStartPosition
+    )
+
     fun retryCurrent() {
-        val failedChannel = if (currentContentType == ContentType.LIVE.name) {
+        if (!playbackAllowed || exitRequested || !playerManager.isOwner(playbackOwner)) return
+        val failedChannel = if (currentContentType == ContentType.LIVE.name && currentCatchup == null) {
             val failedTargetId = _liveChannelSwitch.value.targetChannelId
             liveNavigationChannels.firstOrNull { it.id == failedTargetId }
                 ?: session.value.availableChannels.firstOrNull { it.id == failedTargetId }
@@ -637,7 +770,7 @@ class PlayerViewModel @Inject constructor(
             return
         }
 
-        if (currentContentType == ContentType.LIVE.name) {
+        if (currentContentType == ContentType.LIVE.name && currentCatchup == null) {
             launchLatestLivePlayback {
                 clearLiveChannelSwitchError()
                 val candidates = currentPlaybackCandidates.ifEmpty {
@@ -655,11 +788,12 @@ class PlayerViewModel @Inject constructor(
             }
         } else {
             contentPlaybackJob?.cancel()
+            val position = retryPosition()
             contentPlaybackJob = viewModelScope.launch {
                 playbackOperationMutex.withLock {
-                    playerManager.play(
+                    playAuthorized(
                         url = currentUrl,
-                        startPosition = state.value.currentPosition,
+                        startPosition = position,
                         profile = currentPlaybackProfile()
                     )
                 }
@@ -675,12 +809,31 @@ class PlayerViewModel @Inject constructor(
         session.value.previousEpisode?.let(::playEpisode)
     }
 
+    fun selectEpisode(episode: Episode) {
+        if (session.value.currentEpisode?.id == episode.id) return
+        playEpisode(episode)
+    }
+
     fun playNextChannel() {
         adjacentLiveChannel(offset = 1)?.let(::playChannel)
     }
 
     fun playPreviousChannel() {
         adjacentLiveChannel(offset = -1)?.let(::playChannel)
+    }
+
+    private fun playNextMediaItem() {
+        when (currentContentType) {
+            ContentType.LIVE.name -> if (currentCatchup == null) playNextChannel()
+            ContentType.SERIES.name -> playNextEpisode()
+        }
+    }
+
+    private fun playPreviousMediaItem() {
+        when (currentContentType) {
+            ContentType.LIVE.name -> if (currentCatchup == null) playPreviousChannel()
+            ContentType.SERIES.name -> playPreviousEpisode()
+        }
     }
 
     fun playChannel(channel: Channel) {
@@ -690,13 +843,13 @@ class PlayerViewModel @Inject constructor(
     private fun requestLiveChannel(channel: Channel, cancelAutomaticRetry: Boolean) {
         val switchState = _liveChannelSwitch.value
         if (
-            currentContentType == ContentType.LIVE.name &&
+            currentContentType == ContentType.LIVE.name && currentCatchup == null &&
             !switchState.isSwitching &&
             switchState.errorMessage == null &&
             currentContentId == channel.id &&
             session.value.currentChannel?.id == channel.id
         ) {
-            Timber.d("LivePlayback playChannel ignored; already on channel=%s", channel.name)
+            Timber.d("LivePlayback playChannel ignored; already on local channel id=%d", channel.id)
             return
         }
 
@@ -709,39 +862,149 @@ class PlayerViewModel @Inject constructor(
         val navigationChannels = liveNavigationChannelsFor(channel)
         applyLiveNavigationContext(channel, navigationChannels)
         clearLiveChannelSwitchError()
-        Timber.d("LivePlayback scheduling latest channel switch to %s", channel.name)
+        Timber.d("LivePlayback scheduling latest channel switch to local id=%d", channel.id)
         launchLatestLivePlayback {
             applyLiveNavigationContext(channel, navigationChannels)
             switchLiveChannel(channel)
         }
     }
 
-    fun exitPlayer(onBack: () -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            saveProgressInternal()
+    private var seamlessHandoffPrepared: Boolean = false
+
+    fun prepareSeamlessHandoff() {
+        seamlessHandoffPrepared = playerManager.prepareSeamlessHandoff(playbackOwner)
+    }
+
+    fun onPlaybackVisible() {
+        val generation = ++visibilityGeneration
+        seamlessHandoffPrepared = false
+        playerManager.claimOwnership(playbackOwner)
+        playerReleaseRequested = false
+        exitRequested = false
+        playbackAllowed = true
+        if (playerManager.canResumeHandoff(currentUrl, playbackProfileFor(currentContentType), playbackOwner)) {
+            lifecycleJob = viewModelScope.launch {
+                if (generation != visibilityGeneration) return@launch
+                if (playAuthorized(currentUrl, 0L, playbackProfileFor(currentContentType))) {
+                    scheduleLiveHistoryDwell(currentContentId, currentOriginalUrl)
+                }
+            }
         }
+        val shouldResume = resumeAfterVisibility
+        resumeAfterVisibility = false
+        if (shouldResume && currentUrl.isNotBlank()) {
+            val pendingStop = lifecycleJob
+            lifecycleJob = viewModelScope.launch {
+                pendingStop?.join()
+                if (generation == visibilityGeneration) retryCurrent()
+            }
+        }
+    }
+
+    fun onPlaybackHidden(visibility: PlaybackVisibility, ownerRemoved: Boolean = false) {
+        if (seamlessHandoffPrepared && playerManager.isHandoffPendingFrom(playbackOwner)) {
+            playerManager.markHandoffSourceHidden(playbackOwner)
+            playbackAllowed = false
+            cancelPlaybackWork()
+            return
+        }
+        when (playbackLifecycleAction(visibility, ownerRemoved)) {
+            PlaybackLifecycleAction.KEEP -> return
+            PlaybackLifecycleAction.SUSPEND, PlaybackLifecycleAction.RELEASE -> Unit
+        }
+        if (!playerManager.isOwner(playbackOwner) || (!playbackAllowed && !ownerRemoved)) return
+        val generation = ++visibilityGeneration
+        val snapshot = captureProgress()
+        resumeAfterVisibility = !ownerRemoved && (state.value.isPlaying || state.value.playbackState == PlaybackState.BUFFERING)
+        playbackAllowed = false
+        cancelPlaybackWork()
+        if (ownerRemoved) sleepTimer.cancel()
+        val checkpoint = snapshot?.let(progressWriter::enqueue)
+        lifecycleJob = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            playerManager.stop(playbackOwner)
+            checkpoint?.await()
+            if (ownerRemoved && generation == visibilityGeneration && !playbackAllowed) {
+                playerManager.releaseAndAwait(playbackOwner)
+                isInitialized = false
+                _playerReady.value = false
+            }
+        }
+    }
+
+    fun exitPlayer(onBack: () -> Unit) {
+        if (exitRequested) return
+        if (playerManager.prepareReturnHandoff(playbackOwner)) {
+            seamlessHandoffPrepared = true
+            exitRequested = true
+            playbackAllowed = false
+            cancelPlaybackWork()
+            onBack()
+            return
+        }
+        val checkpoint = captureProgress()?.let(progressWriter::enqueue)
+        exitRequested = true
+        playbackAllowed = false
+        cancelPlaybackWork()
+        sleepTimer.cancel()
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            playerManager.pause(playbackOwner)
+            checkpoint?.await()
+            playerManager.releaseAndAwait(playbackOwner)
+            playerReleaseRequested = true
+            isInitialized = false
+            onBack()
+        }
+    }
+
+    private fun rejectPlaybackDestination() {
+        cancelPlaybackWork()
+        currentUrl = ""
+        currentOriginalUrl = ""
+        currentPlaybackCandidates = emptyList()
+        currentContentId = 0
+        currentContentType = ""
+        currentCatchup = null
+        _session.value = PlayerSessionState()
+        destinationResolutionJob = viewModelScope.launch {
+            playerManager.stop(playbackOwner)
+            _playerReady.value = true
+            playerManager.reportPlaybackFailure(com.idealplayer.app.core.player.PlaybackFailure.NotFound, playbackOwner)
+        }
+    }
+
+    private fun cancelPlaybackWork() {
         livePlaybackJob?.cancel()
+        liveHistoryDwellJob?.cancel()
+        liveHistoryDwellJob = null
         contentPlaybackJob?.cancel()
         httpRetryJob?.cancel()
+        destinationResolutionJob?.cancel()
+        destinationResolutionSequence++
         retryManager.cancel()
-        releasePlayerOnce()
-        onBack()
     }
 
     override fun onCleared() {
-        super.onCleared()
-        livePlaybackJob?.cancel()
-        contentPlaybackJob?.cancel()
-        httpRetryJob?.cancel()
-        saveProgress()
-        retryManager.cancel()
+        (captureProgress() ?: lastProgressSnapshot)?.let(progressWriter::enqueue)
+        cancelPlaybackWork()
+        if (playerManager.isOwner(playbackOwner) && !playerManager.isHandoffPendingFrom(playbackOwner)) {
+            tvMediaSessionBridge.deactivate(playbackOwner)
+            sleepTimer.cancel()
+        }
         releasePlayerOnce()
+        super.onCleared()
     }
 
     private fun releasePlayerOnce() {
-        if (playerReleaseRequested) return
+        if (playerReleaseRequested || playerManager.isHandoffPendingFrom(playbackOwner)) return
         playerReleaseRequested = true
-        playerManager.release()
+        playerManager.release(playbackOwner)
+    }
+
+    private suspend fun resolvePlaybackDestination(
+        contentId: Long, contentType: String, window: CatchupWindow? = null
+    ): ResolvedPlaybackSource? {
+        val type = ContentType.entries.firstOrNull { it.name == contentType.uppercase() } ?: return null
+        return sourceResolver.resolve(contentId, type, window)
     }
 
     private fun playEpisode(episode: Episode) {
@@ -750,8 +1013,10 @@ class PlayerViewModel @Inject constructor(
         contentPlaybackJob = viewModelScope.launch {
             playbackOperationMutex.withLock {
                 val series = session.value.series ?: contentRepository.getSeriesById(episode.seriesId)
+                val source = sourceResolver.resolve(episode.id, ContentType.SERIES) ?: return@withLock
+                currentCatchup = null
                 switchToContent(
-                    url = episode.streamUrl,
+                    url = source.url,
                     title = buildEpisodePlayerTitle(series?.name.orEmpty(), episode),
                     contentId = episode.id,
                     contentType = ContentType.SERIES.name,
@@ -770,16 +1035,15 @@ class PlayerViewModel @Inject constructor(
         startPosition: Long,
         groupContext: String
     ) {
-        withContext(Dispatchers.IO) {
-            saveProgressInternal()
-        }
+        saveProgressInternal()
 
         val playbackSettings = settingsDataStore.settings.first()
         val effectiveStartPosition = playbackStartPosition(
             requestedPosition = startPosition,
             autoResumeEnabled = playbackSettings.autoResumePlayback
         )
-        val playbackCandidates = resolvePlaybackCandidates(url, contentType)
+        val preferredFormat = LiveStreamFormat.fromStoredValue(playbackSettings.preferredLiveStreamFormat)
+        val playbackCandidates = resolvePlaybackCandidates(url, contentType, preferredFormat)
         val resolvedUrl = playbackCandidates.firstOrNull().orEmpty()
         currentOriginalUrl = url
         currentUrl = resolvedUrl
@@ -787,6 +1051,7 @@ class PlayerViewModel @Inject constructor(
         currentPlaybackCandidateIndex = 0
         currentStartPosition = effectiveStartPosition
         hasConfirmedCurrentContent = false
+        contentRequestId = null
         currentTitle = title
         currentContentId = contentId
         currentContentType = contentType
@@ -797,9 +1062,12 @@ class PlayerViewModel @Inject constructor(
         retryManager.cancel()
         httpRetryJob?.cancel()
         httpRetryJob = null
+        liveHistoryDwellJob?.cancel()
+        liveHistoryDwellJob = null
 
+        if (!checkContentAccess()) return
         refreshSessionContext(resolvedUrl, title, contentId, contentType, groupContext)
-        playerManager.play(
+        playAuthorized(
             url = resolvedUrl,
             startPosition = effectiveStartPosition,
             profile = playbackProfileFor(contentType)
@@ -811,11 +1079,18 @@ class PlayerViewModel @Inject constructor(
             contentId > 0L &&
             playbackSettings.rememberLastChannel
         ) {
-            contentRepository.updateChannelLastWatched(contentId)
+            scheduleLiveHistoryDwell(contentId, url)
         }
     }
 
     private suspend fun switchLiveChannel(channel: Channel) {
+        if (!contentRepository.canPlay(channel.id, ContentType.LIVE.name)) {
+            blockContentAccess()
+            return
+        }
+        val resolvedSource = sourceResolver.resolve(channel.id, ContentType.LIVE) ?: return
+        val previousCatchup = currentCatchup
+        currentCatchup = null
         val previousUrl = currentUrl
         val previousOriginalUrl = currentOriginalUrl
         val previousTitle = currentTitle
@@ -828,7 +1103,12 @@ class PlayerViewModel @Inject constructor(
         val previousPlaybackWasConfirmed = hasConfirmedCurrentContent || state.value.isPlaybackConfirmed
         val previousSession = session.value
         val targetGroupContext = channel.groupTitle.ifBlank { currentGroupContext }
-        val playbackCandidates = resolvePlaybackCandidates(channel.streamUrl, ContentType.LIVE.name)
+        val playbackSettings = settingsDataStore.settings.first()
+        val preferredFormat = LiveStreamFormat.fromStoredValue(playbackSettings.preferredLiveStreamFormat)
+        val playbackCandidates = resolvePlaybackCandidates(resolvedSource.url, ContentType.LIVE.name, preferredFormat)
+
+        liveHistoryDwellJob?.cancel()
+        liveHistoryDwellJob = null
 
         _liveChannelSwitch.value = LiveChannelSwitchState(
             isSwitching = true,
@@ -839,12 +1119,13 @@ class PlayerViewModel @Inject constructor(
         var switchErrorMessage: String? = null
 
         try {
-            currentOriginalUrl = channel.streamUrl
+            currentOriginalUrl = resolvedSource.url
             currentUrl = playbackCandidates.firstOrNull().orEmpty()
             currentPlaybackCandidates = playbackCandidates
             currentPlaybackCandidateIndex = 0
             currentStartPosition = 0L
             hasConfirmedCurrentContent = false
+            contentRequestId = null
             currentTitle = channel.name
             currentContentId = channel.id
             currentContentType = ContentType.LIVE.name
@@ -856,17 +1137,18 @@ class PlayerViewModel @Inject constructor(
             }
 
             refreshSessionContext(
-                url = channel.streamUrl,
+                url = resolvedSource.url,
                 title = channel.name,
                 contentId = channel.id,
                 contentType = ContentType.LIVE.name,
                 groupContext = targetGroupContext
             )
             liveNavigationAnchorChannelId = channel.id
-            if (settingsDataStore.settings.first().rememberLastChannel) {
-                contentRepository.updateChannelLastWatched(channel.id)
+            if (playbackSettings.rememberLastChannel) {
+                scheduleLiveHistoryDwell(channel.id, resolvedSource.url)
             }
         } catch (cancelled: CancellationException) {
+            currentCatchup = previousCatchup
             currentOriginalUrl = previousOriginalUrl
             currentUrl = previousUrl
             currentTitle = previousTitle
@@ -880,6 +1162,7 @@ class PlayerViewModel @Inject constructor(
             _session.value = previousSession
             throw cancelled
         } catch (_: Exception) {
+            currentCatchup = previousCatchup
             currentOriginalUrl = previousOriginalUrl
             currentUrl = previousUrl
             currentTitle = previousTitle
@@ -894,7 +1177,7 @@ class PlayerViewModel @Inject constructor(
             switchErrorMessage = state.value.errorMessage ?: buildPlaybackFailureMessage(channel.name)
 
             if (previousPlaybackWasConfirmed && previousUrl.isNotBlank()) {
-                playerManager.play(
+                playAuthorized(
                     url = previousUrl,
                     startPosition = 0L,
                     profile = PlaybackProfile.LIVE
@@ -1009,6 +1292,9 @@ class PlayerViewModel @Inject constructor(
             .map(String::trim)
             .filter(String::isNotBlank)
             .distinct()
+            // The preview may already have fallen back from HLS to TS (or vice versa).
+            // Adopt that working candidate before retrying the configured first choice.
+            .sortedByDescending { playerManager.canResumeHandoff(it, PlaybackProfile.LIVE, playbackOwner) }
 
         uniqueCandidates.forEachIndexed { candidateIndex, candidate ->
             Timber.d(
@@ -1016,12 +1302,14 @@ class PlayerViewModel @Inject constructor(
                 candidateIndex,
                 SensitiveLog.redactUrl(candidate)
             )
-            resetPlaybackAttempt()
-            playerManager.play(
-                url = candidate,
-                startPosition = startPosition,
-                profile = PlaybackProfile.LIVE
-            )
+            if (!playerManager.canResumeHandoff(candidate, PlaybackProfile.LIVE, playbackOwner)) {
+                resetPlaybackAttempt()
+            }
+            if (!playAuthorized(
+                    url = candidate,
+                    startPosition = startPosition,
+                    profile = PlaybackProfile.LIVE
+                )) return false
 
             val playbackConfirmed = awaitConfirmedPlaybackReady(
                 timeoutMs = if (candidateIndex == 0) {
@@ -1080,7 +1368,11 @@ class PlayerViewModel @Inject constructor(
                             if (localEpisodes.isNotEmpty()) {
                                 localEpisodes
                             } else if (series != null) {
-                                contentRepository.syncSeriesEpisodes(series)
+                                try {
+                                    contentRepository.syncSeriesEpisodes(series)
+                                } catch (error: Exception) {
+                                    error.rethrowIfCancellation()
+                                }
                                 contentRepository.getAllEpisodes(series.id)
                             } else {
                                 emptyList()
@@ -1088,6 +1380,11 @@ class PlayerViewModel @Inject constructor(
                         }
                     }
                     val currentIndex = episodes.indexOfFirst { it.id == episode?.id }
+                    val seasonEpisodes = if (episode != null) {
+                        episodes.filter { it.seasonNumber == episode.seasonNumber }.ifEmpty { episodes }
+                    } else {
+                        episodes
+                    }
 
                     PlayerSessionState(
                         title = if (episode != null) {
@@ -1098,13 +1395,14 @@ class PlayerViewModel @Inject constructor(
                         series = series,
                         currentEpisode = episode,
                         previousEpisode = episodes.getOrNull(currentIndex - 1),
-                        nextEpisode = episodes.getOrNull(currentIndex + 1)
+                        nextEpisode = episodes.getOrNull(currentIndex + 1),
+                        seasonEpisodes = seasonEpisodes
                     )
                 }
 
                 ContentType.LIVE.name -> {
                     val currentChannel = contentRepository.getChannel(contentId)
-                    val playlist = playlistRepository.getActivePlaylist().first()
+                    val playlist = playlistRepository.getActivePlaylistSummary().first()
                     val liveGroups = playlist?.let {
                         contentRepository.getChannelGroups(it.id).first()
                     } ?: emptyList()
@@ -1119,7 +1417,7 @@ class PlayerViewModel @Inject constructor(
                         else -> emptyList()
                     }
                     val currentIndex = primaryChannels.indexOfFirst { channel ->
-                        channel.id == contentId || channel.streamUrl == url
+                        channel.id == contentId
                     }.takeIf { it >= 0 }
 
                     PlayerSessionState(
@@ -1137,119 +1435,86 @@ class PlayerViewModel @Inject constructor(
             }
         }
 
-        _session.value = updatedSession
+        _session.value = updatedSession.copy(isCatchup = currentCatchup != null)
         if (contentType.equals(ContentType.LIVE.name, ignoreCase = true)) {
             liveNavigationChannels = updatedSession.availableChannels
         }
     }
 
-    private suspend fun saveProgressInternal() {
-        val snapshot = state.value
-        if (currentContentId <= 0L) return
-        val playbackSettings = settingsDataStore.settings.first()
-
-        when (currentContentType.uppercase()) {
-            ContentType.MOVIE.name -> saveMovieProgress(snapshot, playbackSettings.continueWatching)
-            ContentType.SERIES.name -> saveSeriesProgress(snapshot, playbackSettings.continueWatching)
-            ContentType.LIVE.name -> if (playbackSettings.rememberLastChannel) {
-                contentRepository.updateChannelLastWatched(currentContentId)
+    private fun scheduleLiveHistoryDwell(channelId: Long, originalUrl: String) {
+        liveHistoryDwellJob?.cancel()
+        if (channelId <= 0L || currentCatchup != null) return
+        val requestId = contentRequestId ?: return
+        liveHistoryDwellJob = viewModelScope.launch {
+            awaitLiveHistoryDwell(state, requestId, LIVE_HISTORY_DWELL_MS)
+            if (playbackAllowed &&
+                !exitRequested &&
+                !accessDenied &&
+                playerManager.isOwner(playbackOwner) &&
+                isCurrentPlaybackRequest(channelId, ContentType.LIVE.name, originalUrl) &&
+                contentRequestId == requestId && state.value.requestId == requestId &&
+                state.value.isPlaybackConfirmed && state.value.isPlaying &&
+                state.value.playbackState == PlaybackState.PLAYING &&
+                settingsDataStore.settings.first().rememberLastChannel
+            ) {
+                contentRepository.updateChannelLastWatched(channelId)
             }
         }
     }
 
-    private suspend fun saveMovieProgress(snapshot: PlayerState, addToContinueWatching: Boolean) {
-        if (snapshot.currentPosition <= 0L) return
-
-        val movie = session.value.movie ?: contentRepository.getMovie(currentContentId) ?: return
-        val totalDuration = snapshot.duration.takeIf { it > 0L } ?: movie.totalDuration
-        val progress = calculateProgress(snapshot.currentPosition, totalDuration)
-
-        contentRepository.updateMovieProgress(movie.id, snapshot.currentPosition, totalDuration)
-        if (addToContinueWatching) contentRepository.addWatchHistory(
-            WatchHistoryItem(
-                contentId = movie.id,
-                contentType = ContentType.MOVIE,
-                title = movie.name,
-                posterUrl = movie.posterUrl,
-                streamUrl = movie.streamUrl,
-                position = snapshot.currentPosition,
-                totalDuration = totalDuration,
-                progress = progress
-            )
+    private fun captureProgress(): PlaybackProgressSnapshot? {
+        if (accessDenied || currentContentId <= 0L || !playerManager.isOwner(playbackOwner)) return null
+        val type = ContentType.entries.firstOrNull { it.name == currentContentType } ?: return null
+        // Live channel watch state is governed by the zapping dwell timer so rapid channel
+        // surfing does not pollute Recent Channels on immediate exit or 15s ticks.
+        if (type == ContentType.LIVE && currentCatchup == null) return null
+        val value = state.value
+        val retained = lastProgressSnapshot?.takeIf { it.contentId == currentContentId && it.contentType == type }
+        if (value.requestId != contentRequestId || (!hasConfirmedCurrentContent && !value.isPlaybackConfirmed)) return retained
+        return PlaybackProgressSnapshot(
+            contentId = currentContentId, contentType = type,
+            position = value.currentPosition.takeIf { it > 0L } ?: retained?.position ?: 0L,
+            duration = value.duration.takeIf { it > 0L } ?: retained?.duration ?: 0L,
+            confirmed = true
         )
     }
 
-    private suspend fun saveSeriesProgress(snapshot: PlayerState, addToContinueWatching: Boolean) {
-        if (snapshot.currentPosition <= 0L) return
-
-        val currentEpisode = session.value.currentEpisode ?: contentRepository.getEpisode(currentContentId) ?: return
-        val currentSeries = session.value.series ?: contentRepository.getSeriesById(currentEpisode.seriesId)
-        val totalDuration = snapshot.duration.takeIf { it > 0L } ?: currentEpisode.totalDuration
-        val progress = calculateProgress(snapshot.currentPosition, totalDuration)
-
-        contentRepository.updateEpisodeProgress(currentEpisode.id, snapshot.currentPosition, totalDuration)
-        contentRepository.updateSeriesLastWatchedEpisode(currentEpisode.seriesId, currentEpisode.id)
-        if (addToContinueWatching) contentRepository.addWatchHistory(
-            WatchHistoryItem(
-                contentId = currentEpisode.id,
-                contentType = ContentType.SERIES,
-                title = currentEpisode.name.ifBlank { "Episode ${currentEpisode.episodeNumber}" },
-                posterUrl = currentEpisode.posterUrl.ifBlank { currentSeries?.posterUrl.orEmpty() },
-                streamUrl = currentEpisode.streamUrl,
-                position = snapshot.currentPosition,
-                totalDuration = totalDuration,
-                progress = progress,
-                seasonNumber = currentEpisode.seasonNumber,
-                episodeNumber = currentEpisode.episodeNumber,
-                seriesName = currentSeries?.name.orEmpty()
-            )
-        )
+    private suspend fun saveProgressInternal() {
+        captureProgress()?.let { progressWriter.enqueue(it).await() }
     }
 
-    private fun calculateProgress(position: Long, totalDuration: Long): Float {
-        return if (position > 0L && totalDuration > 0L) {
-            (position.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f)
-        } else {
-            0f
-        }
-    }
-
-    private fun resolvePlaybackUrl(url: String): String {
+    internal fun resolvePlaybackUrl(url: String): String {
         val source = parsePlaybackSource(url)
-        return withPlaybackHeaders(source.url, source.headers)
+        return withPlaybackHeaders(source.url, source.headers, source.subtitleUrls)
     }
 
-    private fun resolvePlaybackCandidates(url: String, contentType: String): List<String> {
+    internal fun resolvePlaybackCandidates(
+        url: String,
+        contentType: String,
+        preferredLiveFormat: LiveStreamFormat = LiveStreamFormat.fromStoredValue(settings.value.preferredLiveStreamFormat)
+    ): List<String> {
         val source = parsePlaybackSource(url)
         val trimmedUrl = source.url
         val defaultResolvedUrl = parsePlaybackSource(resolvePlaybackUrl(url)).url
 
         if (contentType.equals(ContentType.SERIES.name, ignoreCase = true)) {
-            return seriesPlaybackCandidates(withPlaybackHeaders(defaultResolvedUrl, source.headers))
+            return seriesPlaybackCandidates(
+                withPlaybackHeaders(defaultResolvedUrl, source.headers, source.subtitleUrls)
+            )
         }
 
-        if (!contentType.equals(ContentType.LIVE.name, ignoreCase = true)) {
-            return listOf(withPlaybackHeaders(defaultResolvedUrl, source.headers))
+        if (!contentType.equals(ContentType.LIVE.name, ignoreCase = true) || currentCatchup != null) {
+            return listOf(withPlaybackHeaders(defaultResolvedUrl, source.headers, source.subtitleUrls))
         }
 
-        return buildList {
-            add(defaultResolvedUrl)
-            // Respect the provider's advertised/original format first. Converting every Xtream
-            // HLS URL to transport stream up front delayed otherwise healthy Media3 playback.
-            if (trimmedUrl != defaultResolvedUrl) add(trimmedUrl)
-            if (trimmedUrl.contains("/live/") && trimmedUrl.endsWith(".m3u8", ignoreCase = true)) {
-                add(trimmedUrl.removeSuffix(".m3u8") + ".ts")
-            }
-            if (defaultResolvedUrl.contains("/live/") && defaultResolvedUrl.endsWith(".ts", ignoreCase = true)) {
-                add(defaultResolvedUrl.removeSuffix(".ts") + ".m3u8")
-            }
-            if (trimmedUrl.contains("/live/") && trimmedUrl.endsWith(".ts", ignoreCase = true)) {
-                add(trimmedUrl.removeSuffix(".ts") + ".m3u8")
-            }
-            if (enableTvPlaybackWorkarounds && trimmedUrl != defaultResolvedUrl) {
-                add(defaultResolvedUrl)
-            }
-        }.map { candidate -> withPlaybackHeaders(candidate.trim(), source.headers) }
+        return buildLiveStreamCandidates(
+            trimmedUrl = trimmedUrl,
+            defaultResolvedUrl = defaultResolvedUrl,
+            preferredFormat = preferredFormatForLiveUrl(trimmedUrl, preferredLiveFormat),
+            enableTvWorkarounds = enableTvPlaybackWorkarounds
+        ).map { candidate ->
+            withPlaybackHeaders(candidate.trim(), source.headers, source.subtitleUrls)
+        }
             .filter(String::isNotBlank)
             .distinct()
     }
@@ -1275,7 +1540,7 @@ class PlayerViewModel @Inject constructor(
         )
         viewModelScope.launch {
             resetPlaybackAttempt()
-            playerManager.play(
+            playAuthorized(
                 url = nextCandidate,
                 startPosition = currentStartPosition,
                 profile = PlaybackProfile.VOD
@@ -1465,13 +1730,57 @@ class PlayerViewModel @Inject constructor(
         return transientRebufferAccepted
     }
 
+    /** Every start/retry/fallback route and transport resume uses the same stored-identity policy. */
+    private suspend fun checkContentAccess(): Boolean {
+        val id = currentContentId
+        val type = currentContentType
+        val allowed = contentRepository.canPlay(id, type)
+        if (id != currentContentId || type != currentContentType) return false
+        if (!allowed) blockContentAccess() else accessDenied = false
+        return allowed
+    }
+
+    private suspend fun playAuthorized(url: String, startPosition: Long, profile: PlaybackProfile): Boolean {
+        if (!playbackAllowed || exitRequested || !playerManager.isOwner(playbackOwner)) return false
+        val contentId = currentContentId
+        val contentType = currentContentType
+        if (!checkContentAccess()) return false
+        if (!playbackAllowed || exitRequested || !playerManager.isOwner(playbackOwner)) return false
+        accessDenied = false
+        contentRequestId = null
+        playerManager.play(url, startPosition, profile, playbackOwner)
+        if (!playerManager.isOwner(playbackOwner) || contentId != currentContentId || contentType != currentContentType) return false
+        contentRequestId = playbackMetrics.value.requestId
+        if (state.value.requestId == contentRequestId && state.value.isPlaybackConfirmed) {
+            hasConfirmedCurrentContent = true
+            captureProgress()?.let { lastProgressSnapshot = it }
+        }
+        return true
+    }
+
+    private suspend fun blockContentAccess() {
+        accessDenied = true
+        retryManager.cancel()
+        _session.value = PlayerSessionState()
+        _channelBrowserChannels.value = emptyList()
+        _channelListEpgPrograms.value = emptyMap()
+        _currentChannelEpgPrograms.value = emptyList()
+        _currentEpgProgram.value = null
+        liveNavigationChannels = emptyList()
+        currentTitle = ""
+        _liveChannelSwitch.value = LiveChannelSwitchState()
+        playerManager.stop(playbackOwner)
+        playerManager.reportPlaybackFailure(com.idealplayer.app.core.player.PlaybackFailure.Authorization, playbackOwner)
+        _playerReady.value = true
+    }
+
     private suspend fun resetPlaybackAttempt() {
-        playerManager.stop()
+        playerManager.stop(playbackOwner)
         delay(30L)
     }
 
     private fun playbackProfileFor(contentType: String): PlaybackProfile {
-        return if (contentType.equals(ContentType.LIVE.name, ignoreCase = true)) {
+        return if (contentType.equals(ContentType.LIVE.name, ignoreCase = true) && currentCatchup == null) {
             PlaybackProfile.LIVE
         } else {
             PlaybackProfile.VOD
@@ -1551,11 +1860,62 @@ internal fun shouldTriggerAutoPlayNextEpisode(
         activeNearEndState
 }
 
+internal fun preferredFormatForLiveUrl(
+    url: String,
+    preferredFormat: LiveStreamFormat
+): LiveStreamFormat {
+    return if (url.contains("/live/", ignoreCase = true)) preferredFormat else LiveStreamFormat.AUTO
+}
+
+internal fun buildLiveStreamCandidates(
+    trimmedUrl: String,
+    defaultResolvedUrl: String,
+    preferredFormat: LiveStreamFormat,
+    enableTvWorkarounds: Boolean = false
+): List<String> {
+    val isLivePath = trimmedUrl.contains("/live/", ignoreCase = true)
+    val baseWithoutExt = when {
+        trimmedUrl.endsWith(".m3u8", ignoreCase = true) -> trimmedUrl.dropLast(5)
+        trimmedUrl.endsWith(".ts", ignoreCase = true) -> trimmedUrl.dropLast(3)
+        else -> null
+    }
+    return buildList {
+        if (isLivePath && baseWithoutExt != null) {
+            when (preferredFormat) {
+                LiveStreamFormat.TS -> {
+                    add("$baseWithoutExt.ts")
+                    add("$baseWithoutExt.m3u8")
+                }
+                LiveStreamFormat.HLS -> {
+                    add("$baseWithoutExt.m3u8")
+                    add("$baseWithoutExt.ts")
+                }
+                LiveStreamFormat.AUTO -> {
+                    add(defaultResolvedUrl)
+                    if (trimmedUrl != defaultResolvedUrl) add(trimmedUrl)
+                    if (trimmedUrl.endsWith(".m3u8", ignoreCase = true)) {
+                        add("$baseWithoutExt.ts")
+                    } else if (trimmedUrl.endsWith(".ts", ignoreCase = true)) {
+                        add("$baseWithoutExt.m3u8")
+                    }
+                }
+            }
+        } else {
+            add(defaultResolvedUrl)
+            if (trimmedUrl != defaultResolvedUrl) add(trimmedUrl)
+        }
+        if (enableTvWorkarounds && trimmedUrl != defaultResolvedUrl) {
+            add(defaultResolvedUrl)
+        }
+    }
+}
+
 internal fun seriesPlaybackCandidates(url: String): List<String> {
     val source = parsePlaybackSource(url)
     val trimmedUrl = source.url
     if (trimmedUrl.isBlank() || !trimmedUrl.contains("/series/", ignoreCase = true)) {
-        return listOf(withPlaybackHeaders(trimmedUrl, source.headers)).filter(String::isNotBlank)
+        return listOf(withPlaybackHeaders(trimmedUrl, source.headers, source.subtitleUrls))
+            .filter(String::isNotBlank)
     }
 
     val suffixIndex = sequenceOf(trimmedUrl.indexOf('?'), trimmedUrl.indexOf('#'))
@@ -1567,13 +1927,13 @@ internal fun seriesPlaybackCandidates(url: String): List<String> {
     val streamId = baseUrl.substringAfterLast('/')
 
     if (streamId.contains('.')) {
-        return listOf(withPlaybackHeaders(trimmedUrl, source.headers))
+        return listOf(withPlaybackHeaders(trimmedUrl, source.headers, source.subtitleUrls))
     }
 
     return buildList {
-        add(withPlaybackHeaders(trimmedUrl, source.headers))
+        add(withPlaybackHeaders(trimmedUrl, source.headers, source.subtitleUrls))
         listOf("mkv", "mp4", "ts").forEach { extension ->
-            add(withPlaybackHeaders("$baseUrl.$extension$suffix", source.headers))
+            add(withPlaybackHeaders("$baseUrl.$extension$suffix", source.headers, source.subtitleUrls))
         }
     }.distinct()
 }

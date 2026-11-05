@@ -62,8 +62,6 @@ import com.idealplayer.app.ui.tv.TvPlaylistsScreen
 import com.idealplayer.app.ui.tv.TvSearchScreen
 import com.idealplayer.app.ui.tv.TvSeriesScreen
 import com.idealplayer.app.ui.tv.TvSettingsScreen
-import java.net.URLDecoder
-import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.android.awaitFrame
 import timber.log.Timber
 
@@ -183,8 +181,8 @@ fun TvNavGraph(
                 onContentClick = { id, type ->
                     navController.navigate(Routes.detail(id, type))
                 },
-                onPlayContent = { url, title, id, type, startPos ->
-                    navController.navigate(Routes.player(url, title, id, type, startPos))
+                onPlayContent = { _, _, id, type, startPos ->
+                    navController.navigate(Routes.player(id, type, startPos))
                 }
             )
         }
@@ -192,16 +190,8 @@ fun TvNavGraph(
         composable(Routes.LIVE_TV) {
             TvLiveTvScreen(
                 onNavigate = navigateToTopLevel,
-                onPlayChannel = { url, title, id, group ->
-                    navController.navigate(
-                        Routes.player(
-                            url = url,
-                            title = title,
-                            contentId = id,
-                            contentType = "LIVE",
-                            group = group.orEmpty()
-                        )
-                    )
+                onPlayChannel = { _, _, id, _ ->
+                    navController.navigate(Routes.player(id, "LIVE"))
                 }
             )
         }
@@ -209,10 +199,8 @@ fun TvNavGraph(
         composable(Routes.TV_GUIDE) {
             TvGuideRouteScreen(
                 onNavigate = navigateToTopLevel,
-                onPlayChannel = { url, title, id, group ->
-                    navController.navigate(
-                        Routes.player(url, title, id, "LIVE", group = group)
-                    )
+                onPlayChannel = { destination ->
+                    navController.navigate(Routes.player(destination))
                 }
             )
         }
@@ -241,8 +229,8 @@ fun TvNavGraph(
                 onContentClick = { id, type ->
                     navController.navigate(Routes.detail(id, type))
                 },
-                onPlayContent = { url, title, id, type ->
-                    navController.navigate(Routes.player(url, title, id, type))
+                onPlayContent = { _, _, id, type ->
+                    navController.navigate(Routes.player(id, type))
                 }
             )
         }
@@ -252,13 +240,7 @@ fun TvNavGraph(
                 onNavigate = navigateToTopLevel,
                 onResume = { item ->
                     navController.navigate(
-                        Routes.player(
-                            url = item.streamUrl,
-                            title = item.title,
-                            contentId = item.contentId,
-                            contentType = item.contentType.name,
-                            startPos = item.position
-                        )
+                        Routes.player(item.contentId, item.contentType.name, item.position)
                     )
                 },
                 onOpenDetail = { id, type ->
@@ -272,16 +254,8 @@ fun TvNavGraph(
                 onNavigate = navigateToTopLevel,
                 onMovieClick = { id -> navController.navigate(Routes.detail(id, "MOVIE")) },
                 onSeriesClick = { id -> navController.navigate(Routes.detail(id, "SERIES")) },
-                onPlayChannel = { url, title, id, group ->
-                    navController.navigate(
-                        Routes.player(
-                            url = url,
-                            title = title,
-                            contentId = id,
-                            contentType = "LIVE",
-                            group = group.orEmpty()
-                        )
-                    )
+                onPlayChannel = { _, _, id, _ ->
+                    navController.navigate(Routes.player(id, "LIVE"))
                 }
             )
         }
@@ -308,8 +282,8 @@ fun TvNavGraph(
                 contentId = backStackEntry.arguments?.getLong("contentId") ?: 0L,
                 contentType = backStackEntry.arguments?.getString("contentType").orEmpty(),
                 onBack = popBackOrResetToHome,
-                onPlay = { url, title, id, type, startPos ->
-                    navController.navigate(Routes.player(url, title, id, type, startPos))
+                onPlay = { _, _, id, type, startPos ->
+                    navController.navigate(Routes.player(id, type, startPos))
                 }
             )
         }
@@ -317,25 +291,22 @@ fun TvNavGraph(
         composable(
             route = Routes.PLAYER,
             arguments = listOf(
-                navArgument("url") { type = NavType.StringType; defaultValue = "" },
-                navArgument("title") { type = NavType.StringType; defaultValue = "" },
-                navArgument("contentId") { type = NavType.LongType; defaultValue = 0L },
-                navArgument("contentType") { type = NavType.StringType; defaultValue = "" },
+                navArgument("contentId") { type = NavType.LongType },
+                navArgument("contentType") { type = NavType.StringType },
                 navArgument("startPos") { type = NavType.LongType; defaultValue = 0L },
-                navArgument("group") { type = NavType.StringType; defaultValue = "" }
+                navArgument("catchupStart") { type = NavType.LongType; defaultValue = 0L },
+                navArgument("catchupEnd") { type = NavType.LongType; defaultValue = 0L }
             )
         ) { backStackEntry ->
-            val decodedUrl = decodeTvNavArg(backStackEntry.arguments?.getString("url"), "url")
-            val decodedTitle = decodeTvNavArg(backStackEntry.arguments?.getString("title"), "title")
-            val decodedGroup = decodeTvNavArg(backStackEntry.arguments?.getString("group"), "group")
-
             TvPlayerScreen(
-                url = decodedUrl,
-                title = decodedTitle,
+                url = "",
+                title = "",
                 contentId = backStackEntry.arguments?.getLong("contentId") ?: 0L,
                 contentType = backStackEntry.arguments?.getString("contentType").orEmpty(),
                 startPosition = backStackEntry.arguments?.getLong("startPos") ?: 0L,
-                groupContext = decodedGroup,
+                catchupStart = backStackEntry.arguments?.getLong("catchupStart") ?: 0L,
+                catchupEnd = backStackEntry.arguments?.getLong("catchupEnd") ?: 0L,
+                groupContext = "",
                 onBack = {
                     popBackOrResetToHome()
                 }
@@ -354,20 +325,6 @@ fun TvNavGraph(
     }
 }
 
-private fun decodeTvNavArg(value: String?, argumentName: String): String {
-    val rawValue = value.orEmpty()
-    if (rawValue.isBlank()) {
-        return ""
-    }
-
-    return runCatching {
-        URLDecoder.decode(rawValue, StandardCharsets.UTF_8.name())
-    }.getOrElse { error ->
-        Timber.tag(TV_NAV_LOG_TAG).w(error, "Failed to decode TV nav argument: %s", argumentName)
-        rawValue
-    }
-}
-
 @Composable
 private fun TvExitConfirmationDialog(
     onDismiss: () -> Unit,
@@ -381,7 +338,10 @@ private fun TvExitConfirmationDialog(
         awaitFrame()
         runCatching { cancelFocusRequester.requestFocus() }
             .onFailure { error ->
-                Timber.tag(TV_NAV_LOG_TAG).w(error, "Unable to focus TV exit dialog cancel button")
+                Timber.tag(TV_NAV_LOG_TAG).w(
+                    "Unable to focus TV exit dialog cancel button: %s",
+                    error.javaClass.simpleName
+                )
             }
     }
 

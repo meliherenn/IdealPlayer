@@ -27,11 +27,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.os.LocaleListCompat
 import androidx.appcompat.app.AppCompatDelegate
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -43,10 +42,13 @@ import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
 import com.idealplayer.app.core.designsystem.theme.LocalIdealPlayerDimens
 import com.idealplayer.app.core.designsystem.theme.A2Shape
 import com.idealplayer.app.core.designsystem.theme.A2Spacing
+import com.idealplayer.app.core.model.CatalogSyncProgress
+import com.idealplayer.app.core.model.CatalogSyncStage
 import com.idealplayer.app.core.model.PlayerEngineType
 
 import com.idealplayer.app.core.player.AspectRatioMode
 import com.idealplayer.app.core.player.LiveLatencyMode
+import com.idealplayer.app.core.player.LiveStreamFormat
 import com.idealplayer.app.core.player.PlayerManager
 import com.idealplayer.app.core.player.VideoQualityMode
 import com.idealplayer.app.data.repository.ContentRepository
@@ -56,13 +58,22 @@ import com.idealplayer.app.ui.components.a2.A2ActionButton
 import com.idealplayer.app.ui.components.a2.A2ActionVariant
 import com.idealplayer.app.ui.components.a2.A2BooleanSettingRow
 import com.idealplayer.app.ui.components.a2.A2DialogShell
+import com.idealplayer.app.ui.components.a2.A2Dialog
 import com.idealplayer.app.ui.navigation.Routes
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 private const val PRIVACY_POLICY_URL = "https://idealplayer.netlify.app/privacy"
+
+data class CatalogRefreshUiState(
+    val isRefreshing: Boolean = false,
+    val progress: CatalogSyncProgress? = null,
+    val failed: Boolean = false
+)
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // ViewModel
@@ -73,15 +84,18 @@ class SettingsViewModel @Inject constructor(
     private val settingsDataStore: SettingsDataStore,
     private val playlistRepository: PlaylistRepository,
     private val contentRepository: ContentRepository,
-    private val playerManager: PlayerManager,
-    val parentalControlManager: com.idealplayer.app.core.security.ParentalControlManager
+    private val playerManager: PlayerManager
 ) : ViewModel() {
     val settings: StateFlow<AppSettings> = settingsDataStore.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
 
 
-    val activePlaylist = playlistRepository.getActivePlaylist()
+    val activePlaylist = playlistRepository.getActivePlaylistSummary()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private val _catalogRefresh = MutableStateFlow(CatalogRefreshUiState())
+    val catalogRefresh: StateFlow<CatalogRefreshUiState> = _catalogRefresh.asStateFlow()
+    private var catalogRefreshJob: Job? = null
 
 
 
@@ -116,9 +130,15 @@ class SettingsViewModel @Inject constructor(
     fun updatePreferHw(v: Boolean) = viewModelScope.launch { settingsDataStore.updatePreferHwDecoding(v) }
     fun updateAllowFallback(v: Boolean) = viewModelScope.launch { settingsDataStore.updateAllowQualityFallback(v) }
     fun updateAutoPlayerFallback(v: Boolean) = viewModelScope.launch { settingsDataStore.updateAutoPlayerFallback(v) }
+    fun updateFrameRateMatchingMode(mode: String) = viewModelScope.launch {
+        settingsDataStore.updateFrameRateMatchingMode(mode)
+    }
 
     // ━━━ Live TV ━━━
     fun updateLiveMode(mode: String) = viewModelScope.launch { settingsDataStore.updateLiveLatencyMode(mode) }
+    fun updateLiveStreamFormat(format: String) = viewModelScope.launch {
+        settingsDataStore.updatePreferredLiveStreamFormat(format)
+    }
     fun updateLiveReconnect(v: Boolean) = viewModelScope.launch { settingsDataStore.updateLiveReconnect(v) }
     fun updateRememberChannel(v: Boolean) = viewModelScope.launch {
         settingsDataStore.updateRememberLastChannel(v)
@@ -130,12 +150,41 @@ class SettingsViewModel @Inject constructor(
     // ━━━ Playlist / Account ━━━
     fun exitPlaylist() = viewModelScope.launch {
         val active = activePlaylist.value ?: return@launch
-        playlistRepository.deletePlaylist(active)
+        playlistRepository.deletePlaylist(active.id)
     }
 
-    fun refreshPlaylist() = viewModelScope.launch {
-        val active = activePlaylist.value ?: return@launch
-        playlistRepository.syncPlaylist(active)
+    fun refreshPlaylist() {
+        if (catalogRefreshJob?.isActive == true) return
+        val active = activePlaylist.value ?: return
+        catalogRefreshJob = viewModelScope.launch {
+            _catalogRefresh.value = CatalogRefreshUiState(
+                isRefreshing = true,
+                progress = CatalogSyncProgress(active.id, CatalogSyncStage.PREPARING)
+            )
+            val progressCollector = launch {
+                playlistRepository.observeCatalogSyncProgress(active.id).collect { progress ->
+                    if (progress != null) {
+                        _catalogRefresh.update { current -> current.copy(progress = progress) }
+                    }
+                }
+            }
+            try {
+                val result = playlistRepository.syncPlaylist(active.id)
+                if (result is com.idealplayer.app.core.common.Resource.Error) {
+                    _catalogRefresh.update { it.copy(failed = true) }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } finally {
+                progressCollector.cancel()
+                _catalogRefresh.update { it.copy(isRefreshing = false, progress = null) }
+                catalogRefreshJob = null
+            }
+        }
+    }
+
+    fun cancelCatalogRefresh() {
+        catalogRefreshJob?.cancel(CancellationException("Catalog refresh cancelled by user"))
     }
 
 }
@@ -217,6 +266,7 @@ private fun SettingsContent(
     val uriHandler = LocalUriHandler.current
     val scrollState = rememberScrollState()
     val activePlaylist by viewModel.activePlaylist.collectAsStateWithLifecycle()
+    val catalogRefresh by viewModel.catalogRefresh.collectAsStateWithLifecycle()
     var showExitDialog by remember { mutableStateOf(false) }
     var showClearHistoryDialog by remember { mutableStateOf(false) }
     val initialFocusRequester = remember { FocusRequester() }
@@ -418,6 +468,24 @@ private fun SettingsContent(
                 }
             )
 
+            val frameRateModes = listOf(
+                "AUTO" to stringResource(R.string.frame_rate_matching_auto),
+                "OFF" to stringResource(R.string.frame_rate_matching_off),
+                "ALWAYS" to stringResource(R.string.frame_rate_matching_always)
+            )
+            SettingsDropdown(
+                label = stringResource(R.string.setting_frame_rate_matching),
+                value = frameRateModes.firstOrNull {
+                    it.first == settings.frameRateMatchingMode
+                }?.second ?: frameRateModes.first().second,
+                options = frameRateModes.map { it.second },
+                isTv = isTv,
+                onSelect = { label ->
+                    val mode = frameRateModes.firstOrNull { it.second == label }?.first ?: "AUTO"
+                    viewModel.updateFrameRateMatchingMode(mode)
+                }
+            )
+
             SettingsSwitch(
                 label = stringResource(R.string.settings_prefer_hw_decoding),
                 checked = settings.preferHwDecoding,
@@ -460,6 +528,19 @@ private fun SettingsContent(
                 }
             )
 
+            val streamFormats = LiveStreamFormat.entries.map { it.name to it.label }
+            SettingsDropdown(
+                label = stringResource(R.string.settings_live_stream_format),
+                value = streamFormats.find { it.first.equals(settings.preferredLiveStreamFormat, ignoreCase = true) }?.second
+                    ?: LiveStreamFormat.AUTO.label,
+                options = streamFormats.map { it.second },
+                isTv = isTv,
+                onSelect = { label ->
+                    val format = streamFormats.find { it.second == label }?.first ?: LiveStreamFormat.AUTO.name
+                    viewModel.updateLiveStreamFormat(format)
+                }
+            )
+
             SettingsSwitch(
                 label = stringResource(R.string.settings_live_reconnect),
                 checked = settings.liveReconnectOnFailure,
@@ -491,7 +572,6 @@ private fun SettingsContent(
             isTv = isTv
         ) {
             ParentalControlSection(
-                parentalControlManager = viewModel.parentalControlManager,
                 isTv = isTv
             )
         }
@@ -542,6 +622,15 @@ private fun SettingsContent(
                 isTv = isTv,
                 onClick = { viewModel.refreshPlaylist() }
             )
+
+            if (catalogRefresh.failed) {
+                Text(
+                    text = stringResource(R.string.catalog_sync_failed),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = IdealPlayerColors.Error,
+                    modifier = Modifier.padding(horizontal = A2Spacing.sm, vertical = A2Spacing.xs)
+                )
+            }
 
             SettingsActionButton(
                 icon = Icons.Filled.SwapHoriz,
@@ -649,6 +738,13 @@ private fun SettingsContent(
             viewModel.clearWatchHistory()
         }
     )
+
+    if (catalogRefresh.isRefreshing) {
+        CatalogSyncDialog(
+            progress = catalogRefresh.progress,
+            onCancel = viewModel::cancelCatalogRefresh
+        )
+    }
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -854,7 +950,7 @@ private fun SettingsConfirmationDialog(
 ) {
     if (!visible) return
 
-    Dialog(
+    A2Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {

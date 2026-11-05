@@ -8,6 +8,8 @@
     <string name="a2_state_on">On</string>
     <string name="a2_state_off">Off</string>
     <string name="a2_state_active">Active</string>
+    <string name="a2_state_credentials_required">Re-enter details</string>
+    <string name="a2_credentials_required_state">Source credentials must be entered again</string>
     <string name="a2_state_inactive">Inactive</string>
     <string name="a2_selected_playlist_state">Selected playlist</string>
     <string name="a2_action_new">New</string>

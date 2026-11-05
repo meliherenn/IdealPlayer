@@ -5,172 +5,153 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import dagger.hilt.android.qualifiers.ApplicationContext
-import timber.log.Timber
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
-/**
- * Parental Control manager using EncryptedSharedPreferences.
- *
- * Features:
- * - PIN setup and verification (4-digit)
- * - Per-category whitelist (child-safe categories)
- * - Child lock mode toggle
- * - PIN hash stored encrypted via AndroidKeyStore / EncryptedSharedPreferences
- */
-@Singleton
-class ParentalControlManager @Inject constructor(
-    @ApplicationContext private val context: Context
+data class ParentalAccessState(
+    val ready: Boolean = false,
+    val isPinSet: Boolean = false,
+    val enabled: Boolean = true,
+    val allowedCategories: Set<String> = emptySet()
 ) {
+    fun allows(category: String): Boolean = ready &&
+        (!enabled || (category.isNotBlank() && normalizeCategory(category) in allowedCategories))
+}
+
+internal fun normalizeCategory(category: String): String = category.trim().lowercase(Locale.ROOT)
+
+/** All administration requires a short-lived, in-memory grant issued by this manager. */
+@Singleton
+class ParentalControlManager internal constructor(
+    private val preferences: () -> SharedPreferences,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val monotonicClock: () -> Long = { System.nanoTime() / 1_000_000L }
+) {
+    @Inject constructor(@ApplicationContext context: Context) : this({
+        val key = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
+        EncryptedSharedPreferences.create(
+            context, "idealplayer_parental_control", key,
+            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+        )
+    })
+
+    class Authorization internal constructor(internal val issuedAt: Long)
+
+    private val prefs by lazy(preferences)
+    private val mutex = Mutex()
+    private var currentAuthorization: Authorization? = null
+
+    val state: Flow<ParentalAccessState> = callbackFlow {
+        val storage = runCatching { prefs }.getOrNull()
+        if (storage == null) {
+            trySend(Unit)
+            awaitClose { }
+        } else {
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> trySend(Unit) }
+            storage.registerOnSharedPreferenceChangeListener(listener)
+            trySend(Unit)
+            awaitClose { storage.unregisterOnSharedPreferenceChangeListener(listener) }
+        }
+    }.map { readState() }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    suspend fun snapshot(): ParentalAccessState = withContext(Dispatchers.IO) { readState() }
+
+    private fun readState(): ParentalAccessState = runCatching {
+        val isPinSet = prefs.getBoolean(KEY_PIN_SET, false)
+        val enabled = prefs.getBoolean(KEY_CHILD_LOCK, false)
+        check(!isPinSet || !prefs.getString(KEY_PIN_HASH, null).isNullOrBlank())
+        check(!enabled || isPinSet)
+        ParentalAccessState(
+            ready = true,
+            isPinSet = isPinSet,
+            enabled = enabled,
+            allowedCategories = prefs.all.filter { it.key.startsWith(KEY_WHITELIST_PREFIX) && it.value == true }
+                .keys.map { normalizeCategory(it.removePrefix(KEY_WHITELIST_PREFIX)) }.toSet()
+        )
+    }.getOrDefault(ParentalAccessState())
+
+    suspend fun authorize(pin: String): Authorization? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            currentAuthorization = null
+            val state = readState()
+            if (!state.ready || !state.isPinSet || prefs.getLong(KEY_LOCKED_UNTIL, 0) > clock()) return@withLock null
+            val hash = prefs.getString(KEY_PIN_HASH, null) ?: return@withLock null
+            if (pin.length != 4 || pin.any { it !in '0'..'9' } || !PinHasher.verify(pin, hash)) {
+                val attempts = prefs.getInt(KEY_FAILED_ATTEMPTS, 0) + 1
+                prefs.edit().putInt(KEY_FAILED_ATTEMPTS, if (attempts >= 5) 0 else attempts)
+                    .putLong(KEY_LOCKED_UNTIL, if (attempts >= 5) clock() + 30_000 else 0).commit()
+                return@withLock null
+            }
+            val editor = prefs.edit().remove(KEY_FAILED_ATTEMPTS).remove(KEY_LOCKED_UNTIL)
+            if (PinHasher.needsRehash(hash)) editor.putString(KEY_PIN_HASH, PinHasher.hash(pin))
+            if (!editor.commit()) return@withLock null
+            Authorization(monotonicClock()).also { currentAuthorization = it }
+        }
+    }
+
+    suspend fun setPin(pin: String, authorization: Authorization? = null): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val state = readState()
+            if (!state.ready || (state.isPinSet && !authorized(authorization)) ||
+                pin.length != 4 || pin.any { it !in '0'..'9' }
+            ) return@withLock false
+            val saved = prefs.edit().putString(KEY_PIN_HASH, PinHasher.hash(pin)).putBoolean(KEY_PIN_SET, true)
+                .remove(KEY_FAILED_ATTEMPTS).remove(KEY_LOCKED_UNTIL).commit()
+            currentAuthorization = null
+            saved
+        }
+    }
+
+    suspend fun setChildLock(enabled: Boolean, authorization: Authorization?): Boolean = edit(authorization) {
+        putBoolean(KEY_CHILD_LOCK, enabled)
+    }
+
+    suspend fun setCategoryAllowed(category: String, allowed: Boolean, authorization: Authorization?): Boolean =
+        edit(authorization) {
+            val key = KEY_WHITELIST_PREFIX + normalizeCategory(category)
+            if (allowed && category.isNotBlank()) putBoolean(key, true) else remove(key)
+        }
+
+    suspend fun clearPin(authorization: Authorization?): Boolean = edit(authorization) {
+        remove(KEY_PIN_HASH).putBoolean(KEY_PIN_SET, false).putBoolean(KEY_CHILD_LOCK, false)
+            .remove(KEY_FAILED_ATTEMPTS).remove(KEY_LOCKED_UNTIL)
+        prefs.all.keys.filter { it.startsWith(KEY_WHITELIST_PREFIX) }.forEach(::remove)
+        currentAuthorization = null
+    }
+
+    suspend fun revokeAuthorization() = withContext(Dispatchers.IO) {
+        mutex.withLock { currentAuthorization = null }
+    }
+
+    private suspend fun edit(authorization: Authorization?, action: SharedPreferences.Editor.() -> Unit): Boolean =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                if (!readState().ready || !authorized(authorization)) return@withLock false
+                prefs.edit().apply(action).commit()
+            }
+        }
+
+    private fun authorized(grant: Authorization?): Boolean = grant != null && grant === currentAuthorization &&
+        monotonicClock() - grant.issuedAt in 0 until 300_000L
+
     private companion object {
-        const val PREFS_NAME = "idealplayer_parental_control"
         const val KEY_PIN_HASH = "pin_hash"
+        const val KEY_PIN_SET = "pin_set"
         const val KEY_CHILD_LOCK = "child_lock_enabled"
         const val KEY_WHITELIST_PREFIX = "whitelist_"
-        const val KEY_PIN_SET = "pin_set"
         const val KEY_FAILED_ATTEMPTS = "failed_attempts"
         const val KEY_LOCKED_UNTIL = "locked_until"
-        const val MAX_FAILED_ATTEMPTS = 5
-        const val LOCKOUT_MS = 30_000L
-    }
-
-    private val prefs: SharedPreferences by lazy {
-        try {
-            val masterKey = MasterKey.Builder(context)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            EncryptedSharedPreferences.create(
-                context,
-                PREFS_NAME,
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-            )
-        } catch (e: Exception) {
-            Timber.e(e, "EncryptedSharedPreferences init failed")
-            throw IllegalStateException("Secure parental control storage is unavailable", e)
-        }
-    }
-
-    /**
-     * Returns true if a PIN has been set.
-     */
-    val isPinSet: Boolean
-        get() = prefs.getBoolean(KEY_PIN_SET, false)
-
-    /**
-     * Returns true if child lock is currently active.
-     */
-    val isChildLockEnabled: Boolean
-        get() = prefs.getBoolean(KEY_CHILD_LOCK, false)
-
-    /**
-     * Set a new 4-digit PIN. Stores a salted PBKDF2 hash.
-     * Returns false if PIN format is invalid.
-     */
-    fun setPin(pin: String): Boolean {
-        if (pin.length != 4 || !pin.all { it.isDigit() }) return false
-        prefs.edit()
-            .putString(KEY_PIN_HASH, PinHasher.hash(pin))
-            .putBoolean(KEY_PIN_SET, true)
-            .remove(KEY_FAILED_ATTEMPTS)
-            .remove(KEY_LOCKED_UNTIL)
-            .apply()
-        Timber.d("ParentalControl: PIN set")
-        return true
-    }
-
-    /**
-     * Verify the given PIN. Returns true if it matches.
-     */
-    fun verifyPin(pin: String): Boolean {
-        if (!isPinSet) return false
-        val now = System.currentTimeMillis()
-        if (prefs.getLong(KEY_LOCKED_UNTIL, 0L) > now) return false
-
-        val storedHash = prefs.getString(KEY_PIN_HASH, null) ?: return false
-        val verified = PinHasher.verify(pin, storedHash)
-
-        if (verified) {
-            prefs.edit()
-                .remove(KEY_FAILED_ATTEMPTS)
-                .remove(KEY_LOCKED_UNTIL)
-                .apply()
-
-            if (PinHasher.needsRehash(storedHash)) {
-                prefs.edit().putString(KEY_PIN_HASH, PinHasher.hash(pin)).apply()
-            }
-            return true
-        }
-
-        recordFailedAttempt(now)
-        return false
-    }
-
-    /**
-     * Enable or disable child lock mode.
-     * Requires PIN verification — call [verifyPin] before.
-     */
-    fun setChildLock(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_CHILD_LOCK, enabled).apply()
-        Timber.d("ParentalControl: child lock = $enabled")
-    }
-
-    /**
-     * Add a category to the whitelist (allowed in child lock mode).
-     */
-    fun addToWhitelist(categoryName: String) {
-        prefs.edit().putBoolean("$KEY_WHITELIST_PREFIX${categoryName.lowercase()}", true).apply()
-    }
-
-    /**
-     * Remove a category from the whitelist.
-     */
-    fun removeFromWhitelist(categoryName: String) {
-        prefs.edit().remove("$KEY_WHITELIST_PREFIX${categoryName.lowercase()}").apply()
-    }
-
-    /**
-     * Check if a category is allowed in child lock mode.
-     */
-    fun isCategoryAllowed(categoryName: String): Boolean {
-        if (!isChildLockEnabled) return true
-        return prefs.getBoolean("$KEY_WHITELIST_PREFIX${categoryName.lowercase()}", false)
-    }
-
-    /**
-     * Returns all whitelisted category names.
-     */
-    fun getWhitelistedCategories(): Set<String> {
-        return prefs.all
-            .filter { it.key.startsWith(KEY_WHITELIST_PREFIX) && it.value == true }
-            .map { it.key.removePrefix(KEY_WHITELIST_PREFIX) }
-            .toSet()
-    }
-
-    /**
-     * Clear PIN and disable child lock.
-     */
-    fun clearPin() {
-        prefs.edit()
-            .remove(KEY_PIN_HASH)
-            .putBoolean(KEY_PIN_SET, false)
-            .putBoolean(KEY_CHILD_LOCK, false)
-            .remove(KEY_FAILED_ATTEMPTS)
-            .remove(KEY_LOCKED_UNTIL)
-            .apply()
-        Timber.d("ParentalControl: PIN cleared")
-    }
-
-    private fun recordFailedAttempt(now: Long) {
-        val failedAttempts = prefs.getInt(KEY_FAILED_ATTEMPTS, 0) + 1
-        prefs.edit().apply {
-            if (failedAttempts >= MAX_FAILED_ATTEMPTS) {
-                putInt(KEY_FAILED_ATTEMPTS, 0)
-                putLong(KEY_LOCKED_UNTIL, now + LOCKOUT_MS)
-            } else {
-                putInt(KEY_FAILED_ATTEMPTS, failedAttempts)
-            }
-        }.apply()
     }
 }

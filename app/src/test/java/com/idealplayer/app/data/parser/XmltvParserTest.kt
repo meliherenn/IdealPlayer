@@ -3,8 +3,10 @@ package com.idealplayer.app.data.parser
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.test.runTest
 import org.junit.Before
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.ByteArrayInputStream
+import kotlinx.coroutines.runBlocking
 
 class XmltvParserTest {
 
@@ -158,6 +160,64 @@ class XmltvParserTest {
         val xml = """<?xml version="1.0"?><tv></tv>"""
         val programs = parser.parse(xmlStream(xml))
         assertThat(programs).isEmpty()
+    }
+
+    @Test
+    fun `duplicate programmes are retained only once`() = runTest {
+        val duplicate = """
+            <?xml version="1.0"?>
+            <tv>
+                <programme start="20260419090000 +0000" stop="20260419100000 +0000" channel="ch1">
+                    <title>Repeated</title>
+                </programme>
+                <programme start="20260419090000 +0000" stop="20260419100000 +0000" channel="ch1">
+                    <title>Repeated</title>
+                </programme>
+            </tv>
+        """.trimIndent()
+
+        assertThat(parser.parse(xmlStream(duplicate))).hasSize(1)
+    }
+
+    @Test
+    fun `programme count above configured limit fails closed`() {
+        val xml = """
+            <?xml version="1.0"?>
+            <tv>
+                <programme start="20260419090000 +0000" stop="20260419100000 +0000" channel="ch1"><title>One</title></programme>
+                <programme start="20260419100000 +0000" stop="20260419110000 +0000" channel="ch1"><title>Two</title></programme>
+            </tv>
+        """.trimIndent()
+
+        assertThrows(XmltvParseLimitExceededException::class.java) {
+            runBlocking {
+                parser.parseDocument(
+                    inputStream = xmlStream(xml),
+                    channelIdMap = null,
+                    limits = XmltvParserLimits(maxPrograms = 1)
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `oversized text is truncated without dropping valid programme`() = runTest {
+        val xml = """
+            <?xml version="1.0"?>
+            <tv>
+                <programme start="20260419090000 +0000" stop="20260419100000 +0000" channel="ch1">
+                    <title>${"Long title".repeat(10)}</title>
+                </programme>
+            </tv>
+        """.trimIndent()
+
+        val parsed = parser.parseDocument(
+            inputStream = xmlStream(xml),
+            channelIdMap = null,
+            limits = XmltvParserLimits(maxTextChars = 12)
+        )
+
+        assertThat(parsed.programs.single().title).hasLength(12)
     }
 
     @Test

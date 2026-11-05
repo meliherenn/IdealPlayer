@@ -8,10 +8,51 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.idealplayer.app.core.designsystem.theme.A2Motion
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
+
+/** Lazy/scrollable containers already own a focus group. An extra group hides their children. */
+internal fun Modifier.tvRememberedScrollFocus(): Modifier = focusRestorer()
+
+/** Stable focus keys shared by TV screens, overlays and asynchronously refreshed lists. */
+@Immutable
+data class TvFocusContract(
+    val initialFocusKey: String,
+    val restoreFocusKey: String? = null,
+    val backTargetKey: String? = null,
+    val exitDirections: Set<TvFocusDirection> = emptySet()
+) {
+    init {
+        require(initialFocusKey.isNotBlank())
+        require(restoreFocusKey == null || restoreFocusKey.isNotBlank())
+        require(backTargetKey == null || backTargetKey.isNotBlank())
+    }
+}
+
+enum class TvFocusDirection {
+    UP,
+    DOWN,
+    LEFT,
+    RIGHT
+}
+
+/** Resolves focus after list replacement without returning a removed or disabled key. */
+internal fun resolveTvFocusTarget(
+    contract: TvFocusContract,
+    enabledKeys: Set<String>,
+    rememberedKey: String?,
+    firstEnabledKey: String? = null
+): String? = listOfNotNull(
+    rememberedKey,
+    contract.restoreFocusKey,
+    contract.initialFocusKey,
+    firstEnabledKey,
+    contract.backTargetKey
+).firstOrNull(enabledKeys::contains)
 
 @Immutable
 data class TvFocusVisualState(

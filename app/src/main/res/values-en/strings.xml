@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="guide_sync_failed">Guide refresh failed. Saved programs remain available; you can try again.</string>
     <string name="app_name">IdealPlayer</string>
     <string name="add_playlist">Add Playlist</string>
     <string name="playlist_name">Playlist Name</string>
@@ -10,11 +11,28 @@
     <string name="test_connection">Test Connection</string>
     <string name="save">Save</string>
     <string name="cancel">Cancel</string>
+    <string name="catalog_sync_progress">Catalog synchronization progress</string>
+    <string name="catalog_sync_preparing">Preparing source…</string>
+    <string name="catalog_sync_loading_source">Downloading and parsing catalog…</string>
+    <string name="catalog_sync_persisting">Saving catalog safely…</string>
+    <plurals name="catalog_sync_persisting_items">
+        <item quantity="one">Saving catalog: %1$d / %2$d item</item>
+        <item quantity="other">Saving catalog: %1$d / %2$d items</item>
+    </plurals>
+    <string name="catalog_sync_items_value">%1$d / %2$d</string>
+    <string name="catalog_sync_finalizing">Verifying content counts and state…</string>
+    <string name="catalog_sync_scheduling_epg">Scheduling EPG refresh…</string>
+    <string name="catalog_sync_completed">Catalog is ready.</string>
+    <string name="catalog_sync_failed">The catalog could not be refreshed. Existing content remains available.</string>
     <string name="delete">Delete</string>
     <string name="edit">Edit</string>
     <string name="home">Home</string>
     <string name="search">Search</string>
-    <string name="catalog_item_count">%1$d items</string>
+    <string name="catalog_sort_description">Sort: %1$s</string>
+    <string name="catalog_sort_heading">Sort order</string>
+    <string name="catalog_sort_title">A to Z</string>
+    <string name="catalog_sort_rating">TMDB rating</string>
+    <string name="catalog_sort_recent">Recently added</string>
     <string name="live_tv">Live TV</string>
     <string name="movies">Movies</string>
     <string name="series">Series</string>
@@ -60,9 +78,7 @@
     <string name="playback_speed">Playback Speed</string>
     <string name="aspect_ratio">Aspect Ratio</string>
     <string name="seek_interval">Seek Interval</string>
-    <string name="seek_backward_feedback">Back %1$d sec</string>
-    <string name="seek_forward_feedback">Forward %1$d sec</string>
-    <string name="tv_seek_controls_hint">Back %1$d sec • Left/Right • Forward %2$d sec</string>
+    <string name="tv_seek_controls_hint">%1$s • Left/Right • %2$s</string>
     <string name="player_exit">Exit</string>
     <string name="player_close">Close</string>
     <string name="player_back">Back</string>
@@ -76,8 +92,6 @@
     <string name="player_content_series">SERIES</string>
     <string name="player_next_program">Next: %1$s</string>
     <string name="player_now_program">Now • %1$s</string>
-    <string name="seek_backward_short">Back %1$d sec</string>
-    <string name="seek_forward_short">Forward %1$d sec</string>
     <string name="player_playing_feedback">Playing</string>
     <string name="player_paused_feedback">Paused</string>
     <string name="player_sleep_timer">Sleep Timer</string>
@@ -86,7 +100,6 @@
     <string name="player_switching_channel">Switching channel</string>
     <string name="player_sleep_timer_badge">Timer • %1$s</string>
     <string name="player_sleep_timer_remaining">Remaining: %1$s</string>
-    <string name="player_minutes">%1$d minutes</string>
     <string name="player_aspect_auto">Auto</string>
     <string name="player_aspect_fit">Fit to Screen</string>
     <string name="player_aspect_fill">Fill Screen</string>
@@ -139,16 +152,6 @@
     <string name="auto_play_next">Auto-play Next Episode</string>
     <string name="open_last_playlist">Open Last Playlist on Start</string>
     <string name="app_version">App Version</string>
-    <string name="update_available_title">New version available</string>
-    <string name="update_required_title">Update required</string>
-    <string name="update_default_message">A new IdealPlayer version is ready.</string>
-    <string name="update_current_version">Current: %1$s</string>
-    <string name="update_target_version">New: %1$s</string>
-    <string name="update_now">Update</string>
-    <string name="update_later">Later</string>
-    <string name="update_downloading">Downloading: %1$d%%</string>
-    <string name="update_install_permission_message">To continue, allow this app to install APKs in the system screen that opened, then return here.</string>
-    <string name="update_retry_install">Open Installer</string>
     <string name="resume_playback">Resume from where you left off?</string>
     <string name="resume">Resume</string>
     <string name="start_over">Start Over</string>
@@ -232,6 +235,12 @@
 
     <string name="setting_display_mode">Display Mode</string>
     <string name="setting_video_quality">Video Quality</string>
+    <string name="setting_frame_rate_matching">Frame-rate matching</string>
+    <string name="frame_rate_matching_auto">Auto</string>
+    <string name="frame_rate_matching_off">Off</string>
+    <string name="frame_rate_matching_always">Always</string>
+    <string name="voice_search">Voice search</string>
+    <string name="voice_search_description">Open system voice search</string>
     <string name="setting_playback_speed">Playback Speed</string>
     <string name="setting_audio_track">Audio Track</string>
     <string name="setting_subtitles">Subtitles</string>
@@ -258,6 +267,7 @@
     <string name="copy_playback_diagnostics">Copy Diagnostics Report</string>
     <string name="playback_diagnostics_copied">Diagnostics report copied</string>
     <string name="settings_live_latency">Live Stream Latency</string>
+    <string name="settings_live_stream_format">Preferred Live Stream Format</string>
     <string name="settings_live_reconnect">Auto-reconnect on Error</string>
     <string name="settings_remember_channel">Remember Last Channel</string>
     <string name="settings_start_fullscreen">Start Fullscreen</string>
@@ -289,4 +299,42 @@
         <item quantity="one">%1$d category</item>
         <item quantity="other">%1$d categories</item>
     </plurals>
+    <string name="a2_parental_storage_unavailable">Parental controls are unavailable. Content is locked until secure settings can be read.</string>
+    <string name="a2_parental_auth_required">Authorization expired or settings could not be saved. Close this dialog and verify your current PIN again.</string>
+    <string name="a2_verify_pin_admin">Verify current PIN</string>
+    <string name="guide_last_success">Last successful update: %1$s</string>
+    <string name="guide_never_synced">No successful guide update yet</string>
+    <string name="refresh_episodes">Refresh episodes</string>
+    <plurals name="catalog_item_count">
+        <item quantity="one">%1$d item</item>
+        <item quantity="other">%1$d items</item>
+    </plurals>
+    <plurals name="seek_backward_feedback">
+        <item quantity="one">Back %1$d second</item>
+        <item quantity="other">Back %1$d seconds</item>
+    </plurals>
+    <plurals name="seek_forward_feedback">
+        <item quantity="one">Forward %1$d second</item>
+        <item quantity="other">Forward %1$d seconds</item>
+    </plurals>
+    <plurals name="seek_backward_short">
+        <item quantity="one">Back %1$d second</item>
+        <item quantity="other">Back %1$d seconds</item>
+    </plurals>
+    <plurals name="seek_forward_short">
+        <item quantity="one">Forward %1$d second</item>
+        <item quantity="other">Forward %1$d seconds</item>
+    </plurals>
+    <plurals name="player_minutes">
+        <item quantity="one">%1$d minute</item>
+        <item quantity="other">%1$d minutes</item>
+    </plurals>
+    <string name="error_playlist_add">Could not add the playlist. Check its details and try again.</string>
+    <string name="error_playlist_edit">Could not update the playlist. Try again.</string>
+    <string name="error_playlist_unavailable">This playlist is no longer available.</string>
+    <string name="error_source_unreadable">Source details could not be read. Edit the playlist and enter them again.</string>
+    <string name="error_episodes_load">Episodes could not be refreshed. Try again.</string>
+    <string name="playlists_overview">Your active source, content counts and quick actions in one place.</string>
+    <string name="player_audio_description">Audio description</string>
+    <string name="player_expand_fullscreen">Open fullscreen</string>
 </resources>

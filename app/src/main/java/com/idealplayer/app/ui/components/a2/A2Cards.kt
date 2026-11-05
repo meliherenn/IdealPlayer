@@ -38,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -158,7 +159,7 @@ private fun A2ContentCardImpl(
     val isRow = kind == A2ContentCardKind.Channel ||
         kind == A2ContentCardKind.Playlist ||
         kind == A2ContentCardKind.Category
-    val container by animateColorAsState(
+    val container = animateColorAsState(
         targetValue = when {
             focused -> IdealPlayerColors.SurfaceFocus
             selected -> IdealPlayerColors.SurfaceSelected
@@ -167,7 +168,7 @@ private fun A2ContentCardImpl(
         animationSpec = tween(A2Motion.FastMillis),
         label = "a2ContentCardContainer"
     )
-    val scale by animateFloatAsState(
+    val scale = animateFloatAsState(
         targetValue = when {
             pressed -> 0.98f
             focused -> A2Motion.FocusScale
@@ -176,7 +177,7 @@ private fun A2ContentCardImpl(
         animationSpec = tween(A2Motion.FastMillis),
         label = "a2ContentCardScale"
     )
-    val alpha by animateFloatAsState(
+    val alpha = animateFloatAsState(
         targetValue = when {
             !enabled -> A2Motion.DisabledAlpha
             pressed -> A2Motion.PressedAlpha
@@ -190,9 +191,9 @@ private fun A2ContentCardImpl(
     val cardModifier = modifier
         .defaultMinSize(minWidth = dimens.touchTargetMin, minHeight = dimens.touchTargetMin)
         .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-            this.alpha = alpha
+            scaleX = scale.value
+            scaleY = scale.value
+            this.alpha = alpha.value
         }
         .then(
             if (focused && dimens.touchTargetMin < 56.dp) {
@@ -207,7 +208,7 @@ private fun A2ContentCardImpl(
             }
         )
         .clip(A2Shape.medium)
-        .background(container)
+        .drawBehind { drawRect(container.value) }
         .border(
             width = when {
                 focused -> dimens.focusBorderWidth

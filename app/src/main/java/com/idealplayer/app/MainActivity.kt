@@ -2,6 +2,7 @@ package com.idealplayer.app
 
 import android.app.PictureInPictureParams
 import android.content.pm.PackageManager
+import android.content.pm.ActivityInfo
 import android.graphics.Rect
 import android.os.Build
 import android.content.res.Configuration
@@ -15,6 +16,7 @@ import androidx.core.os.LocaleListCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.lifecycleScope
 import com.idealplayer.app.core.common.DeviceUtils
+import com.idealplayer.app.core.common.PlaybackWindowPolicy
 import com.idealplayer.app.core.datastore.SettingsDataStore
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerTheme
 import com.idealplayer.app.core.worker.CatalogRefreshWorker
@@ -28,7 +30,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
-class MainActivity : AppCompatActivity() {
+open class MainActivity : AppCompatActivity() {
 
     @Inject
     lateinit var settingsDataStore: SettingsDataStore
@@ -49,6 +51,9 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        if (BuildConfig.COMPOSITION_METRICS_ENABLED) {
+            com.idealplayer.app.core.common.LiveNavigationProbe.bind(this)
+        }
         enableEdgeToEdge()
 
         lifecycleScope.launch {
@@ -62,6 +67,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         val deviceUiMode = DeviceUtils.resolveUiMode(this)
+        if (PlaybackWindowPolicy.shouldLockLandscape(deviceUiMode.isTv)) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        }
 
         setContent {
             IdealPlayerTheme(isTv = deviceUiMode.isTv) {
@@ -83,10 +91,11 @@ class MainActivity : AppCompatActivity() {
      */
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (
-            isPlayerScreenActive &&
-            !DeviceUtils.resolveUiMode(this).isTv &&
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+        if (PlaybackWindowPolicy.shouldEnterPictureInPictureOnUserLeave(
+                isPlayerScreenActive = isPlayerScreenActive,
+                isTv = DeviceUtils.resolveUiMode(this).isTv,
+                sdkInt = Build.VERSION.SDK_INT
+            )
         ) {
             enterPipMode()
         }
@@ -121,8 +130,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun supportsPictureInPicture(): Boolean =
-        packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) &&
-            !DeviceUtils.resolveUiMode(this).isTv
+        PlaybackWindowPolicy.supportsPictureInPicture(
+            hasPictureInPictureFeature = packageManager.hasSystemFeature(
+                PackageManager.FEATURE_PICTURE_IN_PICTURE
+            ),
+            isTv = DeviceUtils.resolveUiMode(this).isTv
+        )
 
     override fun onPictureInPictureModeChanged(
         isInPictureInPictureMode: Boolean,

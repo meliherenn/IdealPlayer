@@ -6,11 +6,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.rememberNavController
-import com.idealplayer.app.BuildConfig
 import com.idealplayer.app.core.common.DeviceUiMode
+import com.idealplayer.app.core.model.ContentType
+import com.idealplayer.app.core.model.CatchupWindow
 import com.idealplayer.app.ui.navigation.mobile.MobileNavGraph
 import com.idealplayer.app.ui.navigation.tv.TvNavGraph
-import com.idealplayer.app.ui.update.AppUpdateHost
 
 object Routes {
     const val PLAYLISTS = "playlists"
@@ -25,22 +25,21 @@ object Routes {
     const val FAVORITES = "favorites"
     const val SETTINGS = "settings"
     const val EXIT = "exit"
-    const val PLAYER = "player?url={url}&title={title}&contentId={contentId}&contentType={contentType}&startPos={startPos}&group={group}"
+    const val PLAYER = "player/{contentId}/{contentType}?startPos={startPos}&catchupStart={catchupStart}&catchupEnd={catchupEnd}"
     const val DETAIL = "detail/{contentId}/{contentType}"
 
-    fun player(
-        url: String,
-        title: String = "",
-        contentId: Long = 0,
-        contentType: String = "",
-        startPos: Long = 0,
-        group: String = ""
-    ): String {
-        val encodedUrl = java.net.URLEncoder.encode(url, "UTF-8")
-        val encodedTitle = java.net.URLEncoder.encode(title, "UTF-8")
-        val encodedGroup = java.net.URLEncoder.encode(group, "UTF-8")
-        return "player?url=$encodedUrl&title=$encodedTitle&contentId=$contentId&contentType=$contentType&startPos=$startPos&group=$encodedGroup"
-    }
+    fun player(destination: PlaybackDestination): String =
+        "player/${destination.contentId}/${destination.contentType.name}" +
+            "?startPos=${destination.startPosition.coerceAtLeast(0L)}" +
+            (destination.catchup?.let { "&catchupStart=${it.startTimeMs}&catchupEnd=${it.endTimeMs}" }.orEmpty())
+
+    fun player(contentId: Long, contentType: String, startPos: Long = 0L): String = player(
+        PlaybackDestination(
+            contentId = contentId,
+            contentType = ContentType.valueOf(contentType.uppercase()),
+            startPosition = startPos
+        )
+    )
 
     fun detail(contentId: Long, contentType: String): String = "detail/$contentId/$contentType"
 
@@ -69,6 +68,20 @@ object Routes {
     )
 }
 
+data class PlaybackDestination(
+    val contentId: Long,
+    val contentType: ContentType,
+    val startPosition: Long = 0L,
+    val groupId: Long? = null,
+    val catchup: CatchupWindow? = null
+) {
+    init {
+        require(contentId > 0L) { "PlaybackDestination requires a persisted content id" }
+        require(startPosition >= 0L) { "PlaybackDestination start position cannot be negative" }
+        require(catchup == null || contentType == ContentType.LIVE) { "Catchup requires a stored channel" }
+    }
+}
+
 @Composable
 fun IdealPlayerNavHost(
     deviceUiMode: DeviceUiMode,
@@ -79,9 +92,6 @@ fun IdealPlayerNavHost(
             TvNavGraph(navController = navController)
         } else {
             MobileNavGraph(navController = navController)
-        }
-        if (BuildConfig.SELF_HOSTED_UPDATES_ENABLED) {
-            AppUpdateHost(isTv = deviceUiMode.isTv)
         }
     }
 }

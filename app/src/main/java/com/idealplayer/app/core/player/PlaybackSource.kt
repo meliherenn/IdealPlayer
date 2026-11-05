@@ -8,10 +8,13 @@ import java.util.Locale
 
 private const val DEFAULT_PLAYBACK_USER_AGENT = "IdealPlayer/Android"
 private const val MAX_PLAYBACK_HEADERS = 32
+private const val MAX_PLAYBACK_SUBTITLES = 16
+private const val SUBTITLE_PARAM_PREFIX = "Subtitle-Url"
 
 data class PlaybackSource(
     val url: String,
-    val headers: Map<String, String> = emptyMap()
+    val headers: Map<String, String> = emptyMap(),
+    val subtitleUrls: List<String> = emptyList()
 ) {
     val userAgent: String
         get() = headers["User-Agent"] ?: DEFAULT_PLAYBACK_USER_AGENT
@@ -36,36 +39,76 @@ fun parsePlaybackSource(rawValue: String): PlaybackSource {
         return PlaybackSource(url = trimmed)
     }
 
-    val headers = encodedHeaders
+    val headers = LinkedHashMap<String, String>()
+    val subtitleUrls = ArrayList<String>()
+    encodedHeaders
         .split('&')
-        .asSequence()
-        .mapNotNull(::parseHeaderEntry)
-        .take(MAX_PLAYBACK_HEADERS)
-        .toMap(LinkedHashMap())
+        .forEach { entry ->
+            val separator = entry.indexOf('=')
+            if (separator <= 0) return@forEach
+            val rawName = decodeHeaderComponent(entry.substring(0, separator)).trim()
+            val rawValuePart = decodeHeaderComponent(entry.substring(separator + 1)).trim()
+            if (isSubtitleParameterName(rawName)) {
+                sanitizeSubtitleUrl(rawValuePart)?.let { safeSub ->
+                    if (subtitleUrls.size < MAX_PLAYBACK_SUBTITLES && safeSub !in subtitleUrls) {
+                        subtitleUrls += safeSub
+                    }
+                }
+            } else if (headers.size < MAX_PLAYBACK_HEADERS) {
+                sanitizeHeader(rawName, rawValuePart)?.let { (safeName, safeValue) ->
+                    headers[safeName] = safeValue
+                }
+            }
+        }
 
-    return if (headers.isEmpty()) {
+    return if (headers.isEmpty() && subtitleUrls.isEmpty()) {
         PlaybackSource(url = trimmed)
     } else {
         PlaybackSource(
             url = trimmed.substring(0, separatorIndex).trim(),
-            headers = headers
+            headers = headers,
+            subtitleUrls = subtitleUrls
         )
     }
 }
 
-fun withPlaybackHeaders(rawUrl: String, additionalHeaders: Map<String, String>): String {
+fun withPlaybackHeaders(
+    rawUrl: String,
+    additionalHeaders: Map<String, String>,
+    additionalSubtitles: List<String> = emptyList()
+): String {
     val source = parsePlaybackSource(rawUrl)
     val mergedHeaders = LinkedHashMap(source.headers)
+    val mergedSubtitles = ArrayList(source.subtitleUrls)
     additionalHeaders.forEach { (name, value) ->
-        sanitizeHeader(name, value)?.let { (safeName, safeValue) ->
-            mergedHeaders[safeName] = safeValue
+        if (isSubtitleParameterName(name.trim())) {
+            sanitizeSubtitleUrl(value.trim())?.let { safeSub ->
+                if (mergedSubtitles.size < MAX_PLAYBACK_SUBTITLES && safeSub !in mergedSubtitles) {
+                    mergedSubtitles += safeSub
+                }
+            }
+        } else {
+            sanitizeHeader(name, value)?.let { (safeName, safeValue) ->
+                mergedHeaders[safeName] = safeValue
+            }
         }
     }
-    if (mergedHeaders.isEmpty()) return source.url
+    additionalSubtitles.forEach { subUrl ->
+        sanitizeSubtitleUrl(subUrl.trim())?.let { safeSub ->
+            if (mergedSubtitles.size < MAX_PLAYBACK_SUBTITLES && safeSub !in mergedSubtitles) {
+                mergedSubtitles += safeSub
+            }
+        }
+    }
+    if (mergedHeaders.isEmpty() && mergedSubtitles.isEmpty()) return source.url
 
-    val encoded = mergedHeaders.entries.joinToString("&") { (name, value) ->
+    val headerParts = mergedHeaders.entries.map { (name, value) ->
         "${encodeHeaderComponent(name)}=${encodeHeaderComponent(value)}"
     }
+    val subtitleParts = mergedSubtitles.map { subUrl ->
+        "${encodeHeaderComponent(SUBTITLE_PARAM_PREFIX)}=${encodeHeaderComponent(subUrl)}"
+    }
+    val encoded = (headerParts + subtitleParts).joinToString("&")
     return "${source.url}|$encoded"
 }
 
@@ -91,12 +134,18 @@ fun playbackSourceSummary(rawUrl: String): Pair<String, String> {
     return scheme to hostFingerprint
 }
 
-private fun parseHeaderEntry(entry: String): Pair<String, String>? {
-    val separatorIndex = entry.indexOf('=')
-    if (separatorIndex <= 0) return null
-    val name = decodeHeaderComponent(entry.substring(0, separatorIndex))
-    val value = decodeHeaderComponent(entry.substring(separatorIndex + 1))
-    return sanitizeHeader(name, value)
+private fun isSubtitleParameterName(name: String): Boolean {
+    return when (name.lowercase(Locale.ROOT)) {
+        "subtitle-url", "subtitle", "subtitles", "sub-file", "tvg-subtitles", "sub-url" -> true
+        else -> false
+    }
+}
+
+private fun sanitizeSubtitleUrl(rawUrl: String): String? {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isBlank() || trimmed.any { it.isWhitespace() || it in "<>\"\r\n" }) return null
+    val scheme = trimmed.substringBefore("://", "").lowercase(Locale.ROOT)
+    return if (scheme in setOf("http", "https")) trimmed else null
 }
 
 private fun sanitizeHeader(name: String, value: String): Pair<String, String>? {

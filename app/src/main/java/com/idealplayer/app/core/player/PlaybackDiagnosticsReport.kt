@@ -14,6 +14,7 @@ fun buildPlaybackDiagnosticsReport(
         .joinToString(",")
         .ifBlank { "none" }
     val recovery = diagnostics.recovery
+    val metrics = diagnostics.metrics
 
     return buildString {
         appendLine("IdealPlayer playback diagnostics")
@@ -30,6 +31,8 @@ fun buildPlaybackDiagnosticsReport(
         appendLine("source=${diagnostics.streamProtocol}:${diagnostics.streamHost}")
         appendLine("requestHeaders=$headers")
         appendLine("autoRecovery=${recovery.automaticFallbackUsed} recovering=${recovery.isRecovering}")
-        append("errorCategory=${recovery.lastErrorCategory.ifBlank { "none" }}")
+        appendLine("startupMs=${metrics.confirmedAfterMs ?: -1} firstFrameMs=${metrics.firstFrameAfterMs ?: -1}")
+        appendLine("zapMs=${metrics.zapAfterMs ?: -1} rebuffers=${metrics.rebufferCount}")
+        append("errorCategory=${metrics.failureCategory.ifBlank { recovery.lastErrorCategory }.ifBlank { "none" }}")
     }
 }

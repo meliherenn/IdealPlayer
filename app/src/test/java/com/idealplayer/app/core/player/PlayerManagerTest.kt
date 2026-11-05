@@ -180,7 +180,7 @@ class PlayerManagerTest {
 
             override fun initialize() {}
             override fun release() {}
-            override fun play(url: String, startPosition: Long, profile: PlaybackProfile) {}
+            override fun play(url: String, startPosition: Long, profile: PlaybackProfile, requestId: Long) {}
             override fun pause() {}
             override fun resume() {}
             override fun stop() {}

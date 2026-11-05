@@ -1,0 +1,38 @@
+{
+  "scope": "Synthetic geometric patterns, no external artwork or content",
+  "generator": "Pillow 13.0.0; horizontal gradient, 32px diagonal stripes, central rectangle",
+  "images": [
+    {
+      "file": "portrait.jpg",
+      "width": 1200,
+      "height": 1800,
+      "mode": "RGB",
+      "bytes": 850528,
+      "sha256": "1952f47e92bd89a00dc9bb0621d59bfb61b3cc89621b927bbc090e960467d9d3"
+    },
+    {
+      "file": "portrait.png",
+      "width": 1200,
+      "height": 1800,
+      "mode": "RGBA",
+      "bytes": 82026,
+      "sha256": "27fc8d7c5e3ffd154f1d0fd2e50e5eaa06a0a08bea1c1f024f0178421be3b574"
+    },
+    {
+      "file": "landscape.jpg",
+      "width": 1920,
+      "height": 1080,
+      "mode": "RGB",
+      "bytes": 1016841,
+      "sha256": "efa75bc11de0c4fdbc308e3c9d1bf10bfc0d7846fe7207c93118cc5d4fb88dd0"
+    },
+    {
+      "file": "small.jpg",
+      "width": 160,
+      "height": 240,
+      "mode": "RGB",
+      "bytes": 19054,
+      "sha256": "8f115efc8eed99babb8d822f5a97c1b2f8443a1aa722ca1d573a2344bf73e5c9"
+    }
+  ]
+}

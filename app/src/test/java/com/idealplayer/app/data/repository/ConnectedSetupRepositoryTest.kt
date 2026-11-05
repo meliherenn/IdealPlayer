@@ -113,7 +113,7 @@ class ConnectedSetupRepositoryTest {
     }
 
     @Test
-    fun `pairing url keeps https bases and encodes query parameters`() {
+    fun `pairing url never controls the companion credential destination`() {
         val url = buildConnectedPairingUrl(
             webBaseUrl = "https://setup.example.com/",
             apiBaseUrl = "https://setup-api.example.com/v1/",
@@ -121,8 +121,13 @@ class ConnectedSetupRepositoryTest {
         )
 
         assertThat(url).isEqualTo(
-            "https://setup.example.com/?code=A7K9Q2BC&api=https%3A%2F%2Fsetup-api.example.com%2Fv1"
+            "https://setup.example.com/?code=A7K9Q2BC"
         )
+    }
+
+    @Test
+    fun `remote setup stays disabled until the authenticated protocol is verified`() {
+        assertThat(com.idealplayer.app.BuildConfig.REMOTE_SETUP_ENABLED).isFalse()
     }
 
     @Test

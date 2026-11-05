@@ -25,12 +25,8 @@ import com.idealplayer.app.ui.mobile.MobileSeriesScreen
 import com.idealplayer.app.ui.mobile.MobileSettingsScreen
 import com.idealplayer.app.ui.navigation.Routes
 import com.idealplayer.app.ui.navigation.startup.StartupRoute
-import java.net.URLDecoder
-import java.nio.charset.StandardCharsets
-import timber.log.Timber
 
 private const val MOBILE_STARTUP = "mobile_startup"
-private const val MOBILE_NAV_LOG_TAG = "MobileNavGraph"
 
 @Composable
 fun MobileNavGraph(
@@ -114,8 +110,8 @@ private fun MobileNavHostContent(
                 onContentClick = { id, type ->
                     navController.navigate(Routes.detail(id, type))
                 },
-                onPlayContent = { url, title, id, type, startPos ->
-                    navController.navigate(Routes.player(url, title, id, type, startPos))
+                onPlayContent = { _, _, id, type, startPos ->
+                    navController.navigate(Routes.player(id, type, startPos))
                 }
             )
         }
@@ -123,16 +119,8 @@ private fun MobileNavHostContent(
         composable(Routes.LIVE_TV) {
             MobileLiveTvScreen(
                 onNavigate = onNavigate,
-                onPlayChannel = { url, title, id, group ->
-                    navController.navigate(
-                        Routes.player(
-                            url = url,
-                            title = title,
-                            contentId = id,
-                            contentType = "LIVE",
-                            group = group.orEmpty()
-                        )
-                    )
+                onPlayChannel = { _, _, id, _ ->
+                    navController.navigate(Routes.player(id, "LIVE"))
                 }
             )
         }
@@ -140,10 +128,8 @@ private fun MobileNavHostContent(
         composable(Routes.TV_GUIDE) {
             MobileTvGuideScreen(
                 onNavigate = onNavigate,
-                onPlayChannel = { url, title, id, group ->
-                    navController.navigate(
-                        Routes.player(url, title, id, "LIVE", group = group)
-                    )
+                onPlayChannel = { destination ->
+                    navController.navigate(Routes.player(destination))
                 }
             )
         }
@@ -172,8 +158,8 @@ private fun MobileNavHostContent(
                 onContentClick = { id, type ->
                     navController.navigate(Routes.detail(id, type))
                 },
-                onPlayContent = { url, title, id, type ->
-                    navController.navigate(Routes.player(url, title, id, type))
+                onPlayContent = { _, _, id, type ->
+                    navController.navigate(Routes.player(id, type))
                 }
             )
         }
@@ -186,16 +172,8 @@ private fun MobileNavHostContent(
                 onSeriesClick = { id ->
                     navController.navigate(Routes.detail(id, "SERIES"))
                 },
-                onPlayChannel = { url, title, id, group ->
-                    navController.navigate(
-                        Routes.player(
-                            url = url,
-                            title = title,
-                            contentId = id,
-                            contentType = "LIVE",
-                            group = group.orEmpty()
-                        )
-                    )
+                onPlayChannel = { _, _, id, _ ->
+                    navController.navigate(Routes.player(id, "LIVE"))
                 }
             )
         }
@@ -222,8 +200,8 @@ private fun MobileNavHostContent(
                 contentId = backStackEntry.arguments?.getLong("contentId") ?: 0L,
                 contentType = backStackEntry.arguments?.getString("contentType").orEmpty(),
                 onBack = { navController.popBackStack() },
-                onPlay = { url, title, id, type, startPos ->
-                    navController.navigate(Routes.player(url, title, id, type, startPos))
+                onPlay = { _, _, id, type, startPos ->
+                    navController.navigate(Routes.player(id, type, startPos))
                 }
             )
         }
@@ -231,37 +209,24 @@ private fun MobileNavHostContent(
         composable(
             route = Routes.PLAYER,
             arguments = listOf(
-                navArgument("url") { type = NavType.StringType; defaultValue = "" },
-                navArgument("title") { type = NavType.StringType; defaultValue = "" },
-                navArgument("contentId") { type = NavType.LongType; defaultValue = 0L },
-                navArgument("contentType") { type = NavType.StringType; defaultValue = "" },
+                navArgument("contentId") { type = NavType.LongType },
+                navArgument("contentType") { type = NavType.StringType },
                 navArgument("startPos") { type = NavType.LongType; defaultValue = 0L },
-                navArgument("group") { type = NavType.StringType; defaultValue = "" }
+                navArgument("catchupStart") { type = NavType.LongType; defaultValue = 0L },
+                navArgument("catchupEnd") { type = NavType.LongType; defaultValue = 0L }
             )
         ) { backStackEntry ->
             MobilePlayerScreen(
-                url = decodeMobileNavArg(backStackEntry.arguments?.getString("url"), "url"),
-                title = decodeMobileNavArg(backStackEntry.arguments?.getString("title"), "title"),
+                url = "",
+                title = "",
                 contentId = backStackEntry.arguments?.getLong("contentId") ?: 0L,
                 contentType = backStackEntry.arguments?.getString("contentType").orEmpty(),
                 startPosition = backStackEntry.arguments?.getLong("startPos") ?: 0L,
-                groupContext = decodeMobileNavArg(backStackEntry.arguments?.getString("group"), "group"),
+                catchupStart = backStackEntry.arguments?.getLong("catchupStart") ?: 0L,
+                catchupEnd = backStackEntry.arguments?.getLong("catchupEnd") ?: 0L,
+                groupContext = "",
                 onBack = { navController.popBackStack() }
             )
         }
-    }
-}
-
-private fun decodeMobileNavArg(value: String?, argumentName: String): String {
-    val rawValue = value.orEmpty()
-    if (rawValue.isBlank()) {
-        return ""
-    }
-
-    return runCatching {
-        URLDecoder.decode(rawValue, StandardCharsets.UTF_8.name())
-    }.getOrElse { error ->
-        Timber.tag(MOBILE_NAV_LOG_TAG).w(error, "Failed to decode mobile nav argument: %s", argumentName)
-        rawValue
     }
 }

@@ -1,10 +1,13 @@
 # Connected IdealPlayer Supabase deployment
 
-Connected IdealPlayer is disabled by default. To enable QR setup in an APK, deploy the included Supabase
-Edge Function and build the app with HTTPS API/web URLs.
+Connected IdealPlayer is disabled by default. The included Supabase Edge Function is also closed while
+the owner-authenticated claim/ACK protocol and independent expiry purge are completed and verified.
+The steps below are a future deployment checklist; HTTPS API/web configuration alone cannot enable QR
+setup in the current source.
 
-This repository intentionally does not commit Supabase project refs, API keys, service-role keys,
-playlist URLs, or provider credentials.
+This repository intentionally does not commit Supabase API keys, service-role keys, playlist URLs, or
+provider credentials. The companion's fixed public Edge Function URL is an endpoint identifier, not a
+credential.
 
 ## Backend deployment
 
@@ -44,14 +47,14 @@ REMOTE_SETUP_WEB_BASE_URL=https://<your-web-host>
 
 Both values must be HTTPS. If either is missing, the Android build keeps Connected IdealPlayer disabled.
 
-## Security model
+## Future security model
 
 - The companion web page only talks to the Edge Function API. It does not receive Supabase anon or
   service-role keys.
 - The `tv_pairings` table has Row Level Security enabled and grants no anon/authenticated direct
   table policies.
-- Pairing rows expire after 10 minutes and completed rows are deleted after the TV retrieves the
-  payload.
+- Pairing rows must expire after 10 minutes and completed rows must be deleted after the TV retrieves
+  the payload.
 - The Edge Function validates the exact 8-character pairing code, payload version/source/type, URL
   shape, and 5 MB playlist-file limit.
 - Do not log request bodies or payloads. They can contain playlist URLs and Xtream credentials.
@@ -59,7 +62,20 @@ Both values must be HTTPS. If either is missing, the Android build keeps Connect
   platform limits/monitoring. The function deliberately has no login requirement because the TV
   pairing code is the handoff mechanism.
 
-## Smoke test
+## Current closed-flow smoke test
+
+Until the authenticated protocol is deployed, the Edge Function must return HTTP 503 with no payload:
+
+```bash
+curl -i -X POST \
+  -H 'content-type: application/json' \
+  -d '{"pairingCode":"A7K9Q2BC","status":"pending","payload":{}}' \
+  https://<project-ref>.supabase.co/functions/v1/idealplayer-remote-setup/api/pairings
+```
+
+The Android app and companion page make no network request while this closed flag is in place.
+
+## Future protocol smoke test
 
 After deployment, open a temporary pairing:
 
@@ -76,7 +92,8 @@ Then check it:
 curl https://<project-ref>.supabase.co/functions/v1/idealplayer-remote-setup/api/pairings/A7K9Q2BC
 ```
 
-Expected response:
+Expected response after the authenticated implementation is deployed and the flags are intentionally
+enabled:
 
 ```json
 {"status":"pending"}

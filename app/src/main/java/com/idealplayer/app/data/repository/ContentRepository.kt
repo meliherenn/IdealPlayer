@@ -1,5 +1,10 @@
 package com.idealplayer.app.data.repository
 
+import androidx.room.withTransaction
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.withLock
+
 import com.idealplayer.app.core.common.SearchMatcher
 import com.idealplayer.app.core.common.StringUtils
 import com.idealplayer.app.core.common.isUsableArtworkUrl
@@ -11,6 +16,8 @@ import com.idealplayer.app.data.parser.XtreamClient
 import com.idealplayer.app.data.parser.XtreamVodMetadata
 import com.idealplayer.app.metadata.MetadataProvider
 import com.idealplayer.app.metadata.MetadataResult
+import com.idealplayer.app.core.security.SecretEnvelopeCodec
+import com.idealplayer.app.ui.catalog.CatalogSortOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -44,71 +51,245 @@ class ContentRepository @Inject constructor(
     private val favoriteDao: FavoriteDao,
     private val playlistDao: PlaylistDao,
     private val xtreamClient: XtreamClient,
-    private val metadataProvider: MetadataProvider
+    private val metadataProvider: MetadataProvider,
+    private val secretCodec: SecretEnvelopeCodec,
+    private val access: ContentAccessRepository,
+    private val database: IdealPlayerDatabase
 ) {
+    private val episodeSyncMutexes = ConcurrentHashMap<Long, Mutex>()
     private val movieArtworkRepairMutex = Mutex()
     private val movieArtworkRepairIds = ConcurrentHashMap.newKeySet<Long>()
+    private val movieArtworkAttemptedIds = ConcurrentHashMap.newKeySet<Long>()
     private val seriesArtworkRepairMutex = Mutex()
     private val seriesArtworkRepairIds = ConcurrentHashMap.newKeySet<Long>()
+    private val seriesArtworkAttemptedIds = ConcurrentHashMap.newKeySet<Long>()
+
+    val accessChanges = access.changes
+    val catalogAccessPolicy = access.policy
+
+    /** A persisted publication marker; user-state writes do not advance it. */
+    fun observeCatalogRevision(playlistId: Long): Flow<Long> =
+        playlistDao.observeCatalogRevision(playlistId).map { it ?: 0L }.distinctUntilChanged()
+
+    // Observe only the prefix already held by the pager, without re-counting or replaying pages.
+    // Reusing catalogQuery keeps permissions before LIMIT and excludes playback secrets.
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun observeChannelsWindow(playlistId: Long, group: String?, query: String, size: Int): Flow<List<Channel>> =
+        combine(database.invalidationTracker.createFlow("channels"), access.policy) { _, _ -> Unit }
+            .mapLatest {
+                channelDao.browse(catalogQuery(CatalogTable.CHANNELS, playlistId, group,
+                    permittedCategories(CatalogTable.CHANNELS, playlistId), query = query,
+                    limit = size, maxLimit = size)).map { it.toCatalogModel() }
+            }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun observeMoviesWindow(playlistId: Long, category: String?, sort: CatalogSortOption, size: Int): Flow<List<Movie>> =
+        combine(database.invalidationTracker.createFlow("movies"), access.policy) { _, _ -> Unit }
+            .mapLatest {
+                movieDao.browse(catalogQuery(CatalogTable.MOVIES, playlistId, category,
+                    permittedCategories(CatalogTable.MOVIES, playlistId), sort = sort.ordinal,
+                    limit = size, maxLimit = size)).map { it.toCatalogModel() }
+            }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun observeSeriesWindow(playlistId: Long, category: String?, sort: CatalogSortOption, size: Int): Flow<List<Series>> =
+        combine(database.invalidationTracker.createFlow("series"), access.policy) { _, _ -> Unit }
+            .mapLatest {
+                seriesDao.browse(catalogQuery(CatalogTable.SERIES, playlistId, category,
+                    permittedCategories(CatalogTable.SERIES, playlistId), sort = sort.ordinal,
+                    limit = size, maxLimit = size)).map { it.toModel() }
+            }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    /** Home rows apply permissions before SQL LIMIT; never materialize the full catalog. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun getMoviePreview(playlistId: Long, limit: Int = 50): Flow<List<Movie>> = combine(
+        database.invalidationTracker.createFlow("movies"), access.policy
+    ) { _, _ -> Unit }.mapLatest {
+        movieDao.browse(catalogQuery(CatalogTable.MOVIES, playlistId, null,
+            permittedCategories(CatalogTable.MOVIES, playlistId), limit = limit))
+            .map { it.toCatalogModel() }
+    }.flowOn(Dispatchers.IO)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun getSeriesPreview(playlistId: Long, limit: Int = 50): Flow<List<Series>> = combine(
+        database.invalidationTracker.createFlow("series"), access.policy
+    ) { _, _ -> Unit }.mapLatest {
+        seriesDao.browse(catalogQuery(CatalogTable.SERIES, playlistId, null,
+            permittedCategories(CatalogTable.SERIES, playlistId), limit = limit))
+            .map { it.toModel() }
+    }.flowOn(Dispatchers.IO)
+
+    fun observeContentAccess(contentId: Long, type: ContentType): Flow<Boolean> =
+        access.changes.map { policy -> access.allows(policy, contentId, type) }.distinctUntilChanged()
+
+    suspend fun canPlay(contentId: Long, contentType: String): Boolean {
+        val type = runCatching { ContentType.valueOf(contentType.uppercase(java.util.Locale.ROOT)) }.getOrNull()
+            ?: return false
+        return access.allows(contentId, type, episode = type == ContentType.SERIES)
+    }
+
+    // Administration shows actual provider category names even while browsing is restricted.
+    fun getParentalCategories(playlistId: Long): Flow<List<String>> = combine(
+        channelDao.getGroups(playlistId), movieDao.getCategories(playlistId), seriesDao.getCategories(playlistId)
+    ) { live, vod, shows -> orderCategoryNames((live + vod + shows).filter(String::isNotBlank).distinct()) }
+
+    private suspend fun permittedCategories(table: CatalogTable, playlistId: Long): List<String>? {
+        val policy = access.snapshot()
+        if (!policy.ready) return emptyList()
+        if (!policy.enabled) return null
+        val categories = when (table) {
+            CatalogTable.CHANNELS -> channelDao.getGroups(playlistId).first()
+            CatalogTable.MOVIES -> movieDao.getCategories(playlistId).first()
+            CatalogTable.SERIES -> seriesDao.getCategories(playlistId).first()
+        }
+        // Normalize with the same Unicode policy as playback, not SQLite's ASCII LOWER().
+        return categories.filter(policy::allows)
+    }
 
     // Channels
     fun getChannels(playlistId: Long): Flow<List<Channel>> =
-        channelDao.getByPlaylist(playlistId).map { list -> list.map { it.toModel() } }
+        access.filter(channelDao.getByPlaylist(playlistId)) { it.groupTitle }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
 
     fun getRecentlyWatchedChannels(playlistId: Long): Flow<List<Channel>> =
-        channelDao.getRecentlyWatched(playlistId).map { list -> list.map { it.toModel() } }
+        access.filter(channelDao.getRecentlyWatched(playlistId)) { it.groupTitle }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
 
     fun getChannelsByGroup(playlistId: Long, group: String): Flow<List<Channel>> =
-        channelDao.getByGroup(playlistId, group).map { list -> list.map { it.toModel() } }
+        access.filter(channelDao.getByGroup(playlistId, group)) { it.groupTitle }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
 
     fun getChannelGroups(playlistId: Long): Flow<List<String>> =
-        channelDao.getGroups(playlistId).map { orderCategoryNames(it) }
+        access.filter(channelDao.getGroups(playlistId)) { it }.map { orderCategoryNames(it) }.distinctUntilChanged()
 
     fun getFavoriteChannels(playlistId: Long): Flow<List<Channel>> =
-        channelDao.getFavorites(playlistId).map { list -> list.map { it.toModel() } }
+        access.filter(channelDao.getFavorites(playlistId)) { it.groupTitle }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
 
-    suspend fun getChannel(id: Long): Channel? = channelDao.getById(id)?.toModel()
+    suspend fun getChannel(id: Long): Channel? = withContext(Dispatchers.IO) {
+        channelDao.getById(id)?.takeIf { access.allowsCategory(it.groupTitle) }?.toCatalogModel()
+    }
 
-    suspend fun toggleChannelFavorite(id: Long, favorite: Boolean) =
-        channelDao.setFavorite(id, favorite)
+    suspend fun toggleChannelFavorite(id: Long, favorite: Boolean) = withContext(Dispatchers.IO) {
+        if (access.allows(id, ContentType.LIVE)) channelDao.setFavorite(id, favorite)
+    }
 
-    suspend fun updateChannelLastWatched(id: Long) =
-        channelDao.updateLastWatched(id)
+    suspend fun updateChannelLastWatched(id: Long) = withContext(Dispatchers.IO) {
+        if (access.allows(id, ContentType.LIVE)) channelDao.updateLastWatched(id)
+    }
 
     suspend fun clearRecentlyWatchedChannels() = channelDao.clearWatchState()
 
+    fun getChannelGroupCounts(playlistId: Long): Flow<Map<String, Int>> =
+        access.filter(channelDao.getGroupCounts(playlistId)) { it.groupTitle }
+            .map { list -> list.associate { it.groupTitle to it.count } }
+            .distinctUntilChanged { old, new -> old.entries.toList() == new.entries.toList() }
+            .flowOn(Dispatchers.IO)
+
+    suspend fun getChannelsPaged(
+        playlistId: Long,
+        groupTitle: String?,
+        limit: Int,
+        offset: Int, query: String = ""
+    ): List<Channel> = getChannelsPage(playlistId, groupTitle, limit, offset, query).items
+
+    suspend fun getChannelsPage(
+        playlistId: Long,
+        groupTitle: String?,
+        limit: Int,
+        offset: Int, query: String = ""
+    ): CatalogPage<Channel> = withContext(Dispatchers.IO) {
+        val allowed = permittedCategories(CatalogTable.CHANNELS, playlistId)
+        database.withTransaction {
+            val total = channelDao.browseCount(catalogQuery(
+                CatalogTable.CHANNELS, playlistId, groupTitle, allowed, query = query, count = true
+            ))
+            val rows = channelDao.browse(catalogQuery(
+                CatalogTable.CHANNELS, playlistId, groupTitle, allowed, sort = 0,
+                query = query, limit = limit, offset = offset
+            ))
+            CatalogPage(rows.map { it.toCatalogModel() }, total)
+        }
+    }
+
+    suspend fun getChannelFilteredCount(playlistId: Long, groupTitle: String?): Int = withContext(Dispatchers.IO) {
+        channelDao.browseCount(catalogQuery(
+            CatalogTable.CHANNELS, playlistId, groupTitle, permittedCategories(CatalogTable.CHANNELS, playlistId), count = true
+        ))
+    }
+
     // Movies
     fun getMovies(playlistId: Long): Flow<List<Movie>> =
-        movieDao.getByPlaylist(playlistId).map { list -> list.map { it.toModel() } }
+        access.filter(movieDao.getByPlaylist(playlistId)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
 
     fun getMoviesByCategory(playlistId: Long, category: String): Flow<List<Movie>> =
-        movieDao.getByCategory(playlistId, category).map { list -> list.map { it.toModel() } }
+        access.filter(movieDao.getByCategory(playlistId, category)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
 
     fun getMovieCategories(playlistId: Long): Flow<List<String>> =
-        movieDao.getCategories(playlistId).map { orderCategoryNames(it) }
+        access.filter(movieDao.getCategories(playlistId)) { it }.map { orderCategoryNames(it) }
 
     fun getFavoriteMovies(playlistId: Long): Flow<List<Movie>> =
-        movieDao.getFavorites(playlistId).map { list -> list.map { it.toModel() } }
+        access.filter(movieDao.getFavorites(playlistId)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
 
     fun getRecentMovies(playlistId: Long): Flow<List<Movie>> =
-        movieDao.getRecentlyWatched(playlistId).map { list -> list.map { it.toModel() } }
+        access.filter(movieDao.getRecentlyWatched(playlistId)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
 
     fun getLatestAddedMovies(playlistId: Long, limit: Int = 30): Flow<List<Movie>> =
-        movieDao.getLatestAdded(playlistId, limit).map { list -> list.map { it.toModel() } }
+        access.filter(movieDao.getLatestAdded(playlistId, limit)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
 
     fun getContinueWatchingMovies(playlistId: Long): Flow<List<Movie>> =
-        movieDao.getContinueWatching(playlistId).map { list -> list.map { it.toModel() } }
+        access.filter(movieDao.getContinueWatching(playlistId)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
 
     fun getSimilarMovies(playlistId: Long, category: String, excludeId: Long): Flow<List<Movie>> =
-        movieDao.getSimilar(playlistId, category, excludeId).map { list -> list.map { it.toModel() } }
+        access.filter(movieDao.getSimilar(playlistId, category, excludeId)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
 
-    suspend fun getMovie(id: Long): Movie? = movieDao.getById(id)?.toModel()
+    suspend fun getMovie(id: Long): Movie? = withContext(Dispatchers.IO) {
+        movieDao.getById(id)?.takeIf { access.allowsCategory(it.categoryName) }?.toCatalogModel()
+    }
 
-    suspend fun toggleMovieFavorite(id: Long, favorite: Boolean) =
-        movieDao.setFavorite(id, favorite)
+    suspend fun toggleMovieFavorite(id: Long, favorite: Boolean) = withContext(Dispatchers.IO) {
+        if (access.allows(id, ContentType.MOVIE)) movieDao.setFavorite(id, favorite)
+    }
 
-    suspend fun updateMovieProgress(id: Long, position: Long, total: Long) =
-        movieDao.updateProgress(id, position, total)
+    suspend fun updateMovieProgress(id: Long, position: Long, total: Long) = withContext(Dispatchers.IO) {
+        if (access.allows(id, ContentType.MOVIE)) movieDao.updateProgress(id, position, total)
+    }
+
+    fun getMovieCategoryCounts(playlistId: Long): Flow<Map<String, Int>> =
+        access.filter(movieDao.getCategoryCounts(playlistId)) { it.categoryName }
+            .map { list -> list.associate { it.categoryName to it.count } }
+            .distinctUntilChanged { old, new -> old.entries.toList() == new.entries.toList() }
+            .flowOn(Dispatchers.IO)
+
+    suspend fun getMoviesPaged(
+        playlistId: Long,
+        category: String?,
+        sortOption: CatalogSortOption,
+        limit: Int,
+        offset: Int
+    ): List<Movie> = getMoviesPage(playlistId, category, sortOption, limit, offset).items
+
+    suspend fun getMoviesPage(
+        playlistId: Long,
+        category: String?,
+        sortOption: CatalogSortOption,
+        limit: Int,
+        offset: Int
+    ): CatalogPage<Movie> = withContext(Dispatchers.IO) {
+        val allowed = permittedCategories(CatalogTable.MOVIES, playlistId)
+        database.withTransaction {
+            val total = movieDao.browseCount(catalogQuery(
+                CatalogTable.MOVIES, playlistId, category, allowed, query = "", count = true
+            ))
+            val rows = movieDao.browse(catalogQuery(
+                CatalogTable.MOVIES, playlistId, category, allowed, sort = sortOption.ordinal,
+                query = "", limit = limit, offset = offset
+            ))
+            CatalogPage(rows.map { it.toCatalogModel() }, total)
+        }
+    }
+
+    suspend fun getMovieFilteredCount(playlistId: Long, category: String?): Int = withContext(Dispatchers.IO) {
+        movieDao.browseCount(catalogQuery(
+            CatalogTable.MOVIES, playlistId, category, permittedCategories(CatalogTable.MOVIES, playlistId), count = true
+        ))
+    }
 
     suspend fun backfillMissingMovieArtwork(
         playlistId: Long,
@@ -116,12 +297,17 @@ class ContentRepository @Inject constructor(
     ): Int = withContext(Dispatchers.IO) {
         if (!movieArtworkRepairMutex.tryLock()) return@withContext 0
         try {
-            val playlist = playlistDao.getById(playlistId)?.toModel() ?: return@withContext 0
-            val candidates = movieDao.getByPlaylistSnapshot(playlistId)
-                .asSequence()
-                .filterNot { movie -> isUsableArtworkUrl(movie.posterUrl) }
-                .take(limit.coerceIn(1, 60))
-                .toList()
+            val playlist = playlistDao.getById(playlistId)?.toModel(secretCodec) ?: return@withContext 0
+            val candidates = mutableListOf<MovieEntity>()
+            var afterId = 0L
+            while (candidates.size < limit.coerceIn(1, 60)) {
+                currentCoroutineContext().ensureActive()
+                val page = movieDao.getRefreshPage(playlistId, afterId, 500)
+                if (page.isEmpty()) break
+                candidates += page.filterNot { isUsableArtworkUrl(it.posterUrl) }
+                    .take(limit.coerceIn(1, 60) - candidates.size)
+                afterId = page.last().id
+            }
             if (candidates.isEmpty()) return@withContext 0
 
             val semaphore = Semaphore(3)
@@ -146,8 +332,9 @@ class ContentRepository @Inject constructor(
     }
 
     suspend fun repairMovieArtwork(movieId: Long): Boolean = withContext(Dispatchers.IO) {
+        if (!movieArtworkAttemptedIds.add(movieId)) return@withContext false
         val entity = movieDao.getById(movieId) ?: return@withContext false
-        val playlist = playlistDao.getById(entity.playlistId)?.toModel() ?: return@withContext false
+        val playlist = playlistDao.getById(entity.playlistId)?.toModel(secretCodec) ?: return@withContext false
         repairMovieArtwork(entity, playlist, replaceExistingArtwork = true)
     }
 
@@ -158,7 +345,7 @@ class ContentRepository @Inject constructor(
     ): Boolean {
         if (!movieArtworkRepairIds.add(entity.id)) return false
         try {
-            val movie = entity.toModel()
+            val movie = entity.toCatalogModel()
             val cached = metadataProvider.getCachedMetadata(movie.name, movie.year, ContentType.MOVIE)
             if (cached != null && cached.improves(movie, replaceExistingArtwork)) {
                 updateMovieWithMetadata(movie.id, cached, replaceExistingArtwork)
@@ -179,7 +366,7 @@ class ContentRepository @Inject constructor(
                     if (providerResult.improves(movie, replaceExistingArtwork)) {
                         updateMovieWithMetadata(movie.id, providerResult, replaceExistingArtwork)
                     }
-                    if (providerResult.isCompleteCatalogMetadata()) return true
+                    if (providerResult.isCompleteCatalogMetadata() || isUsableArtworkUrl(providerResult.posterUrl)) return true
                 }
             }
 
@@ -201,6 +388,11 @@ class ContentRepository @Inject constructor(
                 )
                 return true
             }
+            if (replaceExistingArtwork && entity.posterUrl.isNotBlank()) {
+                // Provider artwork failed to decode and TMDB had no replacement; clear the broken URL
+                // so the card renders its clean placeholder instead of failing on every scroll.
+                movieDao.insertAll(listOf(entity.copy(posterUrl = "")))
+            }
             return providerMetadataResult?.improves(movie, replaceExistingArtwork) == true
         } finally {
             movieArtworkRepairIds.remove(entity.id)
@@ -209,24 +401,67 @@ class ContentRepository @Inject constructor(
 
     // Series
     fun getSeries(playlistId: Long): Flow<List<Series>> =
-        seriesDao.getByPlaylist(playlistId).map { list -> list.map { it.toModel() } }
+        access.filter(seriesDao.getByPlaylist(playlistId)) { it.categoryName }.map { list -> list.map { it.toModel() } }.flowOn(Dispatchers.IO)
 
     fun getSeriesByCategory(playlistId: Long, category: String): Flow<List<Series>> =
-        seriesDao.getByCategory(playlistId, category).map { list -> list.map { it.toModel() } }
+        access.filter(seriesDao.getByCategory(playlistId, category)) { it.categoryName }.map { list -> list.map { it.toModel() } }.flowOn(Dispatchers.IO)
 
     fun getSeriesCategories(playlistId: Long): Flow<List<String>> =
-        seriesDao.getCategories(playlistId).map { orderCategoryNames(it) }
+        access.filter(seriesDao.getCategories(playlistId)) { it }.map { orderCategoryNames(it) }
 
     fun getFavoriteSeries(playlistId: Long): Flow<List<Series>> =
-        seriesDao.getFavorites(playlistId).map { list -> list.map { it.toModel() } }
+        access.filter(seriesDao.getFavorites(playlistId)) { it.categoryName }.map { list -> list.map { it.toModel() } }.flowOn(Dispatchers.IO)
 
     fun getLatestAddedSeries(playlistId: Long, limit: Int = 30): Flow<List<Series>> =
-        seriesDao.getLatestAdded(playlistId, limit).map { list -> list.map { it.toModel() } }
+        access.filter(seriesDao.getLatestAdded(playlistId, limit)) { it.categoryName }.map { list -> list.map { it.toModel() } }.flowOn(Dispatchers.IO)
 
-    suspend fun getSeriesById(id: Long): Series? = seriesDao.getById(id)?.toModel()
+    suspend fun getSeriesById(id: Long): Series? = withContext(Dispatchers.IO) {
+        seriesDao.getById(id)?.takeIf { access.allowsCategory(it.categoryName) }?.toModel()
+    }
 
-    suspend fun toggleSeriesFavorite(id: Long, favorite: Boolean) =
-        seriesDao.setFavorite(id, favorite)
+    suspend fun toggleSeriesFavorite(id: Long, favorite: Boolean) = withContext(Dispatchers.IO) {
+        if (access.allows(id, ContentType.SERIES)) seriesDao.setFavorite(id, favorite)
+    }
+
+    fun getSeriesCategoryCounts(playlistId: Long): Flow<Map<String, Int>> =
+        access.filter(seriesDao.getCategoryCounts(playlistId)) { it.categoryName }
+            .map { list -> list.associate { it.categoryName to it.count } }
+            .distinctUntilChanged { old, new -> old.entries.toList() == new.entries.toList() }
+            .flowOn(Dispatchers.IO)
+
+    suspend fun getSeriesPaged(
+        playlistId: Long,
+        category: String?,
+        sortOption: CatalogSortOption,
+        limit: Int,
+        offset: Int
+    ): List<Series> = getSeriesPage(playlistId, category, sortOption, limit, offset).items
+
+    suspend fun getSeriesPage(
+        playlistId: Long,
+        category: String?,
+        sortOption: CatalogSortOption,
+        limit: Int,
+        offset: Int
+    ): CatalogPage<Series> = withContext(Dispatchers.IO) {
+        val allowed = permittedCategories(CatalogTable.SERIES, playlistId)
+        database.withTransaction {
+            val total = seriesDao.browseCount(catalogQuery(
+                CatalogTable.SERIES, playlistId, category, allowed, query = "", count = true
+            ))
+            val rows = seriesDao.browse(catalogQuery(
+                CatalogTable.SERIES, playlistId, category, allowed, sort = sortOption.ordinal,
+                query = "", limit = limit, offset = offset
+            ))
+            CatalogPage(rows.map { it.toModel() }, total)
+        }
+    }
+
+    suspend fun getSeriesFilteredCount(playlistId: Long, category: String?): Int = withContext(Dispatchers.IO) {
+        seriesDao.browseCount(catalogQuery(
+            CatalogTable.SERIES, playlistId, category, permittedCategories(CatalogTable.SERIES, playlistId), count = true
+        ))
+    }
 
     suspend fun backfillMissingSeriesArtwork(
         playlistId: Long,
@@ -234,12 +469,17 @@ class ContentRepository @Inject constructor(
     ): Int = withContext(Dispatchers.IO) {
         if (!seriesArtworkRepairMutex.tryLock()) return@withContext 0
         try {
-            val playlist = playlistDao.getById(playlistId)?.toModel() ?: return@withContext 0
-            val candidates = seriesDao.getByPlaylistSnapshot(playlistId)
-                .asSequence()
-                .filterNot { series -> isUsableArtworkUrl(series.posterUrl) }
-                .take(limit.coerceIn(1, 60))
-                .toList()
+            val playlist = playlistDao.getById(playlistId)?.toModel(secretCodec) ?: return@withContext 0
+            val candidates = mutableListOf<SeriesEntity>()
+            var afterId = 0L
+            while (candidates.size < limit.coerceIn(1, 60)) {
+                currentCoroutineContext().ensureActive()
+                val page = seriesDao.getRefreshPage(playlistId, afterId, 500)
+                if (page.isEmpty()) break
+                candidates += page.filterNot { isUsableArtworkUrl(it.posterUrl) }
+                    .take(limit.coerceIn(1, 60) - candidates.size)
+                afterId = page.last().id
+            }
             if (candidates.isEmpty()) return@withContext 0
 
             val semaphore = Semaphore(3)
@@ -258,8 +498,9 @@ class ContentRepository @Inject constructor(
     }
 
     suspend fun repairSeriesArtwork(seriesId: Long): Boolean = withContext(Dispatchers.IO) {
+        if (!seriesArtworkAttemptedIds.add(seriesId)) return@withContext false
         val entity = seriesDao.getById(seriesId) ?: return@withContext false
-        val playlist = playlistDao.getById(entity.playlistId)?.toModel() ?: return@withContext false
+        val playlist = playlistDao.getById(entity.playlistId)?.toModel(secretCodec) ?: return@withContext false
         repairSeriesMetadata(entity, playlist, replaceExistingArtwork = true)
     }
 
@@ -275,28 +516,20 @@ class ContentRepository @Inject constructor(
         movieLimit: Int = 60,
         seriesLimit: Int = 40
     ): CatalogMetadataRefresh = withContext(Dispatchers.IO) {
-        val playlist = playlistDao.getById(playlistId)?.toModel()
+        val playlist = playlistDao.getById(playlistId)?.toModel(secretCodec)
             ?: return@withContext CatalogMetadataRefresh()
         // Missing posters are immediately visible in every catalog grid, so rotate through
         // those rows before spending the foreground budget on secondary plot/cast metadata.
         // The cursor still advances inside the priority group, preventing an unmatchable title
         // from permanently blocking later artwork repairs.
-        val movieCandidates = movieDao.getByPlaylistSnapshot(playlistId)
-            .filter(MovieEntity::needsCatalogMetadata)
-            .sortedBy { movie -> isUsableArtworkUrl(movie.posterUrl) }
-        val seriesCandidates = seriesDao.getByPlaylistSnapshot(playlistId)
-            .filter(SeriesEntity::needsCatalogMetadata)
-            .sortedBy { series -> isUsableArtworkUrl(series.posterUrl) }
-        val selectedMovies = movieCandidates.prioritizedCircularSlice(
-            offset = movieOffset,
-            limit = movieLimit.coerceIn(1, 60),
-            isPriority = { movie -> !isUsableArtworkUrl(movie.posterUrl) }
-        )
-        val selectedSeries = seriesCandidates.prioritizedCircularSlice(
-            offset = seriesOffset,
-            limit = seriesLimit.coerceIn(1, 40),
-            isPriority = { series -> !isUsableArtworkUrl(series.posterUrl) }
-        )
+        val movieSelection = selectMetadataPage(movieOffset, movieLimit.coerceIn(1, 60),
+            { movieDao.getRefreshPage(playlistId, it, 500) }, MovieEntity::id, MovieEntity::needsCatalogMetadata,
+            { !isUsableArtworkUrl(it.posterUrl) })
+        val seriesSelection = selectMetadataPage(seriesOffset, seriesLimit.coerceIn(1, 40),
+            { seriesDao.getRefreshPage(playlistId, it, 500) }, SeriesEntity::id, SeriesEntity::needsCatalogMetadata,
+            { !isUsableArtworkUrl(it.posterUrl) })
+        val selectedMovies = movieSelection.first
+        val selectedSeries = seriesSelection.first
         val semaphore = Semaphore(2)
 
         val movieUpdates = coroutineScope {
@@ -342,10 +575,10 @@ class ContentRepository @Inject constructor(
             movieProcessed = selectedMovies.size,
             seriesProcessed = selectedSeries.size,
             updated = movieUpdates + seriesUpdates,
-            movieRemaining = movieCandidates.size,
-            seriesRemaining = seriesCandidates.size,
-            nextMovieOffset = nextCircularOffset(movieOffset, selectedMovies.size, movieCandidates.size),
-            nextSeriesOffset = nextCircularOffset(seriesOffset, selectedSeries.size, seriesCandidates.size)
+            movieRemaining = movieSelection.second,
+            seriesRemaining = seriesSelection.second,
+            nextMovieOffset = nextCircularOffset(movieOffset, selectedMovies.size, movieSelection.second),
+            nextSeriesOffset = nextCircularOffset(seriesOffset, selectedSeries.size, seriesSelection.second)
         )
     }
 
@@ -385,7 +618,7 @@ class ContentRepository @Inject constructor(
                     if (providerResult.improves(series, replaceExistingArtwork)) {
                         updateSeriesWithMetadata(series.id, providerResult, replaceExistingArtwork)
                     }
-                    if (providerResult.isCompleteCatalogMetadata()) return true
+                    if (providerResult.isCompleteCatalogMetadata() || isUsableArtworkUrl(providerResult.posterUrl)) return true
                 }
             }
             val requestedTmdbId = providerMetadataResult?.tmdbId?.takeIf { it > 0 } ?: series.tmdbId
@@ -394,10 +627,21 @@ class ContentRepository @Inject constructor(
                 year = series.year,
                 contentType = ContentType.SERIES,
                 tmdbId = requestedTmdbId
-            ) ?: return providerMetadataResult?.improves(series, replaceExistingArtwork) == true
+            )
+            if (fetched == null) {
+                if (replaceExistingArtwork && entity.posterUrl.isNotBlank()) {
+                    seriesDao.insertAll(listOf(entity.copy(posterUrl = "")))
+                }
+                return providerMetadataResult?.improves(series, replaceExistingArtwork) == true
+            }
             val identityCorrected = requestedTmdbId > 0 && fetched.tmdbId > 0 &&
                 fetched.tmdbId != requestedTmdbId
-            if (!fetched.improves(series, replaceExistingArtwork) && !identityCorrected) return false
+            if (!fetched.improves(series, replaceExistingArtwork) && !identityCorrected) {
+                if (replaceExistingArtwork && entity.posterUrl.isNotBlank()) {
+                    seriesDao.insertAll(listOf(entity.copy(posterUrl = "")))
+                }
+                return false
+            }
             updateSeriesWithMetadata(
                 seriesId = series.id,
                 metadata = fetched,
@@ -412,92 +656,97 @@ class ContentRepository @Inject constructor(
 
     // Episodes
     fun getEpisodes(seriesId: Long): Flow<List<Episode>> =
-        episodeDao.getBySeries(seriesId).map { list -> list.map { it.toModel() } }
+        combine(episodeDao.getBySeries(seriesId), access.changes) { list, policy ->
+            if (access.allows(policy, seriesId, ContentType.SERIES)) list.map { it.toCatalogModel() } else emptyList()
+        }.flowOn(Dispatchers.IO)
 
     fun getEpisodesBySeason(seriesId: Long, season: Int): Flow<List<Episode>> =
-        episodeDao.getBySeason(seriesId, season).map { list -> list.map { it.toModel() } }
+        getEpisodes(seriesId).map { list -> list.filter { it.seasonNumber == season } }
 
     fun getSeasons(seriesId: Long): Flow<List<Int>> =
-        episodeDao.getSeasons(seriesId)
+        getEpisodes(seriesId).map { list -> list.map { it.seasonNumber }.distinct().sorted() }
 
     suspend fun getAllEpisodes(seriesId: Long): List<Episode> =
-        episodeDao.getBySeries(seriesId).first().map { it.toModel() }
+        getEpisodes(seriesId).first()
 
     suspend fun getEpisodesForSeason(seriesId: Long, season: Int): List<Episode> =
-        episodeDao.getBySeason(seriesId, season).first().map { it.toModel() }
+        getEpisodesBySeason(seriesId, season).first()
 
-    suspend fun getEpisode(id: Long): Episode? = episodeDao.getById(id)?.toModel()
+    suspend fun getEpisode(id: Long): Episode? = withContext(Dispatchers.IO) {
+        episodeDao.getById(id)?.takeIf { access.allows(it.seriesId, ContentType.SERIES) }?.toCatalogModel()
+    }
 
-    suspend fun updateEpisodeProgress(id: Long, position: Long, total: Long) =
-        episodeDao.updateProgress(id, position, total)
+    suspend fun updateEpisodeProgress(id: Long, position: Long, total: Long) = withContext(Dispatchers.IO) {
+        val episode = episodeDao.getById(id)
+        if (episode != null && access.allows(episode.seriesId, ContentType.SERIES)) {
+            episodeDao.updateProgress(id, position, total)
+        }
+    }
 
     suspend fun getLastWatchedEpisode(seriesId: Long): Episode? =
-        episodeDao.getLastWatched(seriesId)?.toModel()
+        episodeDao.getLastWatched(seriesId)?.takeIf { access.allows(seriesId, ContentType.SERIES) }?.toCatalogModel()
 
     suspend fun getNextEpisode(seriesId: Long, season: Int, episode: Int): Episode? {
+        if (!access.allows(seriesId, ContentType.SERIES)) return null
         val next = episodeDao.getEpisode(seriesId, season, episode + 1)
-        if (next != null) return next.toModel()
-        return episodeDao.getEpisode(seriesId, season + 1, 1)?.toModel()
+        if (next != null) return next.toCatalogModel()
+        return episodeDao.getEpisode(seriesId, season + 1, 1)?.toCatalogModel()
     }
 
     suspend fun getSeriesResumeEpisode(seriesId: Long): Episode? {
+        if (!access.allows(seriesId, ContentType.SERIES)) return null
         val series = seriesDao.getById(seriesId)
         val lastWatchedEpisodeId = series?.lastWatchedEpisodeId ?: 0L
         if (lastWatchedEpisodeId > 0) {
-            episodeDao.getById(lastWatchedEpisodeId)?.toModel()?.let { return it }
+            episodeDao.getById(lastWatchedEpisodeId)?.takeIf { it.seriesId == seriesId }
+                ?.toCatalogModel()?.let { return it }
         }
 
-        episodeDao.getLastWatched(seriesId)?.toModel()?.let { return it }
+        episodeDao.getLastWatched(seriesId)?.toCatalogModel()?.let { return it }
         return getAllEpisodes(seriesId).firstOrNull()
     }
 
-    suspend fun updateSeriesLastWatchedEpisode(seriesId: Long, episodeId: Long) {
-        val series = seriesDao.getById(seriesId) ?: return
-        if (series.lastWatchedEpisodeId == episodeId) return
+    suspend fun updateSeriesLastWatchedEpisode(seriesId: Long, episodeId: Long) = withContext(Dispatchers.IO) {
+        if (!access.allows(seriesId, ContentType.SERIES)) return@withContext
+        val series = seriesDao.getById(seriesId) ?: return@withContext
+        val episode = episodeDao.getById(episodeId)
+        if (episode?.seriesId != seriesId || series.lastWatchedEpisodeId == episodeId) return@withContext
         seriesDao.insertAll(listOf(series.copy(lastWatchedEpisodeId = episodeId)))
     }
 
-    /**
-     * Fetch episodes from Xtream API if not already in DB.
-     */
-    suspend fun syncSeriesEpisodes(series: Series): Boolean = withContext(Dispatchers.IO) {
-        try {
-            val existingCount = episodeDao.getBySeries(series.id).first().size
-            if (existingCount > 0) {
-                Timber.d("Episodes already cached for series ${series.id} (${series.name}), count=$existingCount")
-                return@withContext false
+    /** Cached rows remain visible while stale data refreshes; explicit refresh bypasses the TTL. */
+    suspend fun syncSeriesEpisodes(series: Series, force: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+        episodeSyncMutexes.getOrPut(series.id) { Mutex() }.withLock {
+            if (!access.allows(series.id, ContentType.SERIES)) return@withLock false
+            val storedSeries = seriesDao.getById(series.id) ?: return@withLock false
+            if (!episodesNeedRefresh(storedSeries.episodesRefreshedAt, System.currentTimeMillis(), force)) {
+                return@withLock false
             }
-
-            val playlist = playlistDao.getById(series.playlistId)?.toModel()
-            if (playlist == null || playlist.type != PlaylistType.XTREAM_CODES) {
-                Timber.w("Cannot fetch episodes: playlist ${series.playlistId} not found or not Xtream")
-                return@withContext false
-            }
-
-            if (series.seriesId == 0) {
-                Timber.w("Cannot fetch episodes: series ${series.id} has no Xtream seriesId")
-                return@withContext false
-            }
-
-            Timber.d("Fetching episodes from Xtream API for series ${series.name} (seriesId=${series.seriesId})")
-            val episodes = xtreamClient.loadSeriesEpisodes(
-                serverUrl = playlist.serverUrl,
-                username = playlist.username,
-                password = playlist.password,
-                seriesId = series.seriesId,
-                dbSeriesId = series.id
+            val source = playlistDao.getById(storedSeries.playlistId) ?: return@withLock false
+            val owner = source.sourceIdentity()
+            val playlist = source.toModel(secretCodec)
+            if (playlist.type != PlaylistType.XTREAM_CODES || storedSeries.seriesId <= 0) return@withLock false
+            val incoming = xtreamClient.loadSeriesEpisodes(
+                serverUrl = playlist.serverUrl, username = playlist.username, password = playlist.password,
+                seriesId = storedSeries.seriesId, dbSeriesId = storedSeries.id
             )
-
-            if (episodes.isNotEmpty()) {
-                episodeDao.insertAll(episodes)
-                Timber.d("Inserted ${episodes.size} episodes for series ${series.name}")
-                return@withContext true
+            currentCoroutineContext().ensureActive()
+            database.withTransaction {
+                val currentSeries = seriesDao.getById(storedSeries.id)
+                if (playlistDao.getById(playlist.id)?.sourceIdentity() != owner ||
+                    currentSeries?.playlistId != playlist.id || currentSeries.seriesId != storedSeries.seriesId
+                ) return@withTransaction false
+                val existing = episodeDao.getBySeriesSnapshot(storedSeries.id)
+                val merged = mergeRefreshedEpisodes(incoming, existing)
+                merged.chunked(500).forEach { chunk ->
+                    currentCoroutineContext().ensureActive()
+                    episodeDao.insertAll(chunk.encryptSecrets(secretCodec))
+                }
+                val persisted = episodeDao.getBySeriesSnapshot(storedSeries.id)
+                seriesDao.markEpisodesRefreshed(storedSeries.id, System.currentTimeMillis(),
+                    persisted.size, persisted.map { it.seasonNumber }.distinct().size)
+                true
             }
-            false
-        } catch (e: Exception) {
-            e.rethrowIfCancellation()
-            Timber.e(e, "Failed to sync episodes for series ${series.name}")
-            false
         }
     }
 
@@ -514,7 +763,7 @@ class ContentRepository @Inject constructor(
                 result
             } catch (e: Exception) {
                 e.rethrowIfCancellation()
-                Timber.e(e, "Metadata enrichment failed for: $title")
+                Timber.e("Metadata enrichment failed: %s", e.javaClass.simpleName)
                 null
             }
         }
@@ -526,7 +775,7 @@ class ContentRepository @Inject constructor(
                 metadataProvider.getCachedMetadata(title, year, contentType)
             } catch (e: Exception) {
                 e.rethrowIfCancellation()
-                Timber.e(e, "Metadata cache lookup failed for: $title")
+                Timber.e("Metadata cache lookup failed: %s", e.javaClass.simpleName)
                 null
             }
         }
@@ -614,16 +863,30 @@ class ContentRepository @Inject constructor(
 
     // Watch History
     fun getWatchHistory(): Flow<List<WatchHistoryItem>> =
-        watchHistoryDao.getRecent().map { list -> list.map { it.toModel() } }
+        allowedHistory(watchHistoryDao.getRecent())
 
-    fun getContinueWatching(): Flow<List<WatchHistoryItem>> =
-        watchHistoryDao.getContinueWatching().map { list ->
-            dedupeContinueWatching(list.map { it.toModel() })
-        }
+    fun getContinueWatching(playlistId: Long? = null): Flow<List<WatchHistoryItem>> =
+        allowedHistory(watchHistoryDao.getContinueWatching(), playlistId).map(::dedupeContinueWatching)
+
+    private fun allowedHistory(source: Flow<List<WatchHistoryEntity>>, playlistId: Long? = null): Flow<List<WatchHistoryItem>> =
+        combine(source, access.changes) { list, policy ->
+            list.filter {
+                val type = runCatching { ContentType.valueOf(it.contentType) }.getOrNull()
+                val owner = if (playlistId == null) null else when (type) {
+                    ContentType.LIVE -> channelDao.getById(it.contentId)?.playlistId
+                    ContentType.MOVIE -> movieDao.getById(it.contentId)?.playlistId
+                    ContentType.SERIES -> episodeDao.getById(it.contentId)?.seriesId?.let { id -> seriesDao.getById(id)?.playlistId }
+                    null -> null
+                }
+                (playlistId == null || owner == playlistId) && type != null &&
+                    access.allows(policy, it.contentId, type, episode = type == ContentType.SERIES)
+            }.map { it.toCatalogModel() }
+        }.flowOn(Dispatchers.IO)
 
     suspend fun addWatchHistory(item: WatchHistoryItem) {
+        if (!access.allows(item.contentId, item.contentType, episode = item.contentType == ContentType.SERIES)) return
         val existing = watchHistoryDao.getByContent(item.contentId, item.contentType.name)
-        val entity = item.toEntity().copy(id = existing?.id ?: 0)
+        val entity = item.toSecureEntity(secretCodec).copy(id = existing?.id ?: 0)
         watchHistoryDao.insert(entity)
     }
 
@@ -644,13 +907,30 @@ class ContentRepository @Inject constructor(
     }
 
     // Favorites
-    fun getAllFavorites(): Flow<List<FavoriteEntity>> = favoriteDao.getAll()
+    fun getAllFavorites(): Flow<List<FavoriteEntity>> =
+        combine(favoriteDao.getAll(), access.changes) { list, policy ->
+            list.filter {
+                val type = runCatching { ContentType.valueOf(it.contentType) }.getOrNull()
+                type != null && access.allows(policy, it.contentId, type)
+            }.map { it.copy(streamUrl = "") }
+        }.flowOn(Dispatchers.IO)
 
     fun isFavorite(contentId: Long, type: ContentType): Flow<Boolean> =
-        favoriteDao.isFavorite(contentId, type.name)
+        combine(favoriteDao.isFavorite(contentId, type.name), access.changes) { stored, policy ->
+            stored && access.allows(policy, contentId, type)
+        }.flowOn(Dispatchers.IO)
 
     suspend fun addFavorite(contentId: Long, type: ContentType, title: String, posterUrl: String, streamUrl: String) {
-        favoriteDao.insert(FavoriteEntity(contentId = contentId, contentType = type.name, title = title, posterUrl = posterUrl, streamUrl = streamUrl))
+        if (!access.allows(contentId, type)) return
+        favoriteDao.insert(
+            FavoriteEntity(
+                contentId = contentId,
+                contentType = type.name,
+                title = title,
+                posterUrl = posterUrl,
+                streamUrl = streamUrl
+            ).encryptSecrets(secretCodec)
+        )
     }
 
     suspend fun removeFavorite(contentId: Long, type: ContentType) {
@@ -659,14 +939,14 @@ class ContentRepository @Inject constructor(
 
     // Search
     fun searchChannels(playlistId: Long, query: String): Flow<List<Channel>> =
-        channelDao.getByPlaylist(playlistId)
+        access.filter(channelDao.getByPlaylist(playlistId)) { it.groupTitle }
             .map { list ->
                 SearchMatcher.rank(
                     query = query,
                     items = list,
                     primary = { it.name },
                     secondary = { listOf(it.groupTitle, it.epgChannelId) }
-                ).map { it.toModel() }
+                ).map { it.toCatalogModel() }
             }
             .flowOn(Dispatchers.Default)
 
@@ -686,15 +966,17 @@ class ContentRepository @Inject constructor(
                     limit = SEARCH_CANDIDATE_LIMIT
                 )
             },
-            loadFallback = { channelDao.getByPlaylistSnapshot(playlistId) },
+            loadFallback = { afterId -> channelDao.getRefreshPage(playlistId, afterId, 500) },
+            fallbackId = ChannelEntity::id,
+            category = ChannelEntity::groupTitle,
             primary = { it.name },
             secondary = { listOf(it.groupTitle, it.epgChannelId, it.streamId.takeIf { id -> id > 0 }?.toString().orEmpty()) },
             year = { 0 },
-            mapper = { it.toModel() }
-        )
+            mapper = { it.toCatalogModel() }
+        ).let { items -> access.filter(items) { it.groupTitle } }
 
     fun searchMovies(playlistId: Long, query: String): Flow<List<Movie>> =
-        movieDao.getByPlaylist(playlistId)
+        access.filter(movieDao.getByPlaylist(playlistId)) { it.categoryName }
             .map { list ->
                 SearchMatcher.rank(
                     query = query,
@@ -702,7 +984,7 @@ class ContentRepository @Inject constructor(
                     primary = { it.name },
                     secondary = { listOf(it.categoryName, it.genre, it.releaseDate) },
                     year = { it.year }
-                ).map { it.toModel() }
+                ).map { it.toCatalogModel() }
             }
             .flowOn(Dispatchers.Default)
 
@@ -722,7 +1004,9 @@ class ContentRepository @Inject constructor(
                     limit = SEARCH_CANDIDATE_LIMIT
                 )
             },
-            loadFallback = { movieDao.getByPlaylistSnapshot(playlistId) },
+            loadFallback = { afterId -> movieDao.getRefreshPage(playlistId, afterId, 500) },
+            fallbackId = MovieEntity::id,
+            category = MovieEntity::categoryName,
             primary = { it.name },
             secondary = {
                 listOf(
@@ -733,11 +1017,11 @@ class ContentRepository @Inject constructor(
                 )
             },
             year = { it.year },
-            mapper = { it.toModel() }
-        )
+            mapper = { it.toCatalogModel() }
+        ).let { items -> access.filter(items) { it.categoryName } }
 
     fun searchSeries(playlistId: Long, query: String): Flow<List<Series>> =
-        seriesDao.getByPlaylist(playlistId)
+        access.filter(seriesDao.getByPlaylist(playlistId)) { it.categoryName }
             .map { list ->
                 SearchMatcher.rank(
                     query = query,
@@ -765,7 +1049,9 @@ class ContentRepository @Inject constructor(
                     limit = SEARCH_CANDIDATE_LIMIT
                 )
             },
-            loadFallback = { seriesDao.getByPlaylistSnapshot(playlistId) },
+            loadFallback = { afterId -> seriesDao.getRefreshPage(playlistId, afterId, 500) },
+            fallbackId = SeriesEntity::id,
+            category = SeriesEntity::categoryName,
             primary = { it.name },
             secondary = {
                 listOf(
@@ -777,7 +1063,7 @@ class ContentRepository @Inject constructor(
             },
             year = { it.year },
             mapper = { it.toModel() }
-        )
+        ).let { items -> access.filter(items) { it.categoryName } }
 
     private fun dedupeContinueWatching(items: List<WatchHistoryItem>): List<WatchHistoryItem> {
         val seenKeys = LinkedHashSet<String>()
@@ -800,14 +1086,17 @@ class ContentRepository @Inject constructor(
         query: String,
         allowFullScanFallback: Boolean,
         loadCandidates: suspend (SearchQueryParts) -> List<Entity>,
-        loadFallback: suspend () -> List<Entity>,
+        loadFallback: suspend (Long) -> List<Entity>,
+        fallbackId: (Entity) -> Long,
+        category: (Entity) -> String,
         primary: (Entity) -> String,
         secondary: (Entity) -> List<String>,
         year: (Entity) -> Int,
         mapper: (Entity) -> Model
     ): List<Model> {
         val parts = query.toSearchQueryParts() ?: return emptyList()
-        val candidates = withContext(Dispatchers.IO) { loadCandidates(parts) }
+        val policy = access.snapshot()
+        val candidates = withContext(Dispatchers.IO) { loadCandidates(parts) }.filter { policy.allows(category(it)) }
         val rankedCandidates = rankSearchItems(
             items = candidates,
             query = query,
@@ -825,15 +1114,19 @@ class ContentRepository @Inject constructor(
             return rankedCandidates
         }
 
-        val fallbackItems = withContext(Dispatchers.IO) { loadFallback() }
-        return rankSearchItems(
-            items = fallbackItems,
-            query = query,
-            primary = primary,
-            secondary = secondary,
-            year = year,
-            mapper = mapper
-        )
+        return withContext(Dispatchers.Default) {
+            var afterId = 0L
+            var best = emptyList<Entity>()
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val page = withContext(Dispatchers.IO) { loadFallback(afterId) }
+                if (page.isEmpty()) break
+                best = SearchMatcher.rank(query = query, items = best + page.filter { policy.allows(category(it)) },
+                    primary = primary, secondary = secondary, year = year)
+                afterId = fallbackId(page.last())
+            }
+            best.map(mapper)
+        }
     }
 
     private suspend fun <Entity, Model> rankSearchItems(
@@ -853,6 +1146,41 @@ class ContentRepository @Inject constructor(
                 year = year
             ).map(mapper)
         }
+    }
+
+    /** Two keyset scans keep the rotating priority queue bounded to a page plus the work limit. */
+    private suspend fun <T> selectMetadataPage(
+        offset: Int, limit: Int, load: suspend (Long) -> List<T>, id: (T) -> Long,
+        eligible: (T) -> Boolean, priority: (T) -> Boolean
+    ): Pair<List<T>, Int> = database.withTransaction {
+        suspend fun scan(visit: (T) -> Unit) {
+            var afterId = 0L
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val page = load(afterId)
+                if (page.isEmpty()) break
+                page.filter(eligible).forEach(visit)
+                afterId = id(page.last())
+            }
+        }
+        var priorityCount = 0
+        var otherCount = 0
+        scan { if (priority(it)) priorityCount++ else otherCount++ }
+        val priorityTake = minOf(priorityCount, limit)
+        val otherTake = minOf(otherCount, limit - priorityTake)
+        val selected = sortedMapOf<Int, T>()
+        var priorityIndex = 0
+        var otherIndex = 0
+        scan { row ->
+            if (priority(row)) {
+                val position = (priorityIndex++ - offset.mod(priorityCount)).mod(priorityCount)
+                if (position < priorityTake) selected[position] = row
+            } else {
+                val position = (otherIndex++ - offset.mod(otherCount)).mod(otherCount)
+                if (position < otherTake) selected[priorityTake + position] = row
+            }
+        }
+        selected.values.toList() to (priorityCount + otherCount)
     }
 
     private fun String.toSearchQueryParts(): SearchQueryParts? {

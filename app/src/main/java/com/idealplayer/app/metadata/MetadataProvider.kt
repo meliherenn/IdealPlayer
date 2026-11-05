@@ -33,6 +33,30 @@ data class MetadataResult(
     val confidence: Double = 0.0
 )
 
+internal fun resolveMetadataLanguageTag(
+    appLanguage: String?,
+    systemLanguage: String?
+): String {
+    val normalized = appLanguage?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+    val code = when {
+        normalized.isBlank() || normalized == "system" ->
+            systemLanguage?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty().ifBlank { "tr" }
+        else -> normalized
+    }
+    return when {
+        code.startsWith("tr") -> "tr-TR"
+        code.startsWith("en") -> "en-US"
+        code.startsWith("ar") -> "ar-SA"
+        code.startsWith("de") -> "de-DE"
+        code.startsWith("fr") -> "fr-FR"
+        code.startsWith("es") -> "es-ES"
+        code.startsWith("ru") -> "ru-RU"
+        code.startsWith("it") -> "it-IT"
+        code.startsWith("pt") -> "pt-PT"
+        else -> "tr-TR"
+    }
+}
+
 internal fun metadataTitleSimilarity(
     requestedTitle: String,
     candidateTitle: String?,
@@ -239,11 +263,11 @@ class MetadataProvider @Inject constructor(
                 MIN_TITLE_SIMILARITY_WITHOUT_YEAR
             }
             if (bestTitleSim < requiredTitleSimilarity) {
-                Timber.w("Title similarity too low ($bestTitleSim, threshold=$requiredTitleSimilarity) for '$cleanTitle' vs '${bestMatch.result.title ?: bestMatch.result.name}' — rejecting")
+                Timber.w("Metadata title similarity below threshold; rejecting candidate")
                 return null
             }
 
-            Timber.d("TMDB match: '${bestMatch.result.title ?: bestMatch.result.name}' type=${bestMatch.detailType} score=$bestScore sim=$bestTitleSim for query='$cleanTitle'")
+            Timber.d("TMDB match accepted: type=%s score=%.2f", bestMatch.detailType, bestScore)
 
             // Fetch full details
             val detail = when (bestMatch.detailType) {
@@ -267,14 +291,17 @@ class MetadataProvider @Inject constructor(
             return result.takeIf { it.hasUsableDetails() }
         } catch (e: Exception) {
             e.rethrowIfCancellation()
-            Timber.e(e, "Failed to fetch metadata for: $title")
+            Timber.e("Metadata fetch failed: %s", e.javaClass.simpleName)
             return null
         }
     }
 
     private suspend fun currentLanguageTag(): String {
-        settingsDataStore.settings.first()
-        return TURKISH_METADATA_LANGUAGE
+        val settings = settingsDataStore.settings.first()
+        return resolveMetadataLanguageTag(
+            appLanguage = settings.appLanguage,
+            systemLanguage = java.util.Locale.getDefault().language
+        )
     }
 
     private suspend fun fetchDetailByTmdbId(
@@ -302,7 +329,7 @@ class MetadataProvider @Inject constructor(
             fetchDetailByTmdbId(tmdbId, contentType, ENGLISH_FALLBACK_LANGUAGE)
         }.onFailure { error ->
             error.rethrowIfCancellation()
-            Timber.w(error, "Failed to fetch English fallback metadata for TMDB id=$tmdbId")
+            Timber.w("English metadata fallback failed: %s", error.javaClass.simpleName)
         }.getOrNull()
     }
 

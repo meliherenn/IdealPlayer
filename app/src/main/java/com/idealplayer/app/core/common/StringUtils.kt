@@ -4,13 +4,36 @@ import java.text.Normalizer
 import java.util.Locale
 
 object StringUtils {
+    // Regex is immutable; share compiled patterns across catalog rows and concurrent searches.
+    private val combiningMarksPattern = Regex("[\\p{InCombiningDiacriticalMarks}]")
+    private val nonWordPattern = Regex("[^a-zA-Z0-9\\s]")
+    private val whitespacePattern = Regex("\\s+")
+    private val quotesPattern = Regex("[\"“”]")
+    private val minimalSeparatorsPattern = Regex("[-_.:|/\\\\]+")
+    private val providerPrefixPattern = Regex("(?i)^\\s*(?:(?:TR|EN|ENG|DE|FR|ES|IT|AR|NL|VOD|F[İI]LM|MOVIE|S[İI]NEMA)\\s*[:|/\\-]\\s*)+")
+    private val fileExtensionsPattern = Regex("(?i)\\.(mkv|mp4|avi|srt|sub)\\b")
+    private val qualityTagsPattern = Regex("(?i)\\b(1080p|720p|4k|8k|2160p|1440p|480p|360p|uhd|fhd|hd|x264|x265|hevc|h264|h265|av1|xvid|divx|web-dl|webrip|web|hdrip|bluray|bdrip|brrip|dvdrip|cam|ts|tc|scr|screener)\\b")
+    private val displayTagsPattern = Regex("(?i)\\b(hdr|hdr10|10bit|8bit|60fps)\\b")
+    private val episodeTagsPattern = Regex("(?i)\\b(S\\d{1,2}E\\d{1,2}|S\\d{1,2}|E\\d{1,2})\\b")
+    private val languageTagsPattern = Regex("(?i)\\b(tur|turkce|türkçe|ingilizce|eng|altyazil?i?|dublajl?i?|multi|dual)\\b")
+    private val languageAnnotationsPattern = Regex("(?i)(\\([^)]*(dublaj|altyaz)[^)]*\\))|\\[(?:[^]]*(dublaj|altyaz)[^]]*)\\]")
+    private val wrappedYearPattern = Regex("\\(\\d{4}\\)|\\[\\d{4}\\]")
+    private val standaloneYearPattern = Regex("\\b(19|20)\\d{2}\\b")
+    private val bracketNotesPattern = Regex("\\[[^\\]]*\\]")
+    private val shortParenthesesPattern = Regex("\\([^)]{1,15}\\)")
+    private val separatorsPattern = Regex("[-+_.:|/\\\\]+")
+    private val alternateTitleSeparatorPattern = Regex("\\s+(?:\\+|/|\\||-|–|—)\\s+")
+    private val parenthesizedYearPattern = Regex("\\((19|20)\\d{2}\\)")
+    private val bracketedYearPattern = Regex("\\[(19|20)\\d{2}\\]")
+    private val anyYearPattern = Regex("(19|20)\\d{2}")
+
     fun normalizeTitle(title: String): String {
         return Normalizer.normalize(transliterateSpecialLetters(title), Normalizer.Form.NFD)
-            .replace(Regex("[\\p{InCombiningDiacriticalMarks}]"), "")
-            .replace(Regex("[^a-zA-Z0-9\\s]"), "")
+            .replace(combiningMarksPattern, "")
+            .replace(nonWordPattern, "")
             .trim()
             .lowercase(Locale.ENGLISH)
-            .replace(Regex("\\s+"), " ")
+            .replace(whitespacePattern, " ")
     }
 
     private fun transliterateSpecialLetters(value: String): String {
@@ -39,10 +62,10 @@ object StringUtils {
         // Keep numeric titles such as "10", but remove wrapper quotes/separators.
         if (title.trim().length <= 3) {
             return title.trim()
-                .replace(Regex("[\"“”]"), "")
-                .replace(Regex("[-_.:|/\\\\]+"), " ")
+                .replace(quotesPattern, "")
+                .replace(minimalSeparatorsPattern, " ")
                 .trim()
-                .replace(Regex("\\s+"), " ")
+                .replace(whitespacePattern, " ")
         }
 
         var clean = title
@@ -50,51 +73,51 @@ object StringUtils {
         // Provider catalogs commonly prepend locale/content buckets. Remove only tokens that
         // are followed by an explicit separator so real titles such as "Tron" stay intact.
         clean = clean.replace(
-            Regex("(?i)^\\s*(?:(?:TR|EN|ENG|DE|FR|ES|IT|AR|NL|VOD|F[İI]LM|MOVIE|S[İI]NEMA)\\s*[:|/\\-]\\s*)+"),
+            providerPrefixPattern,
             ""
         )
 
         // 1. Remove common file extensions and tags
-        clean = clean.replace(Regex("(?i)\\.(mkv|mp4|avi|srt|sub)\\b"), "")
+        clean = clean.replace(fileExtensionsPattern, "")
 
         // 2. Remove quality and codec tags (more comprehensive)
-        clean = clean.replace(Regex("(?i)\\b(1080p|720p|4k|8k|2160p|1440p|480p|360p|uhd|fhd|hd|x264|x265|hevc|h264|h265|av1|xvid|divx|web-dl|webrip|web|hdrip|bluray|bdrip|brrip|dvdrip|cam|ts|tc|scr|screener)\\b"), "")
+        clean = clean.replace(qualityTagsPattern, "")
 
         // 3. Remove HDR, 10bit, 60fps, etc.
-        clean = clean.replace(Regex("(?i)\\b(hdr|hdr10|10bit|8bit|60fps)\\b"), "")
+        clean = clean.replace(displayTagsPattern, "")
 
         // 4. Remove S01E01, S01, E01 style tags
-        clean = clean.replace(Regex("(?i)\\b(S\\d{1,2}E\\d{1,2}|S\\d{1,2}|E\\d{1,2})\\b"), "")
+        clean = clean.replace(episodeTagsPattern, "")
 
         // 5. Remove language, dubbing, sub tags
-        clean = clean.replace(Regex("(?i)\\b(tur|turkce|türkçe|ingilizce|eng|altyazil?i?|dublajl?i?|multi|dual)\\b"), "")
-        clean = clean.replace(Regex("(?i)(\\([^)]*(dublaj|altyaz)[^)]*\\))|\\[(?:[^]]*(dublaj|altyaz)[^]]*)\\]"), "")
+        clean = clean.replace(languageTagsPattern, "")
+        clean = clean.replace(languageAnnotationsPattern, "")
 
         // 6. Remove year in parentheses or brackets (but save for later use)
-        clean = clean.replace(Regex("\\(\\d{4}\\)|\\[\\d{4}\\]"), "")
-        clean = clean.replace(Regex("\\b(19|20)\\d{2}\\b"), "")
+        clean = clean.replace(wrappedYearPattern, "")
+        clean = clean.replace(standaloneYearPattern, "")
 
         // 7. Remove content commonly inside brackets or parentheses that is noise
         // e.g. [TR-EN], (ProviderName) — but be careful not to remove meaningful parenthetical names
-        clean = clean.replace(Regex("\\[[^\\]]*\\]"), "")
+        clean = clean.replace(bracketNotesPattern, "")
         // Only remove parenthetical content if it looks like noise (short, has numbers/special chars)
-        clean = clean.replace(Regex("\\([^)]{1,15}\\)"), "")
+        clean = clean.replace(shortParenthesesPattern, "")
 
         // 8. Normalize quote/separator punctuation so provider titles still match TMDB titles.
         // Example: "Doctor Who" Joy to the World -> Doctor Who Joy to the World
-        clean = clean.replace(Regex("[\"“”]"), "")
-        clean = clean.replace(Regex("[-+_.:|/\\\\]+"), " ")
+        clean = clean.replace(quotesPattern, "")
+        clean = clean.replace(separatorsPattern, " ")
 
         // 9. Remove multiple spaces and trim
-        val result = clean.trim().replace(Regex("\\s+"), " ")
+        val result = clean.trim().replace(whitespacePattern, " ")
 
         // Safety: if cleaning destroyed the title, fall back to original with minimal cleanup
         return if (result.isBlank() || result.length < 2) {
             title.trim()
-                .replace(Regex("[\"“”]"), "")
-                .replace(Regex("[-_.:|/\\\\]+"), " ")
+                .replace(quotesPattern, "")
+                .replace(minimalSeparatorsPattern, " ")
                 .trim()
-                .replace(Regex("\\s+"), " ")
+                .replace(whitespacePattern, " ")
         } else {
             result
         }
@@ -108,7 +131,7 @@ object StringUtils {
      */
     fun metadataSearchTitleVariants(title: String): List<String> {
         val titleWithoutYear = extractYearFromTitle(title).first
-        val splitParts = titleWithoutYear.split(Regex("\\s+(?:\\+|/|\\||-|–|—)\\s+"))
+        val splitParts = titleWithoutYear.split(alternateTitleSeparatorPattern)
         val noiseTokens = setOf("tr", "en", "eng", "vod", "film", "movie", "sinema")
 
         return buildList {
@@ -130,7 +153,7 @@ object StringUtils {
      */
     fun extractYearFromTitle(title: String): Pair<String, Int?> {
         // Try parenthesized year first
-        val parenMatch = Regex("\\((19|20)\\d{2}\\)").find(title)
+        val parenMatch = parenthesizedYearPattern.find(title)
         if (parenMatch != null) {
             val year = parenMatch.value.trim('(', ')').toIntOrNull()
             val cleaned = title.replace(parenMatch.value, "").trim()
@@ -138,7 +161,7 @@ object StringUtils {
         }
 
         // Try bracketed year
-        val bracketMatch = Regex("\\[(19|20)\\d{2}\\]").find(title)
+        val bracketMatch = bracketedYearPattern.find(title)
         if (bracketMatch != null) {
             val year = bracketMatch.value.trim('[', ']').toIntOrNull()
             val cleaned = title.replace(bracketMatch.value, "").trim()
@@ -146,7 +169,7 @@ object StringUtils {
         }
 
         // Try trailing standalone year
-        val trailingMatch = Regex("\\b(19|20)\\d{2}\\b").findAll(title).lastOrNull()
+        val trailingMatch = standaloneYearPattern.findAll(title).lastOrNull()
         if (trailingMatch != null) {
             val year = trailingMatch.value.toIntOrNull()
             return Pair(title, year)
@@ -251,7 +274,7 @@ object StringUtils {
 
     fun extractYear(text: String?): Int? {
         if (text.isNullOrBlank()) return null
-        val match = Regex("(19|20)\\d{2}").find(text)
+        val match = anyYearPattern.find(text)
         return match?.value?.toIntOrNull()
     }
 }

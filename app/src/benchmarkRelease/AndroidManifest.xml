@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- Component fixtures invoke real UI functions; never present in normal APKs. -->
+        <activity
+            android:name=".benchmark.ListIdentityMeasurementActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true" />
+        <!-- This receiver exists only in the benchmark target APK. Requiring DUMP limits
+             invocation to adb shell/system processes; it is absent from Play release builds. -->
+        <receiver
+            android:name=".benchmark.BenchmarkFixtureReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="com.idealplayer.app.benchmark.SETUP" />
+                <action android:name="com.idealplayer.app.benchmark.FIXTURE_STATUS" />
+                <action android:name="com.idealplayer.app.benchmark.PLAYBACK_STATUS" />
+                <action android:name="com.idealplayer.app.benchmark.EPG_ADVANCE" />
+                <action android:name="com.idealplayer.app.benchmark.GRID_SETUP" />
+                <action android:name="com.idealplayer.app.benchmark.HOME_SETUP" />
+                <action android:name="com.idealplayer.app.benchmark.PROFILE_SETUP" />
+                <action android:name="com.idealplayer.app.benchmark.HOME_METRICS_START" />
+                <action android:name="com.idealplayer.app.benchmark.HOME_METRICS_SNAPSHOT" />
+                <action android:name="com.idealplayer.app.benchmark.LIVE_METRICS_START" />
+                <action android:name="com.idealplayer.app.benchmark.LIVE_METRICS_SAMPLE" />
+                <action android:name="com.idealplayer.app.benchmark.LIVE_METRICS_STOP" />
+                <action android:name="com.idealplayer.app.benchmark.NAV_PROBE_START" />
+                <action android:name="com.idealplayer.app.benchmark.NAV_PROBE_STATUS" />
+                <action android:name="com.idealplayer.app.benchmark.NAV_PROBE_RECREATE" />
+                <action android:name="com.idealplayer.app.benchmark.ARTWORK_SETUP" />
+                <action android:name="com.idealplayer.app.benchmark.ARTWORK_METRICS_START" />
+                <action android:name="com.idealplayer.app.benchmark.ARTWORK_METRICS_SNAPSHOT" />
+                <action android:name="com.idealplayer.app.benchmark.GRID_METRICS_START" />
+                <action android:name="com.idealplayer.app.benchmark.GRID_METRICS_SNAPSHOT" />
+                <action android:name="com.idealplayer.app.benchmark.COMPOSITION_RESET" />
+                <action android:name="com.idealplayer.app.benchmark.COMPOSITION_SNAPSHOT" />
+            </intent-filter>
+        </receiver>
+    </application>
+
+</manifest>

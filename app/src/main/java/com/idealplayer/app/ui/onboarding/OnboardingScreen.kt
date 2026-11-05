@@ -15,6 +15,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -31,6 +35,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -52,6 +58,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,13 +68,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -76,6 +86,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -84,9 +98,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -97,8 +113,12 @@ import com.idealplayer.app.core.designsystem.theme.A2Shape
 import com.idealplayer.app.core.designsystem.theme.A2Spacing
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
 import com.idealplayer.app.core.designsystem.theme.LocalIdealPlayerDimens
+import com.idealplayer.app.core.model.CatalogSyncProgress
+import com.idealplayer.app.core.model.CatalogSyncStage
 import com.idealplayer.app.core.model.Playlist
+import com.idealplayer.app.core.model.PlaylistSummary
 import com.idealplayer.app.core.model.PlaylistType
+import com.idealplayer.app.core.model.toSummary
 import com.idealplayer.app.data.repository.ConnectedSetupRepository
 import com.idealplayer.app.data.repository.ConnectedSetupRepository.Companion.PAIRING_POLL_INTERVAL_MS
 import com.idealplayer.app.data.repository.ConnectedSetupRepository.Companion.PAIRING_STATUS_COMPLETED
@@ -106,18 +126,22 @@ import com.idealplayer.app.data.repository.ConnectedSetupRepository.Companion.PA
 import com.idealplayer.app.data.repository.ConnectedSetupRepository.Companion.PAIRING_STATUS_EXPIRED
 import com.idealplayer.app.data.repository.ConnectedSetupRepository.Companion.PAIRING_STATUS_PENDING
 import com.idealplayer.app.data.repository.PlaylistRepository
+import com.idealplayer.app.ui.components.CatalogSyncDialog
+import com.idealplayer.app.ui.components.CatalogSyncStatusSurface
 import com.idealplayer.app.ui.components.rememberTvFocusVisualState
 import com.idealplayer.app.ui.components.a2.A2ActionButton
 import com.idealplayer.app.ui.components.a2.A2ActionVariant
 import com.idealplayer.app.ui.components.a2.A2Badge
 import com.idealplayer.app.ui.components.a2.A2BadgeTone
 import com.idealplayer.app.ui.components.a2.A2DialogShell
+import com.idealplayer.app.ui.components.a2.A2Dialog
 import com.idealplayer.app.ui.components.a2.A2IconButton
 import com.idealplayer.app.ui.components.a2.A2ProgressIndicator
 import com.idealplayer.app.ui.components.a2.A2StatusSurface
 import com.idealplayer.app.ui.components.a2.A2StatusType
 import com.idealplayer.app.ui.components.a2.A2TextField
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -136,13 +160,13 @@ import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 private const val TV_ONBOARDING_LOG_TAG = "TvOnboarding"
 
 data class OnboardingState(
-    val playlists: List<Playlist> = emptyList(),
+    val playlists: List<PlaylistSummary> = emptyList(),
     val isLoading: Boolean = true,
     val showWelcome: Boolean = true,
     val showAddDialog: Boolean = false,
     val isSyncing: Boolean = false,
-    val syncMessage: String = "",
-    val syncError: String? = null,
+    val syncProgress: CatalogSyncProgress? = null,
+    val syncError: Int? = null,
     val pairingCode: String? = null,
     val pairingUrl: String? = null,
     val pairingWebBaseUrl: String? = null,
@@ -163,12 +187,13 @@ class OnboardingViewModel @Inject constructor(
     val state: StateFlow<OnboardingState> = _state.asStateFlow()
 
     private var pairingJob: Job? = null
+    private var syncJob: Job? = null
 
     init {
         viewModelScope.launch {
             try {
                 Timber.d("Starting playlist collection")
-                playlistRepository.getAllPlaylists().collect { playlists ->
+                playlistRepository.getPlaylistSummaries().collect { playlists ->
                     Timber.d("Collected playlists: count=%d", playlists.size)
                     _state.update {
                         it.copy(
@@ -179,7 +204,7 @@ class OnboardingViewModel @Inject constructor(
                     }
                 }
             } catch(e: Exception) {
-                Timber.e(e, "Error collecting playlists")
+                Timber.e("Error collecting playlists: %s", e.javaClass.simpleName)
                 _state.update { it.copy(isLoading = false) }
             }
         }
@@ -261,14 +286,14 @@ class OnboardingViewModel @Inject constructor(
                                     pairingErrorMessage = null
                                 )
                             }
-                            selectPlaylist(playlist, onPlaylistSelected)
+                            selectPlaylist(playlist.toSummary(), onPlaylistSelected)
                         } catch (error: Exception) {
                             error.rethrowIfCancellation()
                             Timber.e("Failed to save Connected IdealPlayer playlist: %s", error.javaClass.simpleName)
                             _state.update {
                                 it.copy(
                                     pairingStatus = PAIRING_STATUS_ERROR,
-                                    pairingErrorMessage = "Playlist kaydedilemedi: ${error.localizedMessage ?: "Geçersiz paket."}"
+                                    pairingErrorMessage = "Playlist kaydedilemedi: Geçersiz paket."
                                 )
                             }
                         }
@@ -345,45 +370,67 @@ class OnboardingViewModel @Inject constructor(
                     password = if (type == PlaylistType.XTREAM_CODES) password else ""
                 )
                 val id = playlistRepository.savePlaylist(playlist)
-                val savedPlaylist = playlist.copy(id = id)
+                val savedPlaylist = playlist.copy(id = id).toSummary()
                 _state.update { it.copy(showAddDialog = false) }
                 selectPlaylist(savedPlaylist, onSuccess)
             } catch (e: Exception) {
-                Timber.e(e, "Failed to add playlist")
-                _state.update { it.copy(syncError = e.localizedMessage ?: "Failed to add playlist") }
+                Timber.e("Failed to add playlist: %s", e.javaClass.simpleName)
+                _state.update { it.copy(syncError = R.string.error_playlist_add) }
             }
         }
     }
 
-    fun selectPlaylist(playlist: Playlist, onSelected: () -> Unit) {
-        viewModelScope.launch {
+    fun selectPlaylist(playlist: PlaylistSummary, onSelected: () -> Unit) {
+        if (syncJob?.isActive == true) return
+        syncJob = viewModelScope.launch {
             _state.update {
                 it.copy(
                     isSyncing = true,
-                    syncMessage = "Syncing playlist...",
+                    syncProgress = CatalogSyncProgress(
+                        playlistId = playlist.id,
+                        stage = CatalogSyncStage.PREPARING
+                    ),
                     syncError = null
                 )
             }
+            val progressCollector = launch {
+                playlistRepository.observeCatalogSyncProgress(playlist.id).collect { progress ->
+                    if (progress != null) {
+                        _state.update { current ->
+                            current.copy(syncProgress = progress)
+                        }
+                    }
+                }
+            }
             try {
-                when (val syncResult = playlistRepository.syncPlaylist(playlist)) {
+                if (playlist.requiresCredentialReentry) {
+                    _state.update {
+                        it.copy(
+                            syncError = R.string.error_source_unreadable
+                        )
+                    }
+                    return@launch
+                }
+                val source = playlistRepository.getPlaylistById(playlist.id)
+                    ?: error("Playlist is unavailable")
+                when (val syncResult = playlistRepository.syncPlaylist(source)) {
                     is Resource.Success -> {
                         playlistRepository.activatePlaylist(playlist.id)
-                        _state.update { it.copy(isSyncing = false, syncMessage = "") }
                         onSelected()
                     }
 
                     is Resource.Error -> {
-                        Timber.w(syncResult.throwable, "Playlist sync failed, checking existing content")
+                        Timber.w(
+                            "Playlist sync failed (%s), checking existing content",
+                            syncResult.throwable?.javaClass?.simpleName ?: "Unknown"
+                        )
                         if (playlistRepository.hasSyncedContent(playlist.id)) {
                             playlistRepository.activatePlaylist(playlist.id)
-                            _state.update { it.copy(isSyncing = false, syncMessage = "") }
                             onSelected()
                         } else {
                             _state.update {
                                 it.copy(
-                                    isSyncing = false,
-                                    syncMessage = "",
-                                    syncError = syncResult.message
+                                    syncError = R.string.catalog_sync_failed
                                 )
                             }
                         }
@@ -391,22 +438,49 @@ class OnboardingViewModel @Inject constructor(
 
                     Resource.Loading -> Unit
                 }
+            } catch (e: CancellationException) {
+                Timber.i("Playlist sync cancelled")
+                throw e
             } catch (e: Exception) {
-                Timber.e(e, "Failed to sync selected playlist")
+                Timber.e("Failed to sync selected playlist: %s", e.javaClass.simpleName)
+                _state.update {
+                    it.copy(
+                        syncError = R.string.catalog_sync_failed
+                    )
+                }
+            } finally {
+                progressCollector.cancel()
                 _state.update {
                     it.copy(
                         isSyncing = false,
-                        syncMessage = "",
-                        syncError = e.localizedMessage ?: "Playlist sync failed"
+                        syncProgress = null
                     )
                 }
+                syncJob = null
             }
         }
     }
 
-    fun deletePlaylist(playlist: Playlist) {
+    fun cancelSync() {
+        syncJob?.cancel(CancellationException("Playlist sync cancelled by user"))
+    }
+
+    fun deletePlaylist(playlist: PlaylistSummary) {
         viewModelScope.launch {
-            playlistRepository.deletePlaylist(playlist)
+            playlistRepository.getPlaylistById(playlist.id)?.let { source ->
+                playlistRepository.deletePlaylist(source)
+            }
+        }
+    }
+
+    fun loadPlaylistForEditing(playlist: PlaylistSummary, onLoaded: (Playlist) -> Unit) {
+        viewModelScope.launch {
+            val source = playlistRepository.getPlaylistById(playlist.id)
+            if (source == null) {
+                _state.update { it.copy(syncError = R.string.error_playlist_unavailable) }
+            } else {
+                onLoaded(source)
+            }
         }
     }
 
@@ -442,8 +516,8 @@ class OnboardingViewModel @Inject constructor(
                 )
                 onSuccess()
             } catch (e: Exception) {
-                Timber.e(e, "Failed to edit playlist")
-                _state.update { it.copy(syncError = e.localizedMessage ?: "Failed to edit playlist") }
+                Timber.e("Failed to edit playlist: %s", e.javaClass.simpleName)
+                _state.update { it.copy(syncError = R.string.error_playlist_edit) }
             }
         }
     }
@@ -455,7 +529,7 @@ class OnboardingViewModel @Inject constructor(
         server: String,
         username: String,
         password: String,
-        onResult: (String) -> Unit
+        onResult: (Boolean) -> Unit
     ) {
         viewModelScope.launch {
             val draft = Playlist(
@@ -467,7 +541,7 @@ class OnboardingViewModel @Inject constructor(
                 password = password
             )
             val result = playlistRepository.testConnection(draft)
-            onResult(result.fold({ it }, { it.message ?: "Connection failed" }))
+            onResult(result.isSuccess)
         }
     }
 }
@@ -503,14 +577,27 @@ fun OnboardingScreen(
 }
 
 @Composable
-private fun MobileWelcomeContent(onStart: () -> Unit) {
-    var showHowItWorks by remember { mutableStateOf(false) }
+internal fun MobileWelcomeContent(onStart: () -> Unit) {
+    var showHowItWorks by rememberSaveable { mutableStateOf(false) }
+    val compactHeight = LocalConfiguration.current.screenHeightDp < 480
+    val howFocusRequester = remember { FocusRequester() }
+    val closeFocusRequester = remember { FocusRequester() }
+    var restoreHowFocus by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showHowItWorks) {
+        if (!showHowItWorks && restoreHowFocus) {
+            withFrameNanos { }
+            howFocusRequester.requestFocus()
+            restoreHowFocus = false
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(IdealPlayerColors.Background)
-            .statusBarsPadding()
+            .safeDrawingPadding()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -518,7 +605,7 @@ private fun MobileWelcomeContent(onStart: () -> Unit) {
         Image(
             painter = painterResource(R.drawable.idealplayer_logo),
             contentDescription = stringResource(R.string.app_name),
-            modifier = Modifier.width(132.dp).height(88.dp)
+            modifier = Modifier.width(132.dp).height(if (compactHeight) 56.dp else 88.dp)
         )
         Text(
             text = stringResource(R.string.a2_welcome_title),
@@ -534,7 +621,7 @@ private fun MobileWelcomeContent(onStart: () -> Unit) {
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth()
         )
-        Image(
+        if (!compactHeight) Image(
             painter = painterResource(R.drawable.a2_artwork_coast),
             contentDescription = null,
             modifier = Modifier
@@ -564,29 +651,35 @@ private fun MobileWelcomeContent(onStart: () -> Unit) {
                         lineHeight = 14.sp
                     ),
                     color = IdealPlayerColors.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
         A2ActionButton(
             text = stringResource(R.string.a2_welcome_start),
             onClick = onStart,
-            modifier = Modifier.width(164.dp)
+            modifier = Modifier.widthIn(min = 164.dp, max = 360.dp).fillMaxWidth()
         )
         A2ActionButton(
             text = stringResource(R.string.a2_welcome_how),
-            onClick = { showHowItWorks = true },
+            onClick = {
+                restoreHowFocus = true
+                showHowItWorks = true
+            },
             variant = A2ActionVariant.Secondary,
-            modifier = Modifier.width(164.dp)
+            modifier = Modifier.widthIn(min = 164.dp, max = 360.dp).fillMaxWidth()
+                .focusRequester(howFocusRequester)
         )
     }
 
     if (showHowItWorks) {
-        Dialog(
+        A2Dialog(
             onDismissRequest = { showHowItWorks = false },
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
+            LaunchedEffect(Unit) {
+                withFrameNanos { }
+                closeFocusRequester.requestFocus()
+            }
             A2DialogShell(
                 title = stringResource(R.string.a2_welcome_how_title),
                 message = stringResource(R.string.a2_welcome_how_message),
@@ -596,7 +689,8 @@ private fun MobileWelcomeContent(onStart: () -> Unit) {
                     A2ActionButton(
                         text = stringResource(R.string.a2_action_close),
                         onClick = { showHowItWorks = false },
-                        modifier = Modifier.width(164.dp)
+                        modifier = Modifier.widthIn(min = 164.dp, max = 360.dp).fillMaxWidth()
+                            .focusRequester(closeFocusRequester)
                     )
                 }
             )
@@ -636,11 +730,9 @@ private fun MobileOnboardingContent(
             Spacer(modifier = Modifier.height(A2Spacing.lg))
 
             if (state.isSyncing) {
-                A2StatusSurface(
-                    type = A2StatusType.Syncing,
-                    title = stringResource(R.string.a2_playlist_preparing_title),
-                    message = state.syncMessage,
-                    stateDescription = state.syncMessage,
+                CatalogSyncStatusSurface(
+                    progress = state.syncProgress,
+                    onCancel = viewModel::cancelSync,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
@@ -656,7 +748,7 @@ private fun MobileOnboardingContent(
                 )
             } else {
                 state.syncError?.let { error ->
-                    SyncErrorPanel(message = error)
+                    SyncErrorPanel(message = stringResource(error))
                     Spacer(modifier = Modifier.height(20.dp))
                 }
 
@@ -673,7 +765,7 @@ private fun MobileOnboardingContent(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        "Aktif kaynak, içerik sayıları ve hızlı işlemler tek ekranda.",
+                        stringResource(R.string.playlists_overview),
                         style = MaterialTheme.typography.bodyMedium,
                         color = IdealPlayerColors.TextSecondary
                     )
@@ -688,7 +780,9 @@ private fun MobileOnboardingContent(
                                 playlist = playlist,
                                 isTv = false,
                                 onSelect = { viewModel.selectPlaylist(playlist, onPlaylistSelected) },
-                                onEdit = { editingPlaylist = playlist },
+                                onEdit = {
+                                    viewModel.loadPlaylistForEditing(playlist) { editingPlaylist = it }
+                                },
                                 onDelete = { viewModel.deletePlaylist(playlist) }
                             )
                         }
@@ -742,7 +836,7 @@ private fun TvOnboardingContent(
     onPlaylistSelected: () -> Unit
 ) {
     val addPlaylistFocusRequester = remember { FocusRequester() }
-    val playlistIds = remember(state.playlists) { state.playlists.map(Playlist::id) }
+    val playlistIds = remember(state.playlists) { state.playlists.map(PlaylistSummary::id) }
     val playlistFocusRequesters = remember(playlistIds) {
         playlistIds.associateWith { FocusRequester() }
     }
@@ -826,7 +920,7 @@ private fun TvOnboardingContent(
 
             state.syncError?.let { error ->
                 Box(modifier = Modifier.padding(horizontal = 72.dp)) {
-                    SyncErrorPanel(message = error)
+                    SyncErrorPanel(message = stringResource(error))
                 }
                 Spacer(modifier = Modifier.height(16.dp))
             }
@@ -901,7 +995,7 @@ private fun TvOnboardingContent(
                             onSelect = { viewModel.selectPlaylist(playlist, onPlaylistSelected) },
                             onEdit = {
                                 restorePlaylistFocusId = playlist.id
-                                editingPlaylist = playlist
+                                viewModel.loadPlaylistForEditing(playlist) { editingPlaylist = it }
                             },
                             onDelete = {
                                 deletedPlaylistIdAwaitingFocus = playlist.id
@@ -914,7 +1008,10 @@ private fun TvOnboardingContent(
         }
 
         if (state.isSyncing) {
-            TvSyncingOverlay(message = state.syncMessage)
+            CatalogSyncDialog(
+                progress = state.syncProgress,
+                onCancel = viewModel::cancelSync
+            )
         }
 
         if (state.showAddDialog) {
@@ -1087,7 +1184,7 @@ private fun EmptyMobilePlaylistState(
 
 @Composable
 private fun PlaylistCard(
-    playlist: Playlist,
+    playlist: PlaylistSummary,
     isTv: Boolean,
     onSelect: () -> Unit,
     onEdit: (() -> Unit)? = null,
@@ -1155,13 +1252,25 @@ private fun PlaylistCard(
                     )
                 }
 
-                if (playlist.isActive) {
-                    A2Badge(
-                        text = stringResource(R.string.a2_state_active),
-                        tone = A2BadgeTone.Selected,
-                        leadingIcon = Icons.Filled.CheckCircle,
-                        stateDescription = stringResource(R.string.a2_selected_playlist_state)
-                    )
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (playlist.requiresCredentialReentry) {
+                        A2Badge(
+                            text = stringResource(R.string.a2_state_credentials_required),
+                            tone = A2BadgeTone.Error,
+                            stateDescription = stringResource(R.string.a2_credentials_required_state)
+                        )
+                    }
+                    if (playlist.isActive) {
+                        A2Badge(
+                            text = stringResource(R.string.a2_state_active),
+                            tone = A2BadgeTone.Selected,
+                            leadingIcon = Icons.Filled.CheckCircle,
+                            stateDescription = stringResource(R.string.a2_selected_playlist_state)
+                        )
+                    }
                 }
             }
 
@@ -1271,7 +1380,7 @@ private fun PlaylistIconAction(
 
 @Composable
 private fun TvPlaylistHeader(
-    playlists: List<Playlist>,
+    playlists: List<PlaylistSummary>,
     modifier: Modifier = Modifier,
     addButtonModifier: Modifier = Modifier,
     onAddPlaylist: () -> Unit
@@ -1426,7 +1535,7 @@ private fun TvDashboardMetric(
 
 @Composable
 private fun TvPlaylistRow(
-    playlist: Playlist,
+    playlist: PlaylistSummary,
     modifier: Modifier = Modifier,
     onSelect: () -> Unit,
     onEdit: (() -> Unit)? = null,
@@ -1487,6 +1596,13 @@ private fun TvPlaylistRow(
                                 )
                                 if (playlist.isActive) {
                                     TvActivePill()
+                                }
+                                if (playlist.requiresCredentialReentry) {
+                                    A2Badge(
+                                        text = stringResource(R.string.a2_state_credentials_required),
+                                        tone = A2BadgeTone.Error,
+                                        stateDescription = stringResource(R.string.a2_credentials_required_state)
+                                    )
                                 }
                             }
                             Spacer(modifier = Modifier.height(6.dp))
@@ -1664,7 +1780,7 @@ private fun AddPlaylistDialog(
     isTv: Boolean,
     onDismiss: () -> Unit,
     onAdd: (String, PlaylistType, String, String, String, String, String) -> Unit,
-    onTest: (String, PlaylistType, String, String, String, String, (String) -> Unit) -> Unit,
+    onTest: (String, PlaylistType, String, String, String, String, (Boolean) -> Unit) -> Unit,
     onQrClick: (() -> Unit)? = null
 ) {
     if (isTv) {
@@ -1688,7 +1804,7 @@ private fun EditPlaylistDialog(
     playlist: Playlist,
     onDismiss: () -> Unit,
     onSave: (String, PlaylistType, String, String, String, String, String) -> Unit,
-    onTest: (String, PlaylistType, String, String, String, String, (String) -> Unit) -> Unit
+    onTest: (String, PlaylistType, String, String, String, String, (Boolean) -> Unit) -> Unit
 ) {
     TvAddPlaylistDialog(
         initialPlaylist = playlist,
@@ -1702,13 +1818,13 @@ private fun EditPlaylistDialog(
 }
 
 @Composable
-private fun MobileAddPlaylistDialog(
+internal fun MobileAddPlaylistDialog(
     initialPlaylist: Playlist? = null,
     title: String? = null,
     primaryActionText: String? = null,
     onDismiss: () -> Unit,
     onAdd: (String, PlaylistType, String, String, String, String, String) -> Unit,
-    onTest: (String, PlaylistType, String, String, String, String, (String) -> Unit) -> Unit
+    onTest: (String, PlaylistType, String, String, String, String, (Boolean) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
     val dialogTitle = title ?: stringResource(R.string.add_playlist)
@@ -1740,7 +1856,7 @@ private fun MobileAddPlaylistDialog(
         mutableStateOf(initialPlaylist?.epgUrl.orEmpty())
     }
     var isTesting by remember { mutableStateOf(false) }
-    var testMessage by remember { mutableStateOf<String?>(null) }
+    var testSuccessful by remember { mutableStateOf<Boolean?>(null) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             runCatching {
@@ -1750,7 +1866,7 @@ private fun MobileAddPlaylistDialog(
                 )
             }
             url = uri.toString()
-            testMessage = null
+            testSuccessful = null
         }
     }
 
@@ -1774,7 +1890,7 @@ private fun MobileAddPlaylistDialog(
         )
     }
 
-    Dialog(
+    A2Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
@@ -1891,24 +2007,26 @@ private fun MobileAddPlaylistDialog(
                         imeAction = ImeAction.Done
                     )
 
-                    testMessage?.let { message ->
+                    testSuccessful?.let { succeeded ->
                         Surface(
                             shape = A2Shape.medium,
-                            color = if (isPositiveTestMessage(message)) {
+                            color = if (succeeded) {
                                 IdealPlayerColors.Success.copy(alpha = 0.12f)
                             } else {
                                 IdealPlayerColors.Error.copy(alpha = 0.12f)
                             }
                         ) {
                             Text(
-                                text = message,
+                                text = stringResource(if (succeeded) R.string.connection_success else R.string.connection_failed),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (isPositiveTestMessage(message)) {
+                                color = if (succeeded) {
                                     IdealPlayerColors.Success
                                 } else {
                                     IdealPlayerColors.Error
                                 },
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                modifier = Modifier
+                                    .semantics { liveRegion = LiveRegionMode.Polite }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
                             )
                         }
                     }
@@ -1935,7 +2053,7 @@ private fun MobileAddPlaylistDialog(
                         onClick = {
                             isTesting = true
                             onTest(name, selectedType, url, server, username, effectivePassword) { result ->
-                                testMessage = result
+                                testSuccessful = result
                                 isTesting = false
                             }
                         },
@@ -1965,7 +2083,7 @@ private fun MobileEditPlaylistDialog(
     playlist: Playlist,
     onDismiss: () -> Unit,
     onSave: (String, PlaylistType, String, String, String, String, String) -> Unit,
-    onTest: (String, PlaylistType, String, String, String, String, (String) -> Unit) -> Unit
+    onTest: (String, PlaylistType, String, String, String, String, (Boolean) -> Unit) -> Unit
 ) {
     MobileAddPlaylistDialog(
         initialPlaylist = playlist,
@@ -1978,14 +2096,14 @@ private fun MobileEditPlaylistDialog(
 }
 
 @Composable
-private fun TvAddPlaylistDialog(
+internal fun TvAddPlaylistDialog(
     initialPlaylist: Playlist? = null,
     title: String? = null,
     subtitle: String? = null,
     primaryActionText: String? = null,
     onDismiss: () -> Unit,
     onAdd: (String, PlaylistType, String, String, String, String, String) -> Unit,
-    onTest: (String, PlaylistType, String, String, String, String, (String) -> Unit) -> Unit,
+    onTest: (String, PlaylistType, String, String, String, String, (Boolean) -> Unit) -> Unit,
     onQrClick: (() -> Unit)? = null
 ) {
     val dialogTitle = title ?: stringResource(R.string.a2_add_playlist_tv_title)
@@ -2018,11 +2136,21 @@ private fun TvAddPlaylistDialog(
         mutableStateOf(initialPlaylist?.epgUrl.orEmpty())
     }
     var isTesting by remember { mutableStateOf(false) }
-    var testMessage by remember { mutableStateOf<String?>(null) }
+    var testSuccessful by remember { mutableStateOf<Boolean?>(null) }
     var shouldMoveFocusToForm by remember { mutableStateOf(false) }
 
     val typeFocusRequester = remember { FocusRequester() }
     val nameFocusRequester = remember { FocusRequester() }
+    val testActionBringIntoView = remember { BringIntoViewRequester() }
+    var testActionFocused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isTesting, testSuccessful) {
+        if (!isTesting && testSuccessful != null && testActionFocused) {
+            // Feedback adds height above the action row. Preserve a visible D-pad anchor.
+            withFrameNanos { }
+            testActionBringIntoView.bringIntoView()
+        }
+    }
 
     val effectivePassword = if (
         selectedType == PlaylistType.XTREAM_CODES &&
@@ -2044,11 +2172,6 @@ private fun TvAddPlaylistDialog(
         )
     }
 
-    LaunchedEffect(Unit) {
-        withFrameNanos { }
-        typeFocusRequester.requestFocusSafely("TV add playlist dialog provider type")
-    }
-
     LaunchedEffect(selectedType, shouldMoveFocusToForm) {
         if (shouldMoveFocusToForm) {
             withFrameNanos { }
@@ -2057,10 +2180,14 @@ private fun TvAddPlaylistDialog(
         }
     }
 
-    Dialog(
+    A2Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        LaunchedEffect(Unit) {
+            withFrameNanos { }
+            typeFocusRequester.requestFocusSafely("TV add playlist dialog provider type")
+        }
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.88f)
@@ -2116,7 +2243,7 @@ private fun TvAddPlaylistDialog(
                                 onClick = {
                                     selectedType = type
                                     shouldMoveFocusToForm = true
-                                    testMessage = null
+                                    testSuccessful = null
                                 }
                             )
                         }
@@ -2133,7 +2260,7 @@ private fun TvAddPlaylistDialog(
                         value = name,
                         onValueChange = {
                             name = it
-                            testMessage = null
+                            testSuccessful = null
                         },
                         label = stringResource(R.string.playlist_name),
                         placeholder = stringResource(R.string.a2_playlist_name_placeholder),
@@ -2146,7 +2273,7 @@ private fun TvAddPlaylistDialog(
                                 value = url,
                                 onValueChange = {
                                     url = it
-                                    testMessage = null
+                                    testSuccessful = null
                                 },
                                 label = stringResource(R.string.m3u_url),
                                 placeholder = stringResource(R.string.a2_m3u_url_placeholder),
@@ -2159,7 +2286,7 @@ private fun TvAddPlaylistDialog(
                                 value = url,
                                 onValueChange = {
                                     url = it
-                                    testMessage = null
+                                    testSuccessful = null
                                 },
                                 label = stringResource(R.string.a2_local_file_path_label),
                                 placeholder = stringResource(R.string.a2_local_file_path_placeholder)
@@ -2171,7 +2298,7 @@ private fun TvAddPlaylistDialog(
                                 value = server,
                                 onValueChange = {
                                     server = it
-                                    testMessage = null
+                                    testSuccessful = null
                                 },
                                 label = stringResource(R.string.server_url),
                                 placeholder = stringResource(R.string.a2_server_url_placeholder),
@@ -2181,7 +2308,7 @@ private fun TvAddPlaylistDialog(
                                 value = username,
                                 onValueChange = {
                                     username = it
-                                    testMessage = null
+                                    testSuccessful = null
                                 },
                                 label = stringResource(R.string.username),
                                 placeholder = stringResource(R.string.a2_username_placeholder)
@@ -2190,7 +2317,7 @@ private fun TvAddPlaylistDialog(
                                 value = password,
                                 onValueChange = {
                                     password = it
-                                    testMessage = null
+                                    testSuccessful = null
                                 },
                                 label = stringResource(R.string.password),
                                 placeholder = stringResource(R.string.a2_password_placeholder),
@@ -2204,7 +2331,7 @@ private fun TvAddPlaylistDialog(
                         value = epgUrl,
                         onValueChange = {
                             epgUrl = it
-                            testMessage = null
+                            testSuccessful = null
                         },
                         label = stringResource(R.string.a2_epg_url_optional),
                         placeholder = stringResource(R.string.a2_epg_url_placeholder),
@@ -2233,24 +2360,26 @@ private fun TvAddPlaylistDialog(
                     }
                 }
 
-                if (testMessage != null) {
+                testSuccessful?.let { succeeded ->
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        color = if (isPositiveTestMessage(testMessage)) {
+                        color = if (succeeded) {
                             IdealPlayerColors.Success.copy(alpha = 0.12f)
                         } else {
                             IdealPlayerColors.Error.copy(alpha = 0.12f)
                         }
                     ) {
                         Text(
-                            text = testMessage.orEmpty(),
+                            text = stringResource(if (succeeded) R.string.connection_success else R.string.connection_failed),
                             style = MaterialTheme.typography.bodyLarge,
-                            color = if (isPositiveTestMessage(testMessage)) {
+                            color = if (succeeded) {
                                 IdealPlayerColors.Success
                             } else {
                                 IdealPlayerColors.Error
                             },
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
+                            modifier = Modifier
+                                .semantics { liveRegion = LiveRegionMode.Polite }
+                                .padding(horizontal = 18.dp, vertical = 14.dp)
                         )
                     }
                 }
@@ -2273,14 +2402,19 @@ private fun TvAddPlaylistDialog(
                             stringResource(R.string.test_connection)
                         },
                         onClick = {
-                            isTesting = true
-                            onTest(name, selectedType, url, server, username, effectivePassword) { result ->
-                                testMessage = result
-                                isTesting = false
+                            if (!isTesting) {
+                                isTesting = true
+                                onTest(name, selectedType, url, server, username, effectivePassword) { result ->
+                                    testSuccessful = result
+                                    isTesting = false
+                                }
                             }
                         },
+                        // Keep the D-pad anchor while testing; the guard above blocks repeat requests.
                         enabled = canSave,
                         modifier = Modifier.weight(1f)
+                            .bringIntoViewRequester(testActionBringIntoView)
+                            .onFocusChanged { testActionFocused = it.isFocused }
                     )
                     TvActionButton(
                         text = dialogPrimaryActionText,
@@ -2323,6 +2457,7 @@ private fun DialogTextField(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun TvDialogTextField(
     value: String,
     onValueChange: (String) -> Unit,
@@ -2332,6 +2467,8 @@ private fun TvDialogTextField(
     focusRequester: FocusRequester? = null,
     visualTransformation: VisualTransformation = VisualTransformation.None
 ) {
+    val focusManager = LocalFocusManager.current
+    val imeVisible = WindowInsets.isImeVisible
     A2TextField(
         value = value,
         onValueChange = onValueChange,
@@ -2339,7 +2476,17 @@ private fun TvDialogTextField(
         placeholder = placeholder,
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier),
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .onPreviewKeyEvent { event ->
+                // Single-line fields otherwise consume vertical D-pad input after the IME closes.
+                // Keep horizontal keys for cursor movement and let an open IME navigate.
+                if (imeVisible || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.DirectionDown -> focusManager.moveFocus(FocusDirection.Next)
+                    Key.DirectionUp -> focusManager.moveFocus(FocusDirection.Previous)
+                    else -> false
+                }
+            },
         singleLine = true,
         visualTransformation = visualTransformation,
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = ImeAction.Next)
@@ -2531,49 +2678,6 @@ private fun TvInlineHint(
     }
 }
 
-@Composable
-private fun TvSyncingOverlay(message: String) {
-    val overlayFocusRequester = remember { FocusRequester() }
-
-    LaunchedEffect(Unit) {
-        withFrameNanos { }
-        overlayFocusRequester.requestFocusSafely("TV playlist sync overlay")
-    }
-
-    // A real dialog places the blocking state in its own focus window. Keeping this as an
-    // in-tree overlay allowed the drawer's preview handler to see Menu before the overlay,
-    // which could open navigation behind an active playlist sync.
-    Dialog(
-        onDismissRequest = {},
-        properties = DialogProperties(
-            dismissOnBackPress = false,
-            dismissOnClickOutside = false,
-            usePlatformDefaultWidth = false
-        )
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.55f))
-                .focusRequester(overlayFocusRequester)
-                .focusable()
-                // Sync has no actionable controls. Consume both key phases so no remote key
-                // leaks to the obscured drawer/content while the source is being updated.
-                .onPreviewKeyEvent { true },
-            contentAlignment = Alignment.Center
-        ) {
-            A2StatusSurface(
-                type = A2StatusType.Syncing,
-                title = stringResource(R.string.a2_playlist_preparing_title),
-                message = message,
-                modifier = Modifier
-                    .padding(A2Spacing.xl)
-                    .widthIn(min = 320.dp, max = 560.dp)
-            )
-        }
-    }
-}
-
 private fun playlistTypeIcon(type: PlaylistType): ImageVector {
     return when (type) {
         PlaylistType.M3U_URL -> Icons.Filled.Link
@@ -2591,7 +2695,7 @@ private fun playlistTypeLabel(type: PlaylistType): String {
     }
 }
 
-private fun playlistStats(playlist: Playlist): String {
+private fun playlistStats(playlist: PlaylistSummary): String {
     val stats = buildList {
         if (playlist.channelCount > 0) add("${playlist.channelCount} channels")
         if (playlist.movieCount > 0) add("${playlist.movieCount} movies")
@@ -2636,16 +2740,14 @@ private fun isDraftValid(
     }
 }
 
-private fun isPositiveTestMessage(message: String?): Boolean {
-    if (message == null) return false
-    val normalized = message.lowercase()
-    return "successful" in normalized || "ready" in normalized || "active" in normalized
-}
-
 private fun FocusRequester.requestFocusSafely(reason: String) {
     runCatching { requestFocus() }
         .onFailure { error ->
-            Timber.tag(TV_ONBOARDING_LOG_TAG).w(error, "Unable to request focus for %s", reason)
+            Timber.tag(TV_ONBOARDING_LOG_TAG).w(
+                "Unable to request focus for %s: %s",
+                reason,
+                error.javaClass.simpleName
+            )
         }
 }
 
@@ -2715,7 +2817,7 @@ private fun TvQrPairingDialog(
         closeFocusRequester.requestFocusSafely("TV QR pairing dialog close button")
     }
 
-    Dialog(
+    A2Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {

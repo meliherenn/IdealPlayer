@@ -1,4 +1,5 @@
 import java.util.Properties
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.android.application)
@@ -7,14 +8,29 @@ plugins {
     alias(libs.plugins.ksp)
     alias(libs.plugins.hilt)
     alias(libs.plugins.kotlin.serialization)
+    alias(libs.plugins.androidx.baselineprofile)
+    id("org.cyclonedx.bom") version "3.0.1"
+}
+
+val coverageEnabled = providers.gradleProperty("coverage").map(String::toBoolean).getOrElse(false)
+
+val licenseAssetsDirectory = layout.buildDirectory.dir("generated/licenseAssets")
+val prepareLicenseAssets by tasks.registering(Sync::class) {
+    from(rootProject.file("third_party/licenses")) { into("licenses") }
+    into(licenseAssetsDirectory)
+}
+
+dependencyLocking {
+    lockMode = org.gradle.api.artifacts.dsl.LockMode.STRICT
+}
+configurations.configureEach {
+    if (name == "releaseRuntimeClasspath") resolutionStrategy.activateDependencyLocking()
 }
 
 val localProperties = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.exists()) load(file.inputStream())
 }
-
-val defaultUpdateManifestUrl = "https://github.com/meliherenn/IdealPlayer/releases/latest/download/latest.json"
 
 val versionProperties = Properties().apply {
     val file = rootProject.file("version.properties")
@@ -40,10 +56,6 @@ val parsedAppVersionName = appVersionName.trim()
     .takeIf(String::isNotEmpty)
     ?: error("VERSION_NAME must not be blank")
 
-val updateManifestUrl = providers.gradleProperty("UPDATE_MANIFEST_URL").orNull
-    ?: System.getenv("UPDATE_MANIFEST_URL")
-    ?: localProperties.getProperty("UPDATE_MANIFEST_URL", defaultUpdateManifestUrl)
-
 val remoteSetupApiBaseUrl = providers.gradleProperty("REMOTE_SETUP_API_BASE_URL").orNull
     ?: System.getenv("REMOTE_SETUP_API_BASE_URL")
     ?: localProperties.getProperty("REMOTE_SETUP_API_BASE_URL", "")
@@ -52,8 +64,9 @@ val remoteSetupWebBaseUrl = providers.gradleProperty("REMOTE_SETUP_WEB_BASE_URL"
     ?: System.getenv("REMOTE_SETUP_WEB_BASE_URL")
     ?: localProperties.getProperty("REMOTE_SETUP_WEB_BASE_URL", "")
 
-val remoteSetupEnabled = remoteSetupApiBaseUrl.startsWith("https://") &&
-    remoteSetupWebBaseUrl.startsWith("https://")
+// Protocol v1 exposes/consumes the payload through a public pairing code. Keep every app
+// variant offline until owner-authenticated claim/ACK and scheduled expiry are validated.
+val remoteSetupEnabled = false
 
 fun releaseSigningProperty(name: String): String? =
     providers.gradleProperty(name).orNull
@@ -88,20 +101,19 @@ val hasReleaseSigning = configuredReleaseSigningProperties.size == releaseSignin
 
 android {
     namespace = "com.idealplayer.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.idealplayer.app"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 36
         versionCode = parsedAppVersionCode
         versionName = parsedAppVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("boolean", "COMPOSITION_METRICS_ENABLED", "false")
 
         buildConfigField("String", "TMDB_API_KEY", buildConfigString(localProperties.getProperty("TMDB_API_KEY", "")))
-        buildConfigField("boolean", "SELF_HOSTED_UPDATES_ENABLED", "false")
-        buildConfigField("String", "UPDATE_MANIFEST_URL", buildConfigString(""))
         buildConfigField("boolean", "REMOTE_SETUP_ENABLED", remoteSetupEnabled.toString())
         buildConfigField("String", "REMOTE_SETUP_API_BASE_URL", buildConfigString(remoteSetupApiBaseUrl.trimEnd('/')))
         buildConfigField("String", "REMOTE_SETUP_WEB_BASE_URL", buildConfigString(remoteSetupWebBaseUrl.trimEnd('/')))
@@ -114,10 +126,6 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-
-    kotlinOptions {
-        jvmTarget = "17"
     }
 
     buildFeatures {
@@ -135,13 +143,32 @@ android {
                 // when resolving its bundled native lib, which then fails to load.
                 test.systemProperty("user.language", "en")
                 test.systemProperty("user.country", "US")
+                if (coverageEnabled) {
+                    test.extensions.configure<org.gradle.testing.jacoco.plugins.JacocoTaskExtension> {
+                        // Robolectric's sandbox classes have no source location. Without this,
+                        // successful repository/player tests misleadingly report zero coverage.
+                        isIncludeNoLocationClasses = true
+                        includes = listOf("com.idealplayer.app.*")
+                    }
+                    // Agent instrumentation changes wall-clock timings. The ordinary unit-test
+                    // gate still runs this class; exclude it only from the coverage measurement.
+                    test.filter.excludeTestsMatching("*.CatalogStressBenchmarkTest")
+                }
             }
         }
     }
 
+    // MigrationTestHelper reads the exported Room schemas from the test APK's assets.
+    sourceSets {
+        getByName("main").assets.srcDir(licenseAssetsDirectory)
+        getByName("androidTest").assets.srcDir("$projectDir/schemas")
+    }
+
     packaging {
         resources {
-            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            // Preserve upstream license texts when multiple runtime artifacts ship the
+            // same entry. This does not replace the linked-native/source-offer review.
+            merges += "/META-INF/{AL2.0,LGPL2.1}"
         }
         jniLibs {
             useLegacyPackaging = true
@@ -164,8 +191,15 @@ android {
 
     buildTypes {
         debug {
+            enableUnitTestCoverage = coverageEnabled
             isDebuggable = true
             applicationIdSuffix = ".debug"
+            // API 26/31 Android TV system images are available locally as x86-only images.
+            // Keep x86 in the debug APK for the connected emulator matrix without expanding
+            // the Play release AAB's production ABI set.
+            ndk {
+                abiFilters += setOf("x86", "x86_64")
+            }
         }
         release {
             if (hasReleaseSigning) {
@@ -178,49 +212,78 @@ android {
                 "proguard-rules.pro"
             )
         }
-        create("selfHostedRelease") {
-            initWith(getByName("release"))
-            matchingFallbacks += listOf("release")
-            if (hasReleaseSigning) {
-                signingConfig = signingConfigs.getByName("release")
+    }
+
+}
+
+androidComponents {
+    finalizeDsl { extension ->
+        if (providers.gradleProperty("idealplayerCompositionMetrics").orNull == "true") {
+            extension.buildTypes.getByName("benchmarkRelease")
+                .buildConfigField("boolean", "COMPOSITION_METRICS_ENABLED", "true")
+        }
+        // Opt-in isolated identity for physical-device measurements with user accounts installed.
+        providers.gradleProperty("idealplayerBenchmarkApplicationIdSuffix").orNull?.let { suffix ->
+            require(suffix.matches(Regex("\\.[a-z][a-z0-9]*")))
+            listOf("benchmarkRelease", "nonMinifiedRelease").forEach { name ->
+                extension.buildTypes.getByName(name).applicationIdSuffix = suffix
             }
-            buildConfigField("boolean", "SELF_HOSTED_UPDATES_ENABLED", "true")
-            buildConfigField("String", "UPDATE_MANIFEST_URL", buildConfigString(updateManifestUrl))
+        }
+        // The generated benchmark target must also install on the x86-only API 26/31
+        // emulator images used by CI. The Play release ABI set remains in defaultConfig.
+        listOf("benchmarkRelease", "nonMinifiedRelease").forEach { name ->
+            extension.buildTypes.getByName(name).ndk.abiFilters.addAll(
+                listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+            )
+        }
+        extension.sourceSets.getByName("nonMinifiedRelease").java.srcDir("src/benchmarkRelease/java")
+    }
+    onVariants { variant ->
+        if (variant.name == "benchmarkRelease" || variant.name == "nonMinifiedRelease") {
+            // The Baseline Profile plugin derives this variant from release. Add a second,
+            // benchmark-only manifest layer so the fixture receiver never enters Play builds.
+            variant.sources.manifests.addStaticManifestFile(
+                "src/benchmarkRelease/AndroidManifest.xml"
+            )
         }
     }
 }
 
-// Play-oriented release tasks may intentionally build unsigned in CI, but direct-distribution
-// artifacts must never be produced or published without a signing identity.
-tasks.configureEach {
-    if (name.contains("SelfHostedRelease", ignoreCase = true)) {
-        doFirst {
-            check(hasReleaseSigning) {
-                "selfHostedRelease requires release signing. Configure " +
-                    releaseSigningProperties.joinToString { (propertyName) -> propertyName } + "."
-            }
-        }
-        if (name.equals("assembleSelfHostedRelease", ignoreCase = true)) {
-            doLast {
-                val outputDirectory = layout.buildDirectory.dir("outputs/apk/selfHostedRelease").get().asFile
-                val target = outputDirectory.resolve("idealplayer-$parsedAppVersionName.apk")
-                val generatedApks = outputDirectory.listFiles()
-                    ?.filter { file -> file.isFile && file.extension == "apk" && file != target }
-                    .orEmpty()
-
-                when {
-                    generatedApks.size == 1 -> generatedApks.single().copyTo(target, overwrite = true)
-                    generatedApks.isEmpty() && target.isFile -> Unit
-                    else -> error("Expected exactly one generated selfHostedRelease APK in $outputDirectory")
-                }
-            }
-        }
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+        freeCompilerArgs.add("-Xannotation-default-target=param-property")
     }
 }
 
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
     arg("room.incremental", "true")
+}
+
+baselineProfile {
+    // Release builds must stay reproducible on ordinary CI runners. Profile generation is an
+    // explicit device-lab task; generated rules are then stored in source and packaged here.
+    automaticGenerationDuringBuild = false
+    saveInSrc = true
+}
+
+tasks.named("preBuild") {
+    dependsOn(prepareLicenseAssets)
+}
+
+tasks.cyclonedxDirectBom {
+    // The plugin can reuse a stale inventory after a runtime dependency/lock update.
+    // An explicitly requested release inventory must resolve the current graph every time.
+    outputs.upToDateWhen { false }
+    includeConfigs = listOf("releaseRuntimeClasspath")
+    projectType = org.cyclonedx.model.Component.Type.APPLICATION
+    componentName = "IdealPlayer"
+    componentGroup = "com.idealplayer.app"
+    componentVersion = parsedAppVersionName
+    includeLicenseText = true
+    jsonOutput = layout.buildDirectory.file("reports/sbom/release-runtime.cdx.json")
+    xmlOutput.unsetConvention()
 }
 
 dependencies {
@@ -236,6 +299,8 @@ dependencies {
     implementation(libs.compose.foundation)
     implementation(libs.compose.runtime)
     debugImplementation(libs.compose.ui.tooling)
+    implementation(libs.profileinstaller)
+    baselineProfile(project(":benchmark"))
 
     // AndroidX
     implementation(libs.core.ktx)
@@ -309,6 +374,10 @@ dependencies {
     testImplementation(libs.test.core.ktx)
     androidTestImplementation(libs.test.runner)
     androidTestImplementation(libs.test.ext)
+    androidTestImplementation(libs.test.core.ktx)
+    androidTestImplementation(libs.room.testing)
+    androidTestImplementation(libs.truth)
+    androidTestImplementation(libs.espresso.core)
     androidTestImplementation(composeBom)
     androidTestImplementation(libs.compose.ui.test)
     debugImplementation(libs.compose.ui.test.manifest)

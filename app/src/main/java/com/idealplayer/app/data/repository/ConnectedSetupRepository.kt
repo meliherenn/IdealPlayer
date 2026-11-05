@@ -14,7 +14,6 @@ import com.idealplayer.app.core.datastore.SettingsDataStore
 import com.idealplayer.app.core.model.Playlist
 import com.idealplayer.app.core.model.PlaylistType
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.io.File
 import java.net.URLEncoder
 import java.security.SecureRandom
 import java.util.Locale
@@ -54,7 +53,9 @@ class ConnectedSetupRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val okHttpClient: OkHttpClient,
     private val playlistRepository: PlaylistRepository,
-    private val settingsDataStore: SettingsDataStore
+    private val settingsDataStore: SettingsDataStore,
+    private val ownedFiles: OwnedPlaylistFileStore,
+    private val m3uParser: com.idealplayer.app.data.parser.M3uParser
 ) {
     private val secureRandom = SecureRandom()
     private val json = Json {
@@ -70,6 +71,7 @@ class ConnectedSetupRepository @Inject constructor(
             normalizeConnectedSetupBaseUrl(BuildConfig.REMOTE_SETUP_WEB_BASE_URL, allowLocalhost = false).isNotBlank()
 
     fun createPairingSession(nowMs: Long = System.currentTimeMillis()): ConnectedPairingSession {
+        check(isEnabled) { "Remote setup is currently unavailable" }
         val code = buildConnectedPairingCode(secureRandom)
         val webBaseUrl = requireWebBaseUrl()
         return ConnectedPairingSession(
@@ -85,6 +87,7 @@ class ConnectedSetupRepository @Inject constructor(
     }
 
     suspend fun openPairing(code: String): Boolean = withContext(Dispatchers.IO) {
+        if (!isEnabled) return@withContext false
         runCatching {
             val normalizedCode = requireConnectedPairingCode(code)
             val apiBaseUrl = requireApiBaseUrl()
@@ -109,6 +112,7 @@ class ConnectedSetupRepository @Inject constructor(
     }
 
     suspend fun pollPairing(code: String): ConnectedPairingResponse? = withContext(Dispatchers.IO) {
+        if (!isEnabled) return@withContext null
         runCatching {
             val normalizedCode = requireConnectedPairingCode(code)
             val apiBaseUrl = requireApiBaseUrl()
@@ -133,15 +137,25 @@ class ConnectedSetupRepository @Inject constructor(
         expectedPairingCode: String,
         payloadJson: JsonObject
     ): Playlist = withContext(Dispatchers.IO) {
+        check(isEnabled) { "Remote setup is currently unavailable" }
         val payload = json.decodeFromJsonElement<ConnectedSetupPayload>(payloadJson)
         val draft = validateConnectedSetupPayload(expectedPairingCode, payload)
         val filePath = if (draft.playlist.type == PlaylistType.M3U_FILE) {
-            writeRemotePlaylistFile(draft.fileName, draft.fileContent)
+            val parsed = m3uParser.parseText(draft.fileContent, 0L)
+            require(parsed.channels.isNotEmpty() || parsed.movies.isNotEmpty() || parsed.series.isNotEmpty()) {
+                "Playlist contains no playable content"
+            }
+            ownedFiles.create(draft.fileContent)
         } else {
             ""
         }
         val playlist = draft.playlist.copy(filePath = filePath)
-        val id = playlistRepository.savePlaylist(playlist)
+        val id = try {
+            playlistRepository.savePlaylist(playlist)
+        } catch (error: Exception) {
+            ownedFiles.delete(filePath)
+            throw error
+        }
         settingsDataStore.updateOpenLastPlaylist(draft.rememberOnStart)
         settingsDataStore.updateEpgAutoSync(draft.epgAutoSync)
         // EPG source ownership is app-global and follows the active playlist. The onboarding
@@ -157,21 +171,6 @@ class ConnectedSetupRepository @Inject constructor(
     private fun requireWebBaseUrl(): String =
         normalizeConnectedSetupBaseUrl(BuildConfig.REMOTE_SETUP_WEB_BASE_URL, allowLocalhost = false)
             .ifBlank { error("Connected IdealPlayer web URL must be HTTPS.") }
-
-    private fun writeRemotePlaylistFile(fileName: String, content: String): String {
-        val contentBytes = content.toByteArray(Charsets.UTF_8)
-        require(contentBytes.size <= CONNECTED_SETUP_MAX_PLAYLIST_BYTES) {
-            "Uzaktan gönderilen playlist dosyası 5 MB sınırını aşıyor."
-        }
-
-        val safeName = File(fileName).name
-            .replace(Regex("[^A-Za-z0-9._-]"), "_")
-            .take(96)
-            .takeIf { it.isNotBlank() && it != "." && it != ".." }
-            ?: "connected_${System.currentTimeMillis()}.m3u"
-        val directory = File(context.filesDir, "playlists").apply { mkdirs() }
-        return File(directory, safeName).apply { writeBytes(contentBytes) }.absolutePath
-    }
 
     companion object {
         const val PAIRING_STATUS_PENDING = "pending"
@@ -200,16 +199,17 @@ internal fun buildConnectedPairingUrl(
 ): String {
     val web = normalizeConnectedSetupBaseUrl(webBaseUrl, allowLocalhost = false)
         .ifBlank { error("Connected IdealPlayer web URL must be HTTPS.") }
-    val api = normalizeConnectedSetupBaseUrl(apiBaseUrl, allowLocalhost = false)
+    normalizeConnectedSetupBaseUrl(apiBaseUrl, allowLocalhost = false)
         .ifBlank { error("Connected IdealPlayer API URL must be HTTPS.") }
     val normalizedCode = requireConnectedPairingCode(pairingCode)
     val encodedCode = URLEncoder.encode(normalizedCode, "UTF-8")
-    val encodedApi = URLEncoder.encode(api, "UTF-8")
-    return "$web/?code=$encodedCode&api=$encodedApi"
+    // Endpoint ownership belongs to the deployed companion, never to a QR/query parameter.
+    return "$web/?code=$encodedCode"
 }
 
 internal fun normalizeConnectedSetupBaseUrl(value: String, allowLocalhost: Boolean): String {
     val url = value.trim().toHttpUrlOrNull() ?: return ""
+    if (url.username.isNotBlank() || url.password.isNotBlank()) return ""
     val isLocalhost = url.host.equals("localhost", ignoreCase = true) || url.host == "127.0.0.1"
     if (url.isHttps.not() && !(allowLocalhost && isLocalhost)) return ""
     return url.newBuilder()

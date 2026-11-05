@@ -10,10 +10,11 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.coroutineScope
 import javax.inject.Inject
 
 data class HomeState(
-    val playlist: Playlist? = null,
+    val playlist: PlaylistSummary? = null,
     val recentMovies: List<Movie> = emptyList(),
     val continueWatching: List<WatchHistoryItem> = emptyList(),
     val recentChannels: List<Channel> = emptyList(),
@@ -38,25 +39,25 @@ class HomeViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            playlistRepository.getActivePlaylist().collectLatest { playlist ->
-                _state.update { it.copy(playlist = playlist, isLoading = playlist == null) }
+            playlistRepository.getActivePlaylistSummary().distinctUntilChangedBy { it?.id to it?.sourceRevision }.collectLatest { playlist ->
+                _state.value = HomeState(playlist = playlist, isLoading = playlist != null)
                 if (playlist != null) loadContent(playlist.id)
             }
         }
     }
 
-    private fun loadContent(playlistId: Long) {
-        viewModelScope.launch(Dispatchers.IO) {
+    private suspend fun loadContent(playlistId: Long) = coroutineScope {
+        launch(Dispatchers.IO) {
             contentRepository.backfillMissingMovieArtwork(playlistId, limit = 12)
         }
-        viewModelScope.launch {
+        launch {
             contentRepository.getRecentMovies(playlistId).collect { movies ->
                 _state.update { it.copy(recentMovies = movies) }
             }
         }
-        viewModelScope.launch {
+        launch {
             combine(
-                contentRepository.getContinueWatching(),
+                contentRepository.getContinueWatching(playlistId),
                 settingsDataStore.settings
             ) { items, settings ->
                 if (settings.continueWatching) items else emptyList()
@@ -64,32 +65,32 @@ class HomeViewModel @Inject constructor(
                 _state.update { it.copy(continueWatching = items) }
             }
         }
-        viewModelScope.launch {
+        launch {
             contentRepository.getFavoriteMovies(playlistId).collect { movies ->
                 _state.update { it.copy(favoriteMovies = movies) }
             }
         }
-        viewModelScope.launch {
+        launch {
             contentRepository.getLatestAddedMovies(playlistId).collect { movies ->
                 _state.update { it.copy(latestMovies = movies) }
             }
         }
-        viewModelScope.launch {
+        launch {
             contentRepository.getLatestAddedSeries(playlistId).collect { series ->
                 _state.update { it.copy(latestSeries = series) }
             }
         }
-        viewModelScope.launch {
-            contentRepository.getMovies(playlistId).collect { movies ->
-                _state.update { it.copy(allMovies = movies.take(50), isLoading = false) }
+        launch {
+            contentRepository.getMoviePreview(playlistId).collect { movies ->
+                _state.update { it.copy(allMovies = movies, isLoading = false) }
             }
         }
-        viewModelScope.launch {
-            contentRepository.getSeries(playlistId).collect { series ->
-                _state.update { it.copy(allSeries = series.take(50)) }
+        launch {
+            contentRepository.getSeriesPreview(playlistId).collect { series ->
+                _state.update { it.copy(allSeries = series) }
             }
         }
-        viewModelScope.launch {
+        launch {
             combine(
                 contentRepository.getRecentlyWatchedChannels(playlistId),
                 settingsDataStore.settings

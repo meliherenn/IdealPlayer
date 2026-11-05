@@ -1,8 +1,11 @@
 package com.idealplayer.app.data.repository
 
 import android.content.Context
+import com.idealplayer.app.BuildConfig
+import com.idealplayer.app.core.common.CompositionMetrics
 import androidx.room.withTransaction
 import com.idealplayer.app.core.common.SensitiveLog
+import com.idealplayer.app.core.common.InputSizeLimitExceededException
 import com.idealplayer.app.core.common.isUsableArtworkUrl
 import com.idealplayer.app.core.common.rethrowIfCancellation
 import com.idealplayer.app.core.database.ChannelDao
@@ -10,17 +13,27 @@ import com.idealplayer.app.core.database.EpgDao
 import com.idealplayer.app.core.database.EpgProgramEntity
 import com.idealplayer.app.core.database.IdealPlayerDatabase
 import com.idealplayer.app.core.database.PlaylistDao
+import com.idealplayer.app.core.database.EpgSyncStateEntity
 import com.idealplayer.app.core.database.toModel
+import com.idealplayer.app.core.model.EpgSyncResult
+import com.idealplayer.app.core.model.EpgSyncFailure
 import com.idealplayer.app.core.model.Channel
 import com.idealplayer.app.core.worker.EpgSyncWorker
 import com.idealplayer.app.data.parser.EpgProgram
+import com.idealplayer.app.data.parser.XmltvDocumentException
+import com.idealplayer.app.data.parser.XmltvParseLimitExceededException
 import com.idealplayer.app.data.parser.XmltvParser
+import com.idealplayer.app.data.parser.MAX_XMLTV_COMPRESSED_BYTES
 import com.idealplayer.app.data.parser.asXmltvInputStream
 import com.idealplayer.app.data.parser.buildEpgChannelIdMap
 import com.idealplayer.app.data.parser.epgLookupKeys
 import com.idealplayer.app.data.parser.epgLookupKeysForChannel
 import com.idealplayer.app.data.parser.toUiModel
+import com.idealplayer.app.core.security.SecretEnvelopeCodec
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.IOException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.withContext
@@ -38,6 +51,7 @@ class EpgRepository @Inject constructor(
     private val playlistDao: PlaylistDao,
     private val xmltvParser: XmltvParser,
     private val okHttpClient: OkHttpClient,
+    private val secretCodec: SecretEnvelopeCodec,
     @ApplicationContext private val context: Context
 ) {
     private companion object {
@@ -49,28 +63,28 @@ class EpgRepository @Inject constructor(
      * Returns a live flow of current and upcoming programs for [channelId].
      * Automatically refreshed when DB changes.
      */
-    fun getProgramsForChannel(channelId: String): Flow<List<EpgProgram>> =
-        epgDao.getPrograms(channelId, System.currentTimeMillis())
+    fun getProgramsForChannel(playlistId: Long, channelId: String): Flow<List<EpgProgram>> =
+        epgDao.getPrograms(playlistId, channelId, System.currentTimeMillis())
             .map { list -> list.map { it.toUiModel() } }
 
     /**
      * Returns the currently-airing program for [channelId], or null.
      */
-    suspend fun getCurrentProgram(channelId: String): EpgProgram? =
-        epgDao.getCurrentProgram(channelId, System.currentTimeMillis())?.toUiModel()
+    suspend fun getCurrentProgram(playlistId: Long, channelId: String): EpgProgram? =
+        epgDao.getCurrentProgram(playlistId, channelId, System.currentTimeMillis())?.toUiModel()
 
     suspend fun getCurrentProgram(channel: Channel): EpgProgram? =
         withContext(Dispatchers.IO) {
             val candidates = epgLookupKeysForChannel(channel)
-            queryCurrentProgramForCandidates(candidates, System.currentTimeMillis())?.toUiModel()
+            queryCurrentProgramForCandidates(channel.playlistId, candidates, System.currentTimeMillis())?.toUiModel()
         }
 
     /**
      * Returns the next program after [nowMs] for [channelId], or null.
      */
-    suspend fun getNextProgram(channelId: String, nowMs: Long = System.currentTimeMillis()): EpgProgram? =
+    suspend fun getNextProgram(playlistId: Long, channelId: String, nowMs: Long = System.currentTimeMillis()): EpgProgram? =
         withContext(Dispatchers.IO) {
-            epgDao.getPrograms(channelId, nowMs).first()
+            epgDao.getPrograms(playlistId, channelId, nowMs).first()
                 .firstOrNull { it.startTime > nowMs }
                 ?.toUiModel()
         }
@@ -78,7 +92,7 @@ class EpgRepository @Inject constructor(
     suspend fun getNextProgram(channel: Channel, nowMs: Long = System.currentTimeMillis()): EpgProgram? =
         withContext(Dispatchers.IO) {
             val candidates = epgLookupKeysForChannel(channel)
-            queryUpcomingProgramsForCandidates(candidates, nowMs)
+            queryUpcomingProgramsForCandidates(channel.playlistId, candidates, nowMs)
                 .filter { it.startTime > nowMs }
                 .firstProgramForCandidates(candidates)
                 ?.toUiModel()
@@ -90,7 +104,7 @@ class EpgRepository @Inject constructor(
         limit: Int = 24
     ): List<EpgProgram> = withContext(Dispatchers.IO) {
         val candidates = epgLookupKeysForChannel(channel)
-        val programsByLookupId = queryUpcomingProgramsForCandidates(candidates, nowMs, limit)
+        val programsByLookupId = queryUpcomingProgramsForCandidates(channel.playlistId, candidates, nowMs, limit)
             .groupBy(EpgProgramEntity::channelId)
 
         candidates
@@ -104,85 +118,104 @@ class EpgRepository @Inject constructor(
             .map(EpgProgramEntity::toUiModel)
     }
 
-    /**
-     * Fetch and parse XMLTV from [url], insert into DB.
-     * Called manually or from [EpgSyncWorker].
-     */
+    suspend fun captureOwner(playlistId: Long): PlaylistSourceIdentity? =
+        playlistDao.getActive()?.takeIf { it.id == playlistId }?.sourceIdentity()
+
+    fun observeSyncState(playlistId: Long): Flow<EpgSyncStateEntity?> =
+        epgDao.observeSyncState(playlistId)
+
     suspend fun fetchAndSave(
         url: String,
         channelIdMap: Map<String, String>? = null,
-        expectedActivePlaylistId: Long? = null
-    ): Result<Int> =
-        withContext(Dispatchers.IO) {
-            try {
-                Timber.d("EpgRepository: fetching %s", SensitiveLog.redactUrl(url))
-                val request = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "IdealPlayer/Android")
-                    .build()
-                val parsed = okHttpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        return@withContext Result.failure(Exception("HTTP ${response.code}"))
-                    }
-                    val body = response.body
-                        ?: return@withContext Result.failure(Exception("Empty body"))
-                    xmltvParser.parseDocument(
-                        body.byteStream().asXmltvInputStream(url, body.contentType()?.toString()),
-                        channelIdMap
-                    )
-                }
-                val savedCount = persistPrograms(parsed.programs, expectedActivePlaylistId)
-                val repairedChannelLogos = persistChannelArtwork(
-                    channelIcons = parsed.channelIcons,
-                    expectedActivePlaylistId = expectedActivePlaylistId
-                )
-                if (parsed.programs.isNotEmpty() && savedCount == 0 && expectedActivePlaylistId != null) {
-                    Timber.d("EpgRepository: active playlist changed before EPG persistence")
-                } else {
-                    Timber.d(
-                        "EpgRepository: saved %d programs and repaired %d channel logos",
-                        savedCount,
-                        repairedChannelLogos
-                    )
-                }
-                Result.success(savedCount)
-            } catch (e: Exception) {
-                e.rethrowIfCancellation()
-                Timber.e("EpgRepository fetch failed: %s", e.javaClass.simpleName)
-                Result.failure(e)
-            }
+        expectedActivePlaylistId: Long,
+        expectedOwner: PlaylistSourceIdentity? = null
+    ): EpgSyncResult = withContext(Dispatchers.IO) {
+        val owner = expectedOwner ?: captureOwner(expectedActivePlaylistId)
+            ?: return@withContext EpgSyncResult.StaleSource
+        if (owner.playlistId != expectedActivePlaylistId || captureOwner(owner.playlistId) != owner) {
+            return@withContext EpgSyncResult.StaleSource
         }
+        var parsingComplete = false
+        try {
+            val request = Request.Builder().url(url).header("User-Agent", "IdealPlayer/Android").build()
+            EpgStagingStore(context).use { staging ->
+                val parseResult = okHttpClient.newCall(request).awaitResponse().use { response ->
+                    if (!response.isSuccessful) throw IOException("EPG transport failed")
+                    val body = response.body ?: throw IOException("EPG body missing")
+                    if (body.contentLength() > MAX_XMLTV_COMPRESSED_BYTES) {
+                        throw InputSizeLimitExceededException(MAX_XMLTV_COMPRESSED_BYTES)
+                    }
+                    xmltvParser.parseDocumentStreaming(
+                        inputStream = body.byteStream().asXmltvInputStream(url, body.contentType()?.toString()),
+                        channelIdMap = channelIdMap,
+                        batchSize = 250
+                    ) { batch ->
+                        currentCoroutineContext().ensureActive()
+                        staging.append(batch)
+                    }
+                }
+                parsingComplete = true
+                database.withTransaction {
+                    currentCoroutineContext().ensureActive()
+                    // Activation/source changes were free to proceed during the download.
+                    if (captureOwner(owner.playlistId) != owner) return@withTransaction EpgSyncResult.StaleSource
+                    epgDao.deleteOld(owner.playlistId, System.currentTimeMillis() - EPG_HISTORY_RETENTION_MS)
+                    staging.forEachBatch { batch ->
+                        currentCoroutineContext().ensureActive()
+                        epgDao.insertAll(batch.map { it.copy(id = 0, playlistId = owner.playlistId) })
+                    }
+                    persistChannelArtwork(parseResult.channelIcons, owner)
+                    val now = System.currentTimeMillis()
+                    epgDao.saveSyncState(EpgSyncStateEntity(owner.playlistId, lastSuccessAt = now, lastAttemptAt = now))
+                    EpgSyncResult.Success(staging.count)
+                }
+            }
+        } catch (error: Exception) {
+            error.rethrowIfCancellation()
+            val reason = when (error) {
+                is XmltvParseLimitExceededException, is InputSizeLimitExceededException -> EpgSyncFailure.SIZE_LIMIT
+                is XmltvDocumentException -> EpgSyncFailure.INVALID_DOCUMENT
+                else -> if (parsingComplete) EpgSyncFailure.STORAGE else EpgSyncFailure.TRANSPORT
+            }
+            recordFailure(owner, reason)
+            Timber.w("EPG sync failed: %s", reason.name)
+            EpgSyncResult.Failure(reason)
+        }
+    }
 
     suspend fun savePrograms(
         programs: List<EpgProgramEntity>,
-        expectedActivePlaylistId: Long? = null
-    ): Int =
-        withContext(Dispatchers.IO) {
-            val savedCount = persistPrograms(programs, expectedActivePlaylistId)
-            Timber.d("EpgRepository: saved $savedCount Xtream EPG programs")
-            savedCount
-        }
+        owner: PlaylistSourceIdentity
+    ): EpgSyncResult = withContext(Dispatchers.IO) { persistPrograms(programs, owner) }
 
-    /**
-     * EPG rows are global, so persistence must be serialized with playlist activation. Checking
-     * the expected active owner inside the same Room transaction prevents an in-flight source
-     * from writing channel mappings after the user switches playlists.
-     */
     private suspend fun persistPrograms(
         programs: List<EpgProgramEntity>,
-        expectedActivePlaylistId: Long?
-    ): Int {
-        if (programs.isEmpty()) return 0
-        return database.withTransaction {
-            if (
-                expectedActivePlaylistId != null &&
-                playlistDao.getActive()?.id != expectedActivePlaylistId
-            ) {
-                return@withTransaction 0
+        owner: PlaylistSourceIdentity,
+        channelIcons: Map<String, String> = emptyMap()
+    ): EpgSyncResult = database.withTransaction {
+        currentCoroutineContext().ensureActive()
+        if (captureOwner(owner.playlistId) != owner) return@withTransaction EpgSyncResult.StaleSource
+        epgDao.deleteOld(owner.playlistId, System.currentTimeMillis() - EPG_HISTORY_RETENTION_MS)
+        programs.chunked(500).forEach { chunk ->
+            currentCoroutineContext().ensureActive()
+            epgDao.insertAll(chunk.map { it.copy(id = 0, playlistId = owner.playlistId) })
+        }
+        persistChannelArtwork(channelIcons, owner)
+        val now = System.currentTimeMillis()
+        epgDao.saveSyncState(EpgSyncStateEntity(owner.playlistId, lastSuccessAt = now, lastAttemptAt = now))
+        EpgSyncResult.Success(programs.size)
+    }
+
+    private suspend fun recordFailure(owner: PlaylistSourceIdentity, reason: EpgSyncFailure) {
+        try {
+            database.withTransaction {
+                if (captureOwner(owner.playlistId) != owner) return@withTransaction
+                val previous = epgDao.getSyncState(owner.playlistId) ?: EpgSyncStateEntity(owner.playlistId)
+                epgDao.saveSyncState(previous.copy(lastAttemptAt = System.currentTimeMillis(), failure = reason.name))
             }
-            epgDao.deleteOld(System.currentTimeMillis() - EPG_HISTORY_RETENTION_MS)
-            programs.chunked(500).forEach { epgDao.insertAll(it) }
-            programs.size
+        } catch (error: Exception) {
+            error.rethrowIfCancellation()
+            Timber.w("EPG status persistence unavailable: %s", error.javaClass.simpleName)
         }
     }
 
@@ -192,17 +225,12 @@ class EpgRepository @Inject constructor(
      */
     private suspend fun persistChannelArtwork(
         channelIcons: Map<String, String>,
-        expectedActivePlaylistId: Long?
+        owner: PlaylistSourceIdentity
     ): Int {
         if (channelIcons.isEmpty()) return 0
         return database.withTransaction {
-            val activePlaylistId = playlistDao.getActive()?.id ?: return@withTransaction 0
-            if (
-                expectedActivePlaylistId != null &&
-                activePlaylistId != expectedActivePlaylistId
-            ) {
-                return@withTransaction 0
-            }
+            if (captureOwner(owner.playlistId) != owner) return@withTransaction 0
+            val activePlaylistId = owner.playlistId
 
             val iconByLookupKey = linkedMapOf<String, String>()
             channelIcons.forEach { (channelId, iconUrl) ->
@@ -214,25 +242,34 @@ class EpgRepository @Inject constructor(
             }
             if (iconByLookupKey.isEmpty()) return@withTransaction 0
 
-            val current = channelDao.getByPlaylistSnapshot(activePlaylistId)
-            val withDirectEpgArtwork = current.map { entity ->
-                if (isUsableArtworkUrl(entity.logoUrl)) {
-                    entity
-                } else {
-                    val inherited = epgLookupKeysForChannel(entity.toModel())
-                        .firstNotNullOfOrNull(iconByLookupKey::get)
-                    if (inherited == null) entity else entity.copy(logoUrl = inherited)
+            // Retain only the compact alias index, never a second full channel/entity snapshot.
+            var afterId = 0L
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val page = channelDao.getRefreshPage(activePlaylistId, afterId, 500)
+                if (page.isEmpty()) break
+                page.filter { isUsableArtworkUrl(it.logoUrl) }.forEach { row ->
+                    row.artworkLookupKeys().forEach { iconByLookupKey.putIfAbsent(it, row.logoUrl) }
                 }
+                afterId = page.last().id
             }
-            val resolved = withDirectEpgArtwork.withInheritedChannelArtwork()
-            val changed = resolved.zip(current)
-                .mapNotNull { (updated, previous) -> updated.takeIf { it.logoUrl != previous.logoUrl } }
-            if (changed.isNotEmpty()) {
-                for (chunk in changed.chunked(500)) {
-                    channelDao.insertAll(chunk)
+            afterId = 0L
+            var changed = 0
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val page = channelDao.getRefreshPage(activePlaylistId, afterId, 500)
+                if (page.isEmpty()) break
+                val updates = page.mapNotNull { entity ->
+                    if (isUsableArtworkUrl(entity.logoUrl)) null else {
+                        epgLookupKeysForChannel(entity.copy(streamUrl = "", catchupSource = "").toModel())
+                            .firstNotNullOfOrNull(iconByLookupKey::get)?.let { entity.copy(logoUrl = it) }
+                    }
                 }
+                if (updates.isNotEmpty()) channelDao.insertAll(updates)
+                changed += updates.size
+                afterId = page.last().id
             }
-            changed.size
+            changed
         }
     }
 
@@ -240,25 +277,25 @@ class EpgRepository @Inject constructor(
      * Schedule daily background EPG sync via WorkManager.
      */
     fun scheduleDailySync(epgUrl: String, ownerPlaylistId: Long) {
-        EpgSyncWorker.enqueue(context, epgUrl, ownerPlaylistId)
+        EpgSyncWorker.enqueue(context, ownerPlaylistId, legacyUrl = epgUrl)
     }
 
-    fun cancelScheduledSync(epgUrl: String) {
-        EpgSyncWorker.cancel(context, epgUrl)
+    fun cancelScheduledSync(ownerPlaylistId: Long, legacyUrl: String = "") {
+        EpgSyncWorker.cancel(context, ownerPlaylistId, legacyUrl)
     }
 
     /**
      * Trigger an immediate EPG refresh.
      */
-    fun syncNow(epgUrl: String) {
-        EpgSyncWorker.runNow(context, epgUrl)
+    fun syncNow(ownerPlaylistId: Long) {
+        EpgSyncWorker.runNow(context, ownerPlaylistId)
     }
 
     /**
      * Delete EPG data older than the catch-up/guide history window.
      */
-    suspend fun pruneOld() {
-        epgDao.deleteOld(System.currentTimeMillis() - EPG_HISTORY_RETENTION_MS)
+    suspend fun pruneOld(playlistId: Long) {
+        epgDao.deleteOld(playlistId, System.currentTimeMillis() - EPG_HISTORY_RETENTION_MS)
     }
 
     /**
@@ -268,29 +305,12 @@ class EpgRepository @Inject constructor(
     suspend fun getCurrentProgramsForChannels(
         channels: List<Channel>
     ): Map<Long, EpgProgram> = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        val candidatesByChannelId = channels
-            .distinctBy(Channel::id)
-            .associate { channel -> channel.id to epgLookupKeysForChannel(channel) }
-            .filterValues { it.isNotEmpty() }
-
-        if (candidatesByChannelId.isEmpty()) {
-            return@withContext emptyMap()
-        }
-
-        val programsByLookupId = candidatesByChannelId.values
-            .flatten()
-            .distinct()
-            .chunked(MAX_SQL_BIND_ARGS)
-            .flatMap { ids -> epgDao.getCurrentProgramsForIds(ids, now) }
-            .groupBy(EpgProgramEntity::channelId)
-
-        candidatesByChannelId.mapNotNull { (channelId, candidates) ->
-            val program = candidates
-                .firstNotNullOfOrNull { candidate -> programsByLookupId[candidate]?.firstOrNull() }
-                ?.toUiModel()
-            program?.let { channelId to it }
-        }.toMap()
+        queryChannelPrograms(channels) { playlistId, ids ->
+            if (BuildConfig.COMPOSITION_METRICS_ENABLED) CompositionMetrics.count("epg.current.dao_started")
+            epgDao.getCurrentProgramsForIds(playlistId, ids, System.currentTimeMillis()).also {
+                if (BuildConfig.COMPOSITION_METRICS_ENABLED) CompositionMetrics.count("epg.current.dao_completed")
+            }
+        }.mapNotNull { (id, programs) -> programs.firstOrNull()?.toUiModel()?.let { id to it } }.toMap()
     }
 
     suspend fun getGuideProgramsForChannels(
@@ -298,26 +318,23 @@ class EpgRepository @Inject constructor(
         windowStart: Long,
         windowEnd: Long
     ): Map<Long, List<EpgProgram>> = withContext(Dispatchers.IO) {
-        if (channels.isEmpty() || windowEnd <= windowStart) return@withContext emptyMap()
+        if (windowEnd <= windowStart) return@withContext emptyMap()
+        queryChannelPrograms(channels) { playlistId, ids ->
+            epgDao.getProgramsInWindowForIds(playlistId, ids, windowStart, windowEnd)
+        }.mapValues { (_, programs) -> programs.map(EpgProgramEntity::toUiModel) }
+    }
 
-        val candidatesByChannelId = channels
-            .distinctBy(Channel::id)
-            .associate { channel -> channel.id to epgLookupKeysForChannel(channel) }
-            .filterValues(List<String>::isNotEmpty)
-        if (candidatesByChannelId.isEmpty()) return@withContext emptyMap()
-
-        val programsByLookupId = candidatesByChannelId.values
-            .flatten()
-            .distinct()
-            .chunked(MAX_SQL_BIND_ARGS)
-            .flatMap { ids ->
-                epgDao.getProgramsInWindowForIds(ids, windowStart, windowEnd)
-            }
-            .groupBy(EpgProgramEntity::channelId)
-
-        candidatesByChannelId.mapValues { (_, candidates) ->
-            selectGuideProgramsForCandidates(programsByLookupId, candidates)
-                .map(EpgProgramEntity::toUiModel)
+    private suspend fun queryChannelPrograms(
+        channels: List<Channel>,
+        query: suspend (Long, List<String>) -> List<EpgProgramEntity>
+    ): Map<Long, List<EpgProgramEntity>> = buildMap {
+        // Identical tvg-id values in different playlists must never share a lookup bucket.
+        for ((playlistId, ownedChannels) in channels.groupBy(Channel::playlistId)) {
+            val candidates = ownedChannels.distinctBy(Channel::id)
+                .associate { it.id to epgLookupKeysForChannel(it) }
+            val programs = candidates.values.flatten().distinct().chunked(MAX_SQL_BIND_ARGS)
+                .flatMap { query(playlistId, it) }.groupBy(EpgProgramEntity::channelId)
+            candidates.forEach { (id, keys) -> put(id, selectGuideProgramsForCandidates(programs, keys)) }
         }
     }
 
@@ -330,17 +347,19 @@ class EpgRepository @Inject constructor(
     }
 
     private suspend fun queryCurrentProgramForCandidates(
+        playlistId: Long,
         candidates: List<String>,
         nowMs: Long
     ): EpgProgramEntity? {
         if (candidates.isEmpty()) return null
         return candidates
             .chunked(MAX_SQL_BIND_ARGS)
-            .flatMap { ids -> epgDao.getCurrentProgramsForIds(ids, nowMs) }
+            .flatMap { ids -> epgDao.getCurrentProgramsForIds(playlistId, ids, nowMs) }
             .firstProgramForCandidates(candidates)
     }
 
     private suspend fun queryUpcomingProgramsForCandidates(
+        playlistId: Long,
         candidates: List<String>,
         nowMs: Long,
         limit: Int = 10
@@ -348,7 +367,7 @@ class EpgRepository @Inject constructor(
         if (candidates.isEmpty()) return emptyList()
         return candidates
             .chunked(MAX_SQL_BIND_ARGS)
-            .flatMap { ids -> epgDao.getUpcomingProgramsForIds(ids, nowMs, limit) }
+            .flatMap { ids -> epgDao.getUpcomingProgramsForIds(playlistId, ids, nowMs, limit) }
     }
 }
 

@@ -7,14 +7,16 @@ fun PlaylistEntity.toModel() = Playlist(
     id = id, name = name, type = resolvePlaylistType(),
     url = url, serverUrl = serverUrl, username = username, password = password,
     filePath = filePath, epgUrl = epgUrl, lastUpdated = lastUpdated, lastUsed = lastUsed,
-    isActive = isActive, channelCount = channelCount, movieCount = movieCount, seriesCount = seriesCount
+    isActive = isActive, channelCount = channelCount, movieCount = movieCount, seriesCount = seriesCount,
+    sourceRevision = sourceRevision
 )
 
 fun Playlist.toEntity() = PlaylistEntity(
     id = id, name = name, type = type.name,
     url = url, serverUrl = serverUrl, username = username, password = password,
     filePath = filePath, epgUrl = epgUrl, lastUpdated = lastUpdated, lastUsed = lastUsed,
-    isActive = isActive, channelCount = channelCount, movieCount = movieCount, seriesCount = seriesCount
+    isActive = isActive, channelCount = channelCount, movieCount = movieCount, seriesCount = seriesCount,
+    sourceRevision = sourceRevision
 )
 
 private fun PlaylistEntity.resolvePlaylistType(): PlaylistType {
@@ -86,7 +88,7 @@ fun SeriesEntity.toModel() = Series(
     year = year, rating = rating, imdbId = imdbId, tmdbId = tmdbId,
     categoryId = categoryId, categoryName = categoryName,
     isFavorite = isFavorite, lastWatchedEpisodeId = lastWatchedEpisodeId,
-    seasonCount = seasonCount, episodeCount = episodeCount,
+    seasonCount = seasonCount, episodeCount = episodeCount, episodesRefreshedAt = episodesRefreshedAt,
     addedAt = addedAt, sourceOrder = sourceOrder
 )
 
@@ -97,7 +99,7 @@ fun Series.toEntity() = SeriesEntity(
     year = year, rating = rating, imdbId = imdbId, tmdbId = tmdbId,
     categoryId = categoryId, categoryName = categoryName,
     isFavorite = isFavorite, lastWatchedEpisodeId = lastWatchedEpisodeId,
-    seasonCount = seasonCount, episodeCount = episodeCount,
+    seasonCount = seasonCount, episodeCount = episodeCount, episodesRefreshedAt = episodesRefreshedAt,
     addedAt = addedAt, sourceOrder = sourceOrder
 )
 

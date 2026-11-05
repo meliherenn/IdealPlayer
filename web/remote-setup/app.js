@@ -3,9 +3,16 @@
 const PAIRING_CODE_LENGTH = 8;
 const PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const MAX_PLAYLIST_BYTES = 5 * 1024 * 1024;
+// The Edge Function URL is a public API endpoint, not a Supabase credential. Keeping the
+// production default here lets users open the companion site manually and enter only the TV code.
+// The deployed companion owns this endpoint; URL parameters never select a credential target.
+const DEFAULT_API_BASE_URL =
+  "https://apkurmmvlpqsznybnxyq.supabase.co/functions/v1/idealplayer-remote-setup";
 
 const params = new URLSearchParams(window.location.search);
-const apiBaseUrl = normalizeApiBaseUrl(params.get("api") || "");
+const apiBaseUrl = normalizeApiBaseUrl(DEFAULT_API_BASE_URL);
+// Enable only together with the owner-authenticated claim/ACK protocol and scheduled purge.
+const REMOTE_SETUP_ENABLED = false;
 
 const form = document.querySelector("#setupForm");
 const tabs = [...document.querySelectorAll(".tab")];
@@ -30,7 +37,7 @@ const codeFromUrl = params.get("code") || params.get("pair") || "";
 if (codeFromUrl) {
   pairingCode.value = normalizePairingCode(codeFromUrl);
   updatePairingState();
-  if (apiBaseUrl && isPairingCodeReady(pairingCode.value)) {
+  if (REMOTE_SETUP_ENABLED && apiBaseUrl && isPairingCodeReady(pairingCode.value)) {
     checkPairingStatusDb();
   }
 }
@@ -46,12 +53,13 @@ pairingCode.addEventListener("input", () => {
   updatePairingState();
 
   clearTimeout(pairingCheckTimeout);
-  if (apiBaseUrl && isPairingCodeReady(pairingCode.value)) {
+  if (REMOTE_SETUP_ENABLED && apiBaseUrl && isPairingCodeReady(pairingCode.value)) {
     pairingCheckTimeout = setTimeout(checkPairingStatusDb, 500);
   }
 });
 
 fileInput.addEventListener("change", async () => {
+  if (!REMOTE_SETUP_ENABLED) return;
   const [file] = fileInput.files;
   if (!file) {
     setup.file = null;
@@ -94,6 +102,7 @@ document.querySelector("#clearButton").addEventListener("click", () => {
 });
 
 document.querySelector("#copyPayload").addEventListener("click", async () => {
+  if (!REMOTE_SETUP_ENABLED) return;
   const payload = setup.payload || buildPayload(new FormData(form));
   await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
   setResult("Kopyalandı", "Kurulum paketi panoya kopyalandı.", "success");
@@ -101,6 +110,10 @@ document.querySelector("#copyPayload").addEventListener("click", async () => {
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (!REMOTE_SETUP_ENABLED) {
+    setResult("Uzaktan kurulum kullanılamıyor", "Listenizi IdealPlayer uygulamasından ekleyebilirsiniz.", "error");
+    return;
+  }
 
   try {
     const payload = buildPayload(new FormData(form));
@@ -153,7 +166,7 @@ function updatePairingState() {
 
 async function checkPairingStatusDb() {
   const code = normalizePairingCode(pairingCode.value);
-  if (!apiBaseUrl || !isPairingCodeReady(code)) {
+  if (!REMOTE_SETUP_ENABLED || !apiBaseUrl || !isPairingCodeReady(code)) {
     updatePairingState();
     return;
   }
@@ -183,8 +196,9 @@ async function checkPairingStatusDb() {
     } else {
       throw new Error(`HTTP ${response.status}`);
     }
-  } catch (e) {
-    console.error("Eşleşme kontrolü başarısız:", e);
+  } catch (_) {
+    // Browser/network exceptions can contain request URLs or pairing codes.
+    console.error("Eşleşme kontrolü başarısız.");
     updatePairingState();
   }
 }
@@ -193,8 +207,7 @@ function normalizeApiBaseUrl(value) {
   if (!value) return "";
   try {
     const url = new URL(value);
-    const isLocalDevelopment = url.hostname === "localhost" || url.hostname === "127.0.0.1";
-    if (url.protocol !== "https:" && !isLocalDevelopment) return "";
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) return "";
     return url.toString().replace(/\/$/, "");
   } catch (_) {
     return "";
@@ -304,4 +317,11 @@ function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+// Disable the whole credential form before the user can enter secrets into an unavailable flow.
+if (!REMOTE_SETUP_ENABLED) {
+  document.querySelectorAll("#setupForm input, #setupForm button, #setupForm select, .tab, #copyPayload")
+    .forEach((control) => { control.disabled = true; });
+  setResult("Uzaktan kurulum kullanılamıyor", "Listenizi IdealPlayer uygulamasından ekleyebilirsiniz.", "error");
 }

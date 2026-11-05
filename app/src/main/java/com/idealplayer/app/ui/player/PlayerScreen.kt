@@ -1,6 +1,7 @@
 package com.idealplayer.app.ui.player
 
 import android.app.Activity
+import android.content.ClipData
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -41,21 +42,25 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.idealplayer.app.R
-import androidx.hilt.navigation.compose.hiltViewModel
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.idealplayer.app.core.common.StringUtils
 import com.idealplayer.app.core.designsystem.theme.A2Shape
 import com.idealplayer.app.core.designsystem.theme.A2Spacing
@@ -85,6 +90,8 @@ fun PlayerScreen(
     groupContext: String,
     isTv: Boolean,
     onBack: () -> Unit,
+    catchupStart: Long = 0,
+    catchupEnd: Long = 0,
     viewModel: PlayerViewModel = hiltViewModel()
 ) {
     val playerState by viewModel.state.collectAsStateWithLifecycle()
@@ -105,12 +112,15 @@ fun PlayerScreen(
     var showSettingsSheet by remember { mutableStateOf(false) }
     var playerSettingsInitialSection by remember { mutableStateOf<String?>(null) }
     var showChannelSheet by remember { mutableStateOf(false) }
+    var showEpisodesSheet by remember { mutableStateOf(false) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
     // Screen lock — mobile only
     var isScreenLocked by remember { mutableStateOf(false) }
     // Context and activity must be declared before PiP and AudioManager references
     val context = LocalContext.current
-    val clipboardManager = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val clipboardScope = rememberCoroutineScope()
+    val diagnosticsCopiedMessage = stringResource(R.string.playback_diagnostics_copied)
     val activity = context as? Activity
     // PiP — read from activity
     val isPipMode by (activity as? com.idealplayer.app.MainActivity)?.isPipMode?.collectAsStateWithLifecycle(false)
@@ -121,16 +131,15 @@ fun PlayerScreen(
     }
     val maxVolume = remember { audioManager.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC) }
     var isDragging by remember { mutableStateOf(false) }
-    var dragType by remember { mutableStateOf<String?>(null) } // "brightness" | "volume"
+    var dragType by remember { mutableStateOf<MobilePlayerGestureTarget?>(null) }
     var dragValue by remember { mutableFloatStateOf(0f) }  // 0..1 for display
     var dragContinuousValue by remember { mutableFloatStateOf(0f) }
     var lastAppliedVolume by remember { mutableIntStateOf(-1) }
     var showDragIndicator by remember { mutableStateOf(false) }
     val playPauseFocusRequester = remember { FocusRequester() }
-    val lifecycleOwner = LocalLifecycleOwner.current
 
     val displayTitle = session.title.ifBlank { title }
-    val isLivePlayback = contentType == ContentType.LIVE.name || session.currentChannel != null
+    val isLivePlayback = (contentType == ContentType.LIVE.name || session.currentChannel != null) && !session.isCatchup && catchupStart == 0L
     val isSeriesPlayback = contentType == ContentType.SERIES.name || session.currentEpisode != null
     val liveLabel = stringResource(R.string.player_content_live)
     val overlaySubtitle = when {
@@ -260,12 +269,12 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(insetsController, playbackActive, controlsVisible, showSettingsSheet, showChannelSheet) {
+    LaunchedEffect(insetsController, playbackActive, controlsVisible, showSettingsSheet, showChannelSheet, showEpisodesSheet) {
         insetsController?.let { controller ->
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             if (playbackActive) {
                 controller.hide(WindowInsetsCompat.Type.statusBars())
-                if (controlsVisible || showSettingsSheet || showChannelSheet) {
+                if (controlsVisible || showSettingsSheet || showChannelSheet || showEpisodesSheet) {
                     controller.show(WindowInsetsCompat.Type.navigationBars())
                 } else {
                     controller.hide(WindowInsetsCompat.Type.navigationBars())
@@ -287,21 +296,12 @@ fun PlayerScreen(
         }
     }
 
-    DisposableEffect(lifecycleOwner, viewModel) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                viewModel.saveProgress()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-        }
-    }
+    PlayerLifecycleEffect(viewModel, activity, isTv = false)
+
 
     // Initialize player
-    LaunchedEffect(url, title, contentId, contentType, startPosition, groupContext) {
-        viewModel.init(url, title, startPosition, contentId, contentType, groupContext)
+    LaunchedEffect(url, title, contentId, contentType, startPosition, groupContext, catchupStart, catchupEnd) {
+        viewModel.init(url, title, startPosition, contentId, contentType, groupContext, catchupStart, catchupEnd)
     }
 
     // Load EPG when channel changes
@@ -344,14 +344,17 @@ fun PlayerScreen(
             }
             showSettingsSheet -> showSettingsSheet = false
             showChannelSheet -> showChannelSheet = false
+            showEpisodesSheet -> showEpisodesSheet = false
             else -> viewModel.exitPlayer(onBack)
         }
     }
 
+    Box(Modifier.fillMaxSize()) {
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .playerSheetBackgroundHidden(!isTv && (showSettingsSheet || showChannelSheet || showEpisodesSheet || showSleepTimerSheet))
             .then(
                 if (isTv) {
                     Modifier.onKeyEvent { event ->
@@ -396,98 +399,28 @@ fun PlayerScreen(
                         } else false
                     }
                 } else {
-                    // Mobile: tap gestures + vertical drag for brightness/volume
                     Modifier
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onTap = { if (!isDragging) controlsVisible = !controlsVisible },
-                                onDoubleTap = { offset ->
-                                    if (isDragging) return@detectTapGestures
-                                    val screenWidth = size.width
-                                    if (offset.x < screenWidth / 3) viewModel.seekBackward()
-                                    else if (offset.x > screenWidth * 2 / 3) viewModel.seekForward()
-                                    else viewModel.togglePlayPause()
-                                    controlsVisible = true
-                                }
-                            )
-                        }
-                        .pointerInput(maxVolume) {
-                            detectDragGestures(
-                                onDragStart = { offset: androidx.compose.ui.geometry.Offset ->
-                                    dragType = if (offset.x < size.width / 2f) "brightness" else "volume"
-                                    isDragging = true
-                                    showDragIndicator = true
-                                    dragValue = when (dragType) {
-                                        "brightness" -> {
-                                            val lp = activity?.window?.attributes
-                                            (lp?.screenBrightness ?: 0.5f).coerceIn(0f, 1f)
-                                        }
-                                        else -> audioManager.getStreamVolume(
-                                            android.media.AudioManager.STREAM_MUSIC
-                                        ).toFloat() / maxVolume.toFloat()
-                                    }
-                                    dragContinuousValue = dragValue
-                                    lastAppliedVolume = audioManager.getStreamVolume(
-                                        android.media.AudioManager.STREAM_MUSIC
-                                    )
-                                },
-                                onDragEnd = {
-                                    isDragging = false
-                                    dragType = null
-                                },
-                                onDragCancel = {
-                                    isDragging = false
-                                    dragType = null
-                                },
-                                onDrag = { _: androidx.compose.ui.input.pointer.PointerInputChange,
-                                           dragAmount: androidx.compose.ui.geometry.Offset ->
-                                    val delta = -dragAmount.y / size.height.toFloat()
-                                    when (dragType) {
-                                        "brightness" -> {
-                                            val win = activity?.window ?: return@detectDragGestures
-                                            val lp = win.attributes
-                                            val baseBrightness = lp.screenBrightness
-                                                .takeIf { it >= 0f }
-                                                ?: dragContinuousValue
-                                                    .takeIf { it > 0f }
-                                                    ?: 0.5f
-                                            val newBrightness = (baseBrightness + delta).coerceIn(0.01f, 1f)
-                                            lp.screenBrightness = newBrightness
-                                            win.attributes = lp
-                                            dragValue = newBrightness
-                                            dragContinuousValue = newBrightness
-                                        }
-                                        "volume" -> {
-                                            val newVolumeFraction = (dragContinuousValue + delta).coerceIn(0f, 1f)
-                                            val newVolume = (newVolumeFraction * maxVolume.toFloat())
-                                                .roundToInt()
-                                                .coerceIn(0, maxVolume)
-                                            if (newVolume != lastAppliedVolume) {
-                                                audioManager.setStreamVolume(
-                                                    android.media.AudioManager.STREAM_MUSIC, newVolume, 0
-                                                )
-                                                lastAppliedVolume = newVolume
-                                            }
-                                            dragContinuousValue = newVolumeFraction
-                                            dragValue = newVolumeFraction
-                                        }
-                                    }
-                                }
-                            )
-                        }
-
-
                 }
             )
     ) {
         PlayerSurfaceHost(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(PLAYER_SURFACE_Z_INDEX),
             playerEngine = viewModel.playerManager.getEngine(),
             playerState = playerState,
             surfaceState = PlayerSurfaceHostState(
                 playerReady = playerReady,
                 playbackActive = playbackActive,
-                shellMode = PlayerShellMode.MOBILE
+                shellMode = PlayerShellMode.MOBILE,
+                playbackProfile = if (isLivePlayback) PlaybackProfile.LIVE else PlaybackProfile.VOD,
+                frameRateMatchingMode = FrameRateMatchingMode.entries.firstOrNull {
+                    it.name == settings.frameRateMatchingMode
+                } ?: FrameRateMatchingMode.AUTO,
+                useSystemCaptionStyle = settings.defaultSubtitleLanguage == "system",
+                captionTextSizeSp = settings.subtitleSize.toFloat(),
+                captionForegroundColor = settings.subtitleColor.toInt(),
+                captionBackgroundColor = settings.subtitleBackground.toInt()
             ),
             onSurfaceBoundsChanged = { bounds ->
                 (activity as? com.idealplayer.app.MainActivity)?.updatePipSourceRect(bounds)
@@ -499,6 +432,108 @@ fun PlayerScreen(
                 )
             }
         )
+
+        // Keep mobile gestures above AndroidView/SurfaceView player implementations so the video
+        // surface cannot consume the first tap that should reveal controls. Playback chrome and
+        // the lock overlay are composed after this layer and therefore remain the topmost targets.
+        if (!isTv) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .zIndex(PLAYER_GESTURE_Z_INDEX)
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = { if (!isDragging) controlsVisible = !controlsVisible },
+                            onDoubleTap = { offset ->
+                                if (isDragging) return@detectTapGestures
+                                val screenWidth = size.width
+                                if (offset.x < screenWidth / 3) viewModel.seekBackward()
+                                else if (offset.x > screenWidth * 2 / 3) viewModel.seekForward()
+                                else viewModel.togglePlayPause()
+                                controlsVisible = true
+                            }
+                        )
+                    }
+                    .pointerInput(maxVolume) {
+                        detectDragGestures(
+                            onDragStart = { offset: androidx.compose.ui.geometry.Offset ->
+                                dragType = MobilePlayerGesturePolicy.targetFor(
+                                    startX = offset.x,
+                                    width = size.width.toFloat()
+                                )
+                                isDragging = true
+                                showDragIndicator = true
+                                dragValue = when (dragType) {
+                                    MobilePlayerGestureTarget.BRIGHTNESS -> {
+                                        val lp = activity?.window?.attributes
+                                        (lp?.screenBrightness ?: 0.5f).coerceIn(0f, 1f)
+                                    }
+                                    else -> audioManager.getStreamVolume(
+                                        android.media.AudioManager.STREAM_MUSIC
+                                    ).toFloat() / maxVolume.toFloat()
+                                }
+                                dragContinuousValue = dragValue
+                                lastAppliedVolume = audioManager.getStreamVolume(
+                                    android.media.AudioManager.STREAM_MUSIC
+                                )
+                            },
+                            onDragEnd = {
+                                isDragging = false
+                                dragType = null
+                            },
+                            onDragCancel = {
+                                isDragging = false
+                                dragType = null
+                            },
+                            onDrag = { _: androidx.compose.ui.input.pointer.PointerInputChange,
+                                       dragAmount: androidx.compose.ui.geometry.Offset ->
+                                when (dragType) {
+                                    MobilePlayerGestureTarget.BRIGHTNESS -> {
+                                        val win = activity?.window ?: return@detectDragGestures
+                                        val lp = win.attributes
+                                        val baseBrightness = lp.screenBrightness
+                                            .takeIf { it >= 0f }
+                                            ?: dragContinuousValue
+                                                .takeIf { it > 0f }
+                                            ?: 0.5f
+                                        val newBrightness = MobilePlayerGesturePolicy.adjustedFraction(
+                                            currentFraction = baseBrightness,
+                                            dragDeltaY = dragAmount.y,
+                                            height = size.height.toFloat(),
+                                            minimum = 0.01f
+                                        )
+                                        lp.screenBrightness = newBrightness
+                                        win.attributes = lp
+                                        dragValue = newBrightness
+                                        dragContinuousValue = newBrightness
+                                    }
+                                    MobilePlayerGestureTarget.VOLUME -> {
+                                        val newVolumeFraction = MobilePlayerGesturePolicy.adjustedFraction(
+                                            currentFraction = dragContinuousValue,
+                                            dragDeltaY = dragAmount.y,
+                                            height = size.height.toFloat()
+                                        )
+                                        val newVolume = (newVolumeFraction * maxVolume.toFloat())
+                                            .roundToInt()
+                                            .coerceIn(0, maxVolume)
+                                        if (newVolume != lastAppliedVolume) {
+                                            audioManager.setStreamVolume(
+                                                android.media.AudioManager.STREAM_MUSIC,
+                                                newVolume,
+                                                0
+                                            )
+                                            lastAppliedVolume = newVolume
+                                        }
+                                        dragContinuousValue = newVolumeFraction
+                                        dragValue = newVolumeFraction
+                                    }
+                                    null -> Unit
+                                }
+                            }
+                        )
+                    }
+            )
+        }
 
         // Buffering indicator
         if (showBufferingOverlay) {
@@ -516,7 +551,7 @@ fun PlayerScreen(
                     showDragIndicator = false
                 }
             }
-            val isLeft = dragType == "brightness"
+            val isLeft = dragType == MobilePlayerGestureTarget.BRIGHTNESS
             Box(
                 modifier = Modifier
                     .align(if (isLeft) Alignment.CenterStart else Alignment.CenterEnd)
@@ -858,6 +893,10 @@ fun PlayerScreen(
                     playerSettingsInitialSection = null
                     showSettingsSheet = true
                 },
+                hasSeasonEpisodes = session.seasonEpisodes.isNotEmpty(),
+                onOpenEpisodes = {
+                    showEpisodesSheet = true
+                },
                 onLock = {
                     isScreenLocked = true
                     controlsVisible = false
@@ -938,10 +977,7 @@ fun PlayerScreen(
                             )
                         )
                     } else {
-                        PlayerControlButton(icon = Icons.Filled.Replay10, contentDescription = stringResource(
-                            R.string.seek_backward_short,
-                            (settings.seekBackwardMs / 1_000L).coerceAtLeast(1L)
-                        ),
+                        PlayerControlButton(icon = Icons.Filled.Replay10, contentDescription = pluralStringResource(R.plurals.seek_backward_short, (settings.seekBackwardMs / 1_000L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(), (settings.seekBackwardMs / 1_000L).coerceAtLeast(1L)),
                             size = if (isTv) 48.dp else 40.dp,
                             onClick = { viewModel.seekBackward() })
                     }
@@ -972,10 +1008,7 @@ fun PlayerScreen(
                             )
                         )
                     } else {
-                        PlayerControlButton(icon = Icons.Filled.Forward10, contentDescription = stringResource(
-                            R.string.seek_forward_short,
-                            (settings.seekForwardMs / 1_000L).coerceAtLeast(1L)
-                        ),
+                        PlayerControlButton(icon = Icons.Filled.Forward10, contentDescription = pluralStringResource(R.plurals.seek_forward_short, (settings.seekForwardMs / 1_000L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(), (settings.seekForwardMs / 1_000L).coerceAtLeast(1L)),
                             size = if (isTv) 48.dp else 40.dp,
                             onClick = { viewModel.seekForward() })
                     }
@@ -1170,9 +1203,10 @@ fun PlayerScreen(
     }
     // ─── Sleep Timer Bottom Sheet ────────────────────────────────────────────────
     if (showSleepTimerSheet) {
-        ModalBottomSheet(
+        PlayerBottomSheet(
+            title = stringResource(R.string.player_sleep_timer),
             onDismissRequest = { showSleepTimerSheet = false },
-            containerColor = IdealPlayerColors.Surface,
+            isTv = isTv,
             tonalElevation = 8.dp
         ) {
             Column(
@@ -1212,7 +1246,7 @@ fun PlayerScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            stringResource(R.string.player_minutes, minutes),
+                            pluralStringResource(R.plurals.player_minutes, minutes, minutes),
                             style = MaterialTheme.typography.bodyLarge,
                             color = if (isSelected) IdealPlayerColors.Secondary else IdealPlayerColors.TextPrimary
                         )
@@ -1306,12 +1340,107 @@ fun PlayerScreen(
             onSelectSubtitle = { viewModel.selectSubtitle(it) },
             onDisableSubtitles = { viewModel.disableSubtitles() },
             onCopyDiagnostics = {
-                clipboardManager.setText(AnnotatedString(viewModel.buildDiagnosticsReport()))
-                Toast.makeText(context, context.getString(R.string.playback_diagnostics_copied), Toast.LENGTH_SHORT).show()
+                clipboardScope.launch {
+                    clipboard.setClipEntry(
+                        ClipEntry(
+                            ClipData.newPlainText(
+                                "IdealPlayer diagnostics",
+                                viewModel.buildDiagnosticsReport()
+                            )
+                        )
+                    )
+                }
+                Toast.makeText(context, diagnosticsCopiedMessage, Toast.LENGTH_SHORT).show()
             }
         )
     }
+
+    if (showEpisodesSheet && session.seasonEpisodes.isNotEmpty()) {
+        val currentEpisodeId = session.currentEpisode?.id ?: contentId
+        PlayerBottomSheet(
+            title = stringResource(R.string.episodes),
+            onDismissRequest = { showEpisodesSheet = false },
+            isTv = isTv,
+            tonalElevation = 8.dp
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(
+                    items = session.seasonEpisodes,
+                    key = { it.id }
+                ) { episode ->
+                    val isCurrent = episode.id == currentEpisodeId
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                showEpisodesSheet = false
+                                controlsVisible = false
+                                viewModel.selectEpisode(episode)
+                            },
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isCurrent) {
+                            IdealPlayerColors.Primary.copy(alpha = 0.18f)
+                        } else {
+                            IdealPlayerColors.CardBackground
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (isCurrent) IdealPlayerColors.Primary else IdealPlayerColors.CardBorder
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = episodeLabel(episode),
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (isCurrent) IdealPlayerColors.Primary else IdealPlayerColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (episode.duration > 0) {
+                                    Text(
+                                        text = "${episode.duration} min",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = IdealPlayerColors.TextSecondary
+                                    )
+                                }
+                            }
+                            if (isCurrent) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = null,
+                                    tint = IdealPlayerColors.Primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    }
 }
+
+private const val PLAYER_SURFACE_Z_INDEX = -2f
+private const val PLAYER_GESTURE_Z_INDEX = -1f
 
 /**
  * A2 touch player chrome shared by Mobile and Tablet. Playback state and commands stay owned by
@@ -1346,6 +1475,8 @@ private fun A2TouchPlaybackOverlay(
     onOpenAspectRatio: () -> Unit,
     onOpenSpeed: () -> Unit,
     onOpenOptions: () -> Unit,
+    hasSeasonEpisodes: Boolean = false,
+    onOpenEpisodes: () -> Unit = {},
     onLock: () -> Unit
 ) {
     val dimens = LocalIdealPlayerDimens.current
@@ -1365,6 +1496,9 @@ private fun A2TouchPlaybackOverlay(
             )
     ) {
         val isTablet = maxWidth >= 600.dp
+        val useExpandedTransportLayout = MobilePlayerLayoutPolicy.usesExpandedTransport(
+            maxWidth.value
+        )
         val edgePadding = if (isTablet) 32.dp else 16.dp
 
         Row(
@@ -1465,7 +1599,7 @@ private fun A2TouchPlaybackOverlay(
                 }
             }
 
-            if (isTablet) {
+            if (useExpandedTransportLayout) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1487,6 +1621,13 @@ private fun A2TouchPlaybackOverlay(
                         onNextContent = onNextContent
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(A2Spacing.sm)) {
+                        if (isSeriesPlayback && hasSeasonEpisodes) {
+                            A2PlayerControlButton(
+                                Icons.AutoMirrored.Filled.List,
+                                stringResource(R.string.episodes),
+                                onOpenEpisodes
+                            )
+                        }
                         A2PlayerControlButton(
                             Icons.Filled.Audiotrack,
                             stringResource(R.string.setting_audio_track),
@@ -1542,6 +1683,13 @@ private fun A2TouchPlaybackOverlay(
                         Alignment.CenterHorizontally
                     )
                 ) {
+                    if (isSeriesPlayback && hasSeasonEpisodes) {
+                        A2PlayerControlButton(
+                            Icons.AutoMirrored.Filled.List,
+                            stringResource(R.string.episodes),
+                            onOpenEpisodes
+                        )
+                    }
                     A2PlayerControlButton(
                         Icons.Filled.Audiotrack,
                         stringResource(R.string.setting_audio_track),
@@ -1598,7 +1746,7 @@ private fun A2TouchTransportRow(
         )
         A2PlayerControlButton(
             icon = Icons.Filled.Replay10,
-            contentDescription = stringResource(R.string.seek_backward_short, seekBackwardSeconds),
+            contentDescription = pluralStringResource(R.plurals.seek_backward_short, seekBackwardSeconds.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(), seekBackwardSeconds),
             onClick = onSeekBackward,
             enabled = seekable
         )
@@ -1614,7 +1762,7 @@ private fun A2TouchTransportRow(
         )
         A2PlayerControlButton(
             icon = Icons.Filled.Forward10,
-            contentDescription = stringResource(R.string.seek_forward_short, seekForwardSeconds),
+            contentDescription = pluralStringResource(R.plurals.seek_forward_short, seekForwardSeconds.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(), seekForwardSeconds),
             onClick = onSeekForward,
             enabled = seekable
         )
@@ -1920,7 +2068,7 @@ private fun playerPlaybackStateLabel(state: PlaybackState): String = stringResou
 
 @OptIn(ExperimentalComposeUiApi::class, ExperimentalMaterial3Api::class)
 @Composable
-private fun PlayerSettingsSheet(
+internal fun PlayerSettingsSheet(
     playerState: PlayerState,
     diagnostics: PlaybackDiagnostics,
     isTv: Boolean,
@@ -1943,7 +2091,7 @@ private fun PlayerSettingsSheet(
     var activeSection by remember(initialSection) { mutableStateOf(initialSection) }
 
     if (isTv) {
-        androidx.compose.ui.window.Dialog(
+        com.idealplayer.app.ui.components.a2.A2Dialog(
             onDismissRequest = onDismiss,
             properties = androidx.compose.ui.window.DialogProperties(
                 usePlatformDefaultWidth = false,
@@ -1983,18 +2131,9 @@ private fun PlayerSettingsSheet(
         return
     }
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = IdealPlayerColors.Surface,
-        contentColor = IdealPlayerColors.TextPrimary,
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-        dragHandle = {
-            Column(modifier = Modifier.fillMaxWidth().padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(modifier = Modifier.width(40.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(IdealPlayerColors.TextTertiary))
-            }
-        }
+    PlayerBottomSheet(
+        title = stringResource(R.string.nav_settings),
+        onDismissRequest = onDismiss
     ) {
         PlayerSettingsContent(
             playerState = playerState,
@@ -2020,7 +2159,7 @@ private fun PlayerSettingsSheet(
 }
 
 @Composable
-private fun PlayerSettingsContent(
+internal fun PlayerSettingsContent(
     playerState: PlayerState,
     diagnostics: PlaybackDiagnostics,
     isTv: Boolean,
@@ -2040,14 +2179,15 @@ private fun PlayerSettingsContent(
     onDisableSubtitles: () -> Unit,
     onCopyDiagnostics: () -> Unit
 ) {
-        Column(modifier = Modifier.fillMaxWidth().fillMaxHeight(0.7f)) {
-            // Header
+        LazyColumn(modifier = Modifier.fillMaxWidth()
+            .fillMaxHeight(if (LocalConfiguration.current.screenHeightDp < 480) 1f else 0.7f)
+            .testTag("player-settings-list")) {
+          item {
             Text(stringResource(R.string.nav_settings), style = MaterialTheme.typography.headlineSmall, color = IdealPlayerColors.TextPrimary,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
-
+          }
             if (activeSection == null) {
                 // Main settings menu
-                LazyColumn(modifier = Modifier.fillMaxWidth()) {
                     // Display Mode
                     item {
                         SettingsMenuItem(
@@ -2156,9 +2296,9 @@ private fun PlayerSettingsContent(
                             onClick = { onSectionChange("info") }
                         )
                     }
-                }
             } else {
                 // Section back button
+              item {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -2201,8 +2341,7 @@ private fun PlayerSettingsContent(
                 }
 
                 HorizontalDivider(color = IdealPlayerColors.DividerColor)
-
-                LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f)) {
+              }
                     when (activeSection) {
                         "aspect" -> {
                             items(AspectRatioMode.entries.toList()) { mode ->
@@ -2232,7 +2371,7 @@ private fun PlayerSettingsContent(
                                         color = IdealPlayerColors.TextTertiary,
                                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
                                 }
-                                items(playerState.availableQualities) { q ->
+                                items(playerState.availableQualities, key = { "quality-track:${it.index}" }) { q ->
                                     SettingsOptionItem(
                                         label = q.label,
                                         subtitle = if (q.bitrate > 0) "${q.bitrate / 1000} kbps" else null,
@@ -2254,10 +2393,11 @@ private fun PlayerSettingsContent(
                             }
                         }
                         "audio" -> {
-                            items(playerState.audioTracks) { track ->
+                            items(playerState.audioTracks, key = { "audio-track:${it.index}" }) { track ->
                                 SettingsOptionItem(
                                     label = track.name,
-                                    subtitle = track.language.ifEmpty { null },
+                                    subtitle = if (track.isAudioDescription) stringResource(R.string.player_audio_description)
+                                        else track.language.ifEmpty { null },
                                     isSelected = track.isSelected,
                                     isTv = isTv,
                                     onClick = { onSelectAudio(track.index); onSectionChange(null) }
@@ -2273,7 +2413,7 @@ private fun PlayerSettingsContent(
                                     onClick = { onDisableSubtitles(); onSectionChange(null) }
                                 )
                             }
-                            items(playerState.subtitleTracks) { track ->
+                            items(playerState.subtitleTracks, key = { "subtitle-track:${it.index}" }) { track ->
                                 SettingsOptionItem(
                                     label = track.name,
                                     subtitle = track.language.ifEmpty { null },
@@ -2351,7 +2491,6 @@ private fun PlayerSettingsContent(
                             }
                         }
                     }
-                }
             }
         }
     }
@@ -2381,7 +2520,7 @@ private fun SettingsMenuItem(
             )
             .onFocusChanged { isFocused = it.isFocused }
             .focusable()
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -2443,8 +2582,11 @@ private fun SettingsOptionItem(
                 shape = shape
             )
             .onFocusChanged { isFocused = it.isFocused }
-            .focusable()
-            .clickable(onClick = onClick)
+            // clickable owns the TV focus target and OK handler. A preceding focusable
+            // creates a second target that can gain focus without reaching that handler.
+            .then(if (isTv) Modifier else Modifier.focusable())
+            .semantics { selected = isSelected }
+            .clickable(role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -2653,14 +2795,9 @@ private fun ChannelSwitchSheet(
         return
     }
 
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = IdealPlayerColors.Surface,
-        contentColor = IdealPlayerColors.TextPrimary,
-        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+    PlayerBottomSheet(
+        title = stringResource(R.string.channel_list),
+        onDismissRequest = onDismiss
     ) {
         Column(
             modifier = Modifier

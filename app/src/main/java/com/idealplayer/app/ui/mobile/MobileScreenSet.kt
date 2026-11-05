@@ -1,6 +1,7 @@
 package com.idealplayer.app.ui.mobile
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -8,7 +9,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.idealplayer.app.R
@@ -58,73 +58,74 @@ fun MobileLiveTvScreen(
     onNavigate: (String) -> Unit,
     onPlayChannel: (String, String, Long, String?) -> Unit
 ) {
-    val configuration = LocalConfiguration.current
-    val screenWidthDp = configuration.screenWidthDp
-    val isLandscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-    val isTabletLandscape = screenWidthDp >= 840 && isLandscape
+    // Use the space actually measured by the navigation host. Window-level metrics can
+    // lag a rotation/resize on older Android versions and leave the inline owner hidden.
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val isTabletLandscape = maxWidth >= 840.dp && maxWidth > maxHeight
 
-    if (isTabletLandscape) {
-        // Split view — capture channel selection inside; navigate only for non-channel content
-        data class InlineChannel(val url: String, val title: String, val id: Long, val group: String?)
+        if (isTabletLandscape) {
+            // Split view — capture channel selection inside; navigate only for non-channel content
+            data class InlineChannel(val url: String, val title: String, val id: Long, val group: String?)
 
-        var inlineChannel by remember { mutableStateOf<InlineChannel?>(null) }
+            var inlineChannel by remember { mutableStateOf<InlineChannel?>(null) }
 
-        Row(modifier = Modifier.fillMaxSize()) {
-            // Left: channel list (35%)
-            Box(modifier = Modifier.weight(0.35f)) {
-                LiveTvScreen(
-                    isTv = false,
-                    onNavigate = onNavigate,
-                    onPlayChannel = { url, title, id, group ->
-                        // Play inline instead of navigating away
-                        inlineChannel = InlineChannel(url, title, id, group)
-                    }
-                )
-            }
-            // Right: inline player (65%)
-            Box(modifier = Modifier.weight(0.65f)) {
-                val ch = inlineChannel
-                if (ch != null) {
-                    PlayerScreen(
-                        url = ch.url,
-                        title = ch.title,
-                        contentId = ch.id,
-                        contentType = "LIVE",
-                        startPosition = 0L,
-                        groupContext = ch.group ?: "",
+            Row(modifier = Modifier.fillMaxSize()) {
+                // Left: channel list (35%)
+                Box(modifier = Modifier.weight(0.35f)) {
+                    LiveTvScreen(
                         isTv = false,
-                        onBack = { inlineChannel = null }
+                        onNavigate = onNavigate,
+                        onPlayChannel = { url, title, id, group ->
+                            // Play inline instead of navigating away
+                            inlineChannel = InlineChannel(url, title, id, group)
+                        }
                     )
-                } else {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        A2StatusSurface(
-                            type = A2StatusType.Empty,
-                            title = stringResource(R.string.a2_tablet_live_empty_title),
-                            message = stringResource(R.string.a2_tablet_live_empty_message),
-                            modifier = Modifier
-                                .padding(A2Spacing.lg)
-                                .widthIn(max = 440.dp)
+                }
+                // Right: inline player (65%)
+                Box(modifier = Modifier.weight(0.65f)) {
+                    val ch = inlineChannel
+                    if (ch != null) {
+                        PlayerScreen(
+                            url = ch.url,
+                            title = ch.title,
+                            contentId = ch.id,
+                            contentType = "LIVE",
+                            startPosition = 0L,
+                            groupContext = ch.group ?: "",
+                            isTv = false,
+                            onBack = { inlineChannel = null }
                         )
+                    } else {
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            A2StatusSurface(
+                                type = A2StatusType.Empty,
+                                title = stringResource(R.string.a2_tablet_live_empty_title),
+                                message = stringResource(R.string.a2_tablet_live_empty_message),
+                                modifier = Modifier
+                                    .padding(A2Spacing.lg)
+                                    .widthIn(max = 440.dp)
+                            )
+                        }
                     }
                 }
             }
+        } else {
+            LiveTvScreen(
+                isTv = false,
+                onNavigate = onNavigate,
+                onPlayChannel = onPlayChannel
+            )
         }
-    } else {
-        LiveTvScreen(
-            isTv = false,
-            onNavigate = onNavigate,
-            onPlayChannel = onPlayChannel
-        )
     }
 }
 
 @Composable
 fun MobileTvGuideScreen(
     onNavigate: (String) -> Unit,
-    onPlayChannel: (String, String, Long, String) -> Unit
+    onPlayChannel: (com.idealplayer.app.ui.navigation.PlaybackDestination) -> Unit
 ) {
     TvGuideScreen(
         isTv = false,
@@ -208,7 +209,9 @@ fun MobilePlayerScreen(
     contentType: String,
     startPosition: Long,
     groupContext: String,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    catchupStart: Long = 0,
+    catchupEnd: Long = 0
 ) {
     PlayerScreen(
         url = url,
@@ -218,6 +221,7 @@ fun MobilePlayerScreen(
         startPosition = startPosition,
         groupContext = groupContext,
         isTv = false,
-        onBack = onBack
+        onBack = onBack,
+        catchupStart = catchupStart, catchupEnd = catchupEnd
     )
 }

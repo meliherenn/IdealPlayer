@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="guide_sync_failed">Rehber yenilenemedi. Son kaydedilen programlar gösteriliyor; yeniden deneyebilirsiniz.</string>
     <string name="app_name">IdealPlayer</string>
     <string name="add_playlist">Oynatma Listesi Ekle</string>
     <string name="playlist_name">Oynatma Listesi Adı</string>
@@ -10,11 +11,28 @@
     <string name="test_connection">Bağlantıyı Test Et</string>
     <string name="save">Kaydet</string>
     <string name="cancel">İptal</string>
+    <string name="catalog_sync_progress">Katalog senkronizasyonu ilerlemesi</string>
+    <string name="catalog_sync_preparing">Kaynak hazırlanıyor…</string>
+    <string name="catalog_sync_loading_source">Katalog indiriliyor ve ayrıştırılıyor…</string>
+    <string name="catalog_sync_persisting">Katalog güvenli biçimde kaydediliyor…</string>
+    <plurals name="catalog_sync_persisting_items">
+        <item quantity="one">Katalog kaydediliyor: %1$d / %2$d öğe</item>
+        <item quantity="other">Katalog kaydediliyor: %1$d / %2$d öğe</item>
+    </plurals>
+    <string name="catalog_sync_items_value">%1$d / %2$d</string>
+    <string name="catalog_sync_finalizing">İçerik sayıları ve durumlar doğrulanıyor…</string>
+    <string name="catalog_sync_scheduling_epg">EPG yenilemesi planlanıyor…</string>
+    <string name="catalog_sync_completed">Katalog hazır.</string>
+    <string name="catalog_sync_failed">Katalog yenilenemedi. Mevcut içerik korunmaya devam ediyor.</string>
     <string name="delete">Sil</string>
     <string name="edit">Düzenle</string>
     <string name="home">Ana Sayfa</string>
     <string name="search">Ara</string>
-    <string name="catalog_item_count">%1$d içerik</string>
+    <string name="catalog_sort_description">Sırala: %1$s</string>
+    <string name="catalog_sort_heading">Sıralama</string>
+    <string name="catalog_sort_title">A\'dan Z\'ye</string>
+    <string name="catalog_sort_rating">TMDB puanına göre</string>
+    <string name="catalog_sort_recent">En son yüklenen</string>
     <string name="live_tv">Canlı TV</string>
     <string name="movies">Filmler</string>
     <string name="series">Diziler</string>
@@ -60,9 +78,7 @@
     <string name="playback_speed">Oynatma Hızı</string>
     <string name="aspect_ratio">Görüntü Oranı</string>
     <string name="seek_interval">Atlama Süresi</string>
-    <string name="seek_backward_feedback">%1$d sn geri</string>
-    <string name="seek_forward_feedback">%1$d sn ileri</string>
-    <string name="tv_seek_controls_hint">%1$d sn geri • Sağ/Sol • %2$d sn ileri</string>
+    <string name="tv_seek_controls_hint">%1$s • Sol/Sağ • %2$s</string>
     <string name="player_exit">Çık</string>
     <string name="player_close">Kapat</string>
     <string name="player_back">Geri</string>
@@ -76,8 +92,6 @@
     <string name="player_content_series">DİZİ</string>
     <string name="player_next_program">Sonraki: %1$s</string>
     <string name="player_now_program">Şu an • %1$s</string>
-    <string name="seek_backward_short">%1$d sn geri</string>
-    <string name="seek_forward_short">%1$d sn ileri</string>
     <string name="player_playing_feedback">Oynatılıyor</string>
     <string name="player_paused_feedback">Duraklatıldı</string>
     <string name="player_sleep_timer">Uyku Zamanlayıcısı</string>
@@ -86,7 +100,6 @@
     <string name="player_switching_channel">Kanal değiştiriliyor</string>
     <string name="player_sleep_timer_badge">Zamanlayıcı • %1$s</string>
     <string name="player_sleep_timer_remaining">Kalan: %1$s</string>
-    <string name="player_minutes">%1$d dakika</string>
     <string name="player_aspect_auto">Otomatik</string>
     <string name="player_aspect_fit">Ekrana Sığdır</string>
     <string name="player_aspect_fill">Ekranı Doldur</string>
@@ -139,16 +152,6 @@
     <string name="auto_play_next">Sonraki Bölümü Otomatik Oynat</string>
     <string name="open_last_playlist">Başlangıçta Son Listeyi Aç</string>
     <string name="app_version">Uygulama Sürümü</string>
-    <string name="update_available_title">Yeni sürüm var</string>
-    <string name="update_required_title">Güncelleme gerekli</string>
-    <string name="update_default_message">IdealPlayer için yeni bir sürüm hazır.</string>
-    <string name="update_current_version">Mevcut: %1$s</string>
-    <string name="update_target_version">Yeni: %1$s</string>
-    <string name="update_now">Güncelle</string>
-    <string name="update_later">Daha Sonra</string>
-    <string name="update_downloading">İndiriliyor: %1$d%%</string>
-    <string name="update_install_permission_message">Kuruluma devam etmek için açılan sistem ekranında bu uygulamaya APK kurma izni verin, sonra buraya dönün.</string>
-    <string name="update_retry_install">Kurulumu Aç</string>
     <string name="resume_playback">Kaldığınız yerden devam edilsin mi?</string>
     <string name="resume">Devam Et</string>
     <string name="start_over">Baştan Başla</string>
@@ -232,6 +235,12 @@
 
     <string name="setting_display_mode">Ekran Modu</string>
     <string name="setting_video_quality">Video Kalitesi</string>
+    <string name="setting_frame_rate_matching">Kare Hızı Eşleme</string>
+    <string name="frame_rate_matching_auto">Otomatik</string>
+    <string name="frame_rate_matching_off">Kapalı</string>
+    <string name="frame_rate_matching_always">Her Zaman</string>
+    <string name="voice_search">Sesli Ara</string>
+    <string name="voice_search_description">Sistem sesli aramasını aç</string>
     <string name="setting_playback_speed">Oynatma Hızı</string>
     <string name="setting_audio_track">Ses Seçimi</string>
     <string name="setting_subtitles">Altyazılar</string>
@@ -258,6 +267,7 @@
     <string name="copy_playback_diagnostics">Tanılama Raporunu Kopyala</string>
     <string name="playback_diagnostics_copied">Tanılama raporu kopyalandı</string>
     <string name="settings_live_latency">Canlı Yayın Gecikmesi</string>
+    <string name="settings_live_stream_format">Tercih Edilen Canlı Yayın Formatı</string>
     <string name="settings_live_reconnect">Hatada Otomatik Yeniden Bağlan</string>
     <string name="settings_remember_channel">Son Kanalı Hatırla</string>
     <string name="settings_start_fullscreen">Tam Ekranda Başla</string>
@@ -289,4 +299,42 @@
         <item quantity="one">%1$d kategori</item>
         <item quantity="other">%1$d kategori</item>
     </plurals>
+    <string name="a2_parental_storage_unavailable">Ebeveyn ayarlarına erişilemiyor. Güvenli ayarlar okunana kadar içerik kilitli.</string>
+    <string name="a2_parental_auth_required">Yetki süresi doldu veya ayarlar kaydedilemedi. Bu pencereyi kapatıp mevcut PIN kodunuzu tekrar doğrulayın.</string>
+    <string name="a2_verify_pin_admin">Mevcut PIN kodunu doğrulayın</string>
+    <string name="guide_last_success">Son başarılı güncelleme: %1$s</string>
+    <string name="guide_never_synced">Rehber henüz başarıyla güncellenmedi</string>
+    <string name="refresh_episodes">Bölümleri yenile</string>
+    <plurals name="catalog_item_count">
+        <item quantity="one">%1$d içerik</item>
+        <item quantity="other">%1$d içerik</item>
+    </plurals>
+    <plurals name="seek_backward_feedback">
+        <item quantity="one">%1$d sn geri</item>
+        <item quantity="other">%1$d sn geri</item>
+    </plurals>
+    <plurals name="seek_forward_feedback">
+        <item quantity="one">%1$d sn ileri</item>
+        <item quantity="other">%1$d sn ileri</item>
+    </plurals>
+    <plurals name="seek_backward_short">
+        <item quantity="one">%1$d sn geri</item>
+        <item quantity="other">%1$d sn geri</item>
+    </plurals>
+    <plurals name="seek_forward_short">
+        <item quantity="one">%1$d sn ileri</item>
+        <item quantity="other">%1$d sn ileri</item>
+    </plurals>
+    <plurals name="player_minutes">
+        <item quantity="one">%1$d dakika</item>
+        <item quantity="other">%1$d dakika</item>
+    </plurals>
+    <string name="error_playlist_add">Liste eklenemedi. Bilgileri denetleyip yeniden deneyin.</string>
+    <string name="error_playlist_edit">Liste güncellenemedi. Yeniden deneyin.</string>
+    <string name="error_playlist_unavailable">Bu liste artık kullanılamıyor.</string>
+    <string name="error_source_unreadable">Kaynak bilgileri okunamıyor. Listeyi düzenleyip bilgileri yeniden girin.</string>
+    <string name="error_episodes_load">Bölümler yenilenemedi. Yeniden deneyin.</string>
+    <string name="playlists_overview">Aktif kaynak, içerik sayıları ve hızlı işlemler tek ekranda.</string>
+    <string name="player_audio_description">Sesli betimleme</string>
+    <string name="player_expand_fullscreen">Tam ekrana geç</string>
 </resources>
