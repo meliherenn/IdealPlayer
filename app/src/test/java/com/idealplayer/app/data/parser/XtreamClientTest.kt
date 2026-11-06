@@ -68,6 +68,11 @@ class XtreamClientTest {
     @Test
     fun `content refresh fails instead of returning a destructive partial snapshot`() = runTest {
         mockActiveAuthentication()
+        // Catalogs load concurrently. Leaving series unstubbed made the outcome depend on whether
+        // the VOD IOException or MockK's "no answer" for series surfaced first (flaky under load).
+        coEvery {
+            api.getCatalog(any(), any(), any(), any())
+        } throws IOException("Synthetic catalog outage")
         coEvery {
             api.getCatalog(any(), any(), any(), "get_live_categories")
         } returns """[{"category_id":"1","category_name":"News"}]""".toResponseBody()

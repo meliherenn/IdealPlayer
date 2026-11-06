@@ -103,6 +103,22 @@ class IdealPlayerDatabaseMigrationTest {
     }
 
     @Test
+    fun migration_10_11_adds_cast_profiles_keeping_cached_rows() {
+        val db = newInMemoryDb()
+        db.execSQL("CREATE TABLE metadata_cache (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, `cast` TEXT NOT NULL)")
+        db.execSQL("INSERT INTO metadata_cache (title, `cast`) VALUES ('film', 'A, B')")
+
+        IdealPlayerDatabase.MIGRATION_10_11.migrate(db)
+
+        db.query("SELECT `cast`, castProfiles FROM metadata_cache WHERE title = 'film'").use { c ->
+            assertThat(c.moveToFirst()).isTrue()
+            assertThat(c.getString(0)).isEqualTo("A, B")
+            assertThat(c.getString(1)).isEqualTo("")
+        }
+        db.close()
+    }
+
+    @Test
     fun migration_5_6_adds_playlist_epgUrl() {
         val db = newInMemoryDb()
         db.execSQL("CREATE TABLE playlists (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT)")
@@ -174,7 +190,8 @@ class IdealPlayerDatabaseMigrationTest {
                 IdealPlayerDatabase.MIGRATION_6_7,
                 IdealPlayerDatabase.MIGRATION_7_8,
                 IdealPlayerDatabase.MIGRATION_8_9,
-                IdealPlayerDatabase.MIGRATION_9_10
+                IdealPlayerDatabase.MIGRATION_9_10,
+                IdealPlayerDatabase.MIGRATION_10_11
             )
             .allowMainThreadQueries()
             .build()

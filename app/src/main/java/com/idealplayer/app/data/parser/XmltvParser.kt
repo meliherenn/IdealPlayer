@@ -299,6 +299,9 @@ class XmltvParser @Inject constructor() {
         val channelIcons = linkedMapOf<String, String>()
         val currentBatch = mutableListOf<EpgProgramEntity>()
         var totalProgramCount = 0
+        // Every programme of a channel resolves to the same internal id. Cache per XMLTV
+        // channel id; a newly seen display-name for that id invalidates its entry.
+        val resolvedProgramChannelIds = hashMapOf<String, String>()
 
         val factory = SAXParserFactory.newInstance().apply {
             isNamespaceAware = false
@@ -403,6 +406,7 @@ class XmltvParser @Inject constructor() {
                                     val names = channelDisplayNames.getOrPut(id) { mutableListOf() }
                                     if (text !in names && names.size < limits.maxDisplayNamesPerChannel) {
                                         names.add(text)
+                                        resolvedProgramChannelIds.remove(id)
                                     }
                                 }
                         }
@@ -418,11 +422,13 @@ class XmltvParser @Inject constructor() {
                                 if (++totalProgramCount > limits.maxPrograms) {
                                     throw XmltvParseLimitExceededException("program count", limits.maxPrograms)
                                 }
-                                val resolvedChannelId = resolveEpgChannelId(
-                                    xmlChannelId = builder.channelId,
-                                    displayNames = channelDisplayNames[builder.channelId].orEmpty(),
-                                    channelIdMap = channelIdMap
-                                )
+                                val resolvedChannelId = resolvedProgramChannelIds.getOrPut(builder.channelId) {
+                                    resolveEpgChannelId(
+                                        xmlChannelId = builder.channelId,
+                                        displayNames = channelDisplayNames[builder.channelId].orEmpty(),
+                                        channelIdMap = channelIdMap
+                                    )
+                                }
                                 if (resolvedChannelId.isNotBlank()) {
                                     currentBatch.add(builder.build(resolvedChannelId))
                                     if (currentBatch.size >= batchSize) {

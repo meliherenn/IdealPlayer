@@ -56,6 +56,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.focused
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.Role
@@ -682,9 +685,15 @@ private fun TvDrawerItemRow(
                 indication = null,
                 onClick = onClick
             )
-            .semantics(mergeDescendants = true) {
+            // One semantics node per item. The drawer stays composed under every TV screen, so
+            // its icon/label/plate subtree was re-walked on each focus or scroll change whenever
+            // an accessibility service (e.g. a launcher helper) is enabled.
+            .clearAndSetSemantics {
+                contentDescription = item.label
                 role = Role.Tab
                 selected = isSelected
+                focused = isFocused
+                this.onClick(label = null) { onClick(); true }
             },
         contentAlignment = if (isExpanded) Alignment.CenterStart else Alignment.Center
     ) {

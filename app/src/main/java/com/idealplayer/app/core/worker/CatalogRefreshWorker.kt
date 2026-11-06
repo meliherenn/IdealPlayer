@@ -124,6 +124,14 @@ class CatalogRefreshWorker @AssistedInject constructor(
 internal fun catalogRefreshInitialDelaySeconds(isTv: Boolean): Long =
     if (isTv) 5L else 3L
 
-/** Brief app switches should reuse a fresh local catalog. Explicit refresh bypasses this. */
+/**
+ * A full refresh re-stages and re-publishes the whole catalog and then re-imports the guide; on a
+ * TV stick that is minutes of CPU, GC and DB work that lands exactly while the user browses or
+ * watches right after opening the app. Reuse a catalog for a few hours; the Settings "Refresh
+ * list" action bypasses this.
+ */
+internal const val CATALOG_FOREGROUND_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1_000L
+
 internal fun catalogNeedsForegroundRefresh(lastUpdated: Long, hasContent: Boolean, now: Long): Boolean =
-    !hasContent || lastUpdated <= 0L || now < lastUpdated || now - lastUpdated >= 15 * 60 * 1_000L
+    !hasContent || lastUpdated <= 0L || now < lastUpdated ||
+        now - lastUpdated >= CATALOG_FOREGROUND_REFRESH_INTERVAL_MS

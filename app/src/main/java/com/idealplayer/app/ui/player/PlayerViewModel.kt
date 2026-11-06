@@ -192,6 +192,7 @@ class PlayerViewModel @Inject constructor(
 
     private companion object {
         private const val LIVE_WARMUP_EXTENSION_MS = 2_500L
+        private const val CHANNEL_LIST_EPG_REUSE_MS = 30_000L
         private const val LIVE_WARMUP_MIN_PROGRESS_MS = 2_000L
         private const val LIVE_WARMUP_MIN_BUFFER_AHEAD_MS = 500L
         private const val LIVE_PRIMARY_CANDIDATE_TIMEOUT_MS = 6_000L
@@ -460,14 +461,32 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    fun loadEpgForChannels(channels: List<Channel>) {
+    // The channel panel used to query "now playing" EPG for the same (up to 1000+) channels two
+    // or three times per opening: once in loadChannelBrowser, once from the screen's effect when
+    // the list arrived, and once for the stale list shown meanwhile.
+    private var channelListEpgIds: List<Long>? = null
+    private var channelListEpgLoadedAt = 0L
+    private var channelListEpgJob: Job? = null
+
+    fun loadEpgForChannels(channels: List<Channel>, force: Boolean = false) {
         if (channels.isEmpty()) {
+            channelListEpgJob?.cancel()
+            channelListEpgIds = null
             _channelListEpgPrograms.value = emptyMap()
             return
         }
-
-        viewModelScope.launch {
+        val ids = channels.map(Channel::id)
+        val now = System.currentTimeMillis()
+        if (!force && ids == channelListEpgIds &&
+            (channelListEpgJob?.isActive == true || now - channelListEpgLoadedAt < CHANNEL_LIST_EPG_REUSE_MS)
+        ) {
+            return
+        }
+        channelListEpgIds = ids
+        channelListEpgJob?.cancel()
+        channelListEpgJob = viewModelScope.launch {
             _channelListEpgPrograms.value = epgRepository.getCurrentProgramsForChannels(channels)
+            channelListEpgLoadedAt = System.currentTimeMillis()
         }
     }
 
@@ -488,11 +507,7 @@ class PlayerViewModel @Inject constructor(
             }
 
             _channelBrowserChannels.value = channels
-            _channelListEpgPrograms.value = if (channels.isEmpty()) {
-                emptyMap()
-            } else {
-                epgRepository.getCurrentProgramsForChannels(channels)
-            }
+            withContext(Dispatchers.Main.immediate) { loadEpgForChannels(channels) }
         }
     }
 
@@ -505,7 +520,7 @@ class PlayerViewModel @Inject constructor(
             val synced = playlistRepository.ensureEpgSynced(playlist.id)
             if (synced) {
                 loadEpgForChannel(session.value.currentChannel)
-                loadEpgForChannels(session.value.availableChannels)
+                loadEpgForChannels(session.value.availableChannels, force = true)
             }
         }
     }
@@ -970,9 +985,16 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    /** A channel the full-screen player handed back after the user zapped there. */
+    fun returnedLiveChannelId(): Long? = playerManager.returnedContentIdFor(playbackOwner)
+
     fun exitPlayer(onBack: () -> Unit) {
         if (exitRequested) return
-        if (playerManager.prepareReturnHandoff(playbackOwner)) {
+        val returnedLiveChannelId = currentContentId.takeIf {
+            it > 0L && currentCatchup == null &&
+                currentContentType.equals(ContentType.LIVE.name, ignoreCase = true)
+        }
+        if (playerManager.prepareReturnHandoff(playbackOwner, returnedLiveChannelId)) {
             seamlessHandoffPrepared = true
             exitRequested = true
             playbackAllowed = false

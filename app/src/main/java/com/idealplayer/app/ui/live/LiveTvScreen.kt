@@ -22,6 +22,14 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.focused
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -85,7 +93,6 @@ import com.idealplayer.app.core.common.CompositionMetrics
 import com.idealplayer.app.core.common.LiveFocusMetrics
 import com.idealplayer.app.core.common.LiveNavigationProbe
 import com.idealplayer.app.core.common.rethrowIfCancellation
-import com.idealplayer.app.data.parser.epgLookupKeysForChannel
 import kotlinx.coroutines.ensureActive
 
 data class LiveTvState(
@@ -104,21 +111,38 @@ data class LiveTvState(
     val epgPrograms: Map<Long, com.idealplayer.app.data.parser.EpgProgram> = emptyMap()
 )
 
+/** Inputs of [com.idealplayer.app.data.parser.epgLookupKeysForChannel] plus row identity. */
+private data class VisibleEpgKey(
+    val playlistId: Long,
+    val id: Long,
+    val epgChannelId: String,
+    val name: String,
+    val streamId: Int
+) {
+    constructor(channel: Channel) : this(
+        channel.playlistId, channel.id, channel.epgChannelId, channel.name, channel.streamId
+    )
+}
+
 @HiltViewModel
 class LiveTvViewModel @Inject constructor(
     private val playlistRepository: PlaylistRepository,
     private val contentRepository: ContentRepository,
-    private val epgRepository: com.idealplayer.app.data.repository.EpgRepository
+    private val epgRepository: com.idealplayer.app.data.repository.EpgRepository,
+    private val browseMemory: LiveBrowseMemory = LiveBrowseMemory()
 ) : ViewModel() {
-    private val _state = MutableStateFlow(LiveTvState())
+    // Restore the category synchronously so the first composition already sees the scope the
+    // remembered focus anchor belongs to (see TvLiveTvContent's initial focus restore).
+    private val _state = MutableStateFlow(LiveTvState(selectedGroup = browseMemory.position?.group))
     val state: StateFlow<LiveTvState> = _state.asStateFlow()
 
     private val pager = CatalogPager<Channel>(keyOf = Channel::id)
     private var activePlaylistId: Long? = null
+    private var activeSourceRevision: Long = 0L
     private var sourceScope: kotlinx.coroutines.CoroutineScope? = null
     private var visibleEpgJob: kotlinx.coroutines.Job? = null
     private var visibleEpgChannels: List<Channel> = emptyList()
-    private var visibleEpgKeys: Map<Pair<Long, Long>, List<String>> = emptyMap()
+    private var visibleEpgKeys: List<VisibleEpgKey> = emptyList()
     private var selectionGeneration = 0L
 
     private companion object {
@@ -144,10 +168,12 @@ class LiveTvViewModel @Inject constructor(
                     selectionGeneration++
                     visibleEpgJob?.cancel()
                     visibleEpgChannels = emptyList()
-                    visibleEpgKeys = emptyMap()
+                    visibleEpgKeys = emptyList()
                     sourceScope = null
                     activePlaylistId = playlist?.id
-                    _state.value = LiveTvState(isLoading = playlist != null)
+                    activeSourceRevision = playlist?.sourceRevision ?: 0L
+                    val remembered = playlist?.let { browseMemory.positionFor(it.id, it.sourceRevision) }
+                    _state.value = LiveTvState(isLoading = playlist != null, selectedGroup = remembered?.group)
                     if (playlist == null) return@collectLatest
                     kotlinx.coroutines.coroutineScope {
                         sourceScope = this
@@ -198,11 +224,32 @@ class LiveTvViewModel @Inject constructor(
         // An unchanged viewport may not restart the UI effect after a publication refresh.
         // Retain permitted EPG entries and resume the bounded polling window explicitly.
         visibleEpgChannels = emptyList()
-        visibleEpgKeys = emptyMap()
+        visibleEpgKeys = emptyList()
         if (visible.isNotEmpty()) loadEpgForVisibleChannels(visible)
     }
 
+    /** The anchor a recreated screen should restore when it has no saved UI state of its own. */
+    fun rememberedFocus(): Pair<Long?, Int> {
+        val playlistId = activePlaylistId
+        val remembered = if (playlistId != null) {
+            browseMemory.positionFor(playlistId, activeSourceRevision)
+        } else {
+            browseMemory.position
+        }
+        return remembered?.takeIf { it.group == _state.value.selectedGroup }
+            ?.let { it.channelId to it.channelIndex } ?: (null to -1)
+    }
+
+    suspend fun channelForReturn(channelId: Long): Channel? =
+        _state.value.channels.firstOrNull { it.id == channelId } ?: contentRepository.getChannel(channelId)
+
+    fun rememberFocusedChannel(channelId: Long, index: Int) {
+        val playlistId = activePlaylistId ?: return
+        browseMemory.rememberChannel(playlistId, activeSourceRevision, _state.value.selectedGroup, channelId, index)
+    }
+
     fun selectGroup(group: String?) {
+        activePlaylistId?.let { browseMemory.rememberGroup(it, activeSourceRevision, group) }
         if (_state.value.selectedGroup == group) return
         _state.update { it.copy(
             selectedGroup = group, channels = emptyList(), mobileChannels = emptyList(),
@@ -233,7 +280,9 @@ class LiveTvViewModel @Inject constructor(
         if (BuildConfig.COMPOSITION_METRICS_ENABLED) CompositionMetrics.count("epg.live.viewport_requests")
         val requested = channels.distinctBy(Channel::id).take(MAX_VISIBLE_EPG_CHANNELS)
         // Favorites/history and row order do not change the EPG lookup. Metadata/source edits do.
-        val keys = requested.associate { (it.playlistId to it.id) to epgLookupKeysForChannel(it) }
+        // Compare the lookup inputs, not the derived keys: deriving them runs Unicode/regex work
+        // for every visible row on the main thread at each D-pad step.
+        val keys = requested.map(::VisibleEpgKey)
         val hadWindow = visibleEpgChannels.isNotEmpty()
         visibleEpgChannels = requested
         if (keys == visibleEpgKeys && visibleEpgJob?.isActive == true) return
@@ -333,9 +382,18 @@ private fun TvLiveTvContent(
     val query = state.query
     var previewChannelId by rememberSaveable { mutableStateOf<Long?>(null) }
     var previewChannelIndex by rememberSaveable { mutableIntStateOf(-1) }
+    val inlinePlayerViewModel: PlayerViewModel = hiltViewModel(key = "tv-live-inline-preview")
     // Capture the saved anchor once without making normal focus writes invalidate the root.
     val initialFocusAnchor = remember {
-        Snapshot.withoutReadObservation { previewChannelId to previewChannelIndex }
+        Snapshot.withoutReadObservation {
+            // Saved UI state wins (process recreation / drawer restore). After Back popped the
+            // destination there is none, so fall back to the process-scoped browse position.
+            // A full-screen player that was zapped returns its current channel: focus that one.
+            val returnedChannelId = inlinePlayerViewModel.returnedLiveChannelId()
+            if (returnedChannelId != null && returnedChannelId != previewChannelId) returnedChannelId to -1
+            else if (previewChannelId != null) previewChannelId to previewChannelIndex
+            else viewModel.rememberedFocus()
+        }
     }
     val initialFocusScope = remember { state.selectedGroup to state.query }
     val searchFocusRequester = remember { FocusRequester() }
@@ -343,8 +401,18 @@ private fun TvLiveTvContent(
     val context = LocalContext.current
     val activity = context as? Activity
     val keyboardController = LocalSoftwareKeyboardController.current
-    val inlinePlayerViewModel: PlayerViewModel = hiltViewModel(key = "tv-live-inline-preview")
     var activeInlineChannel by remember { mutableStateOf(inlinePlayerViewModel.session.value.currentChannel) }
+
+    // After zapping in full screen the player hands its *current* channel back. Adopt it so the
+    // preview keeps that playback (switchLiveChannel resumes the handed-off stream) instead of
+    // restarting the channel this screen opened.
+    LaunchedEffect(inlinePlayerViewModel) {
+        val returnedId = inlinePlayerViewModel.returnedLiveChannelId() ?: return@LaunchedEffect
+        if (returnedId == activeInlineChannel?.id) return@LaunchedEffect
+        val channel = viewModel.channelForReturn(returnedId) ?: return@LaunchedEffect
+        previewChannelId = channel.id
+        activeInlineChannel = channel
+    }
 
     if (activeInlineChannel != null) {
         PlayerLifecycleEffect(inlinePlayerViewModel, activity, isTv = true)
@@ -376,9 +444,16 @@ private fun TvLiveTvContent(
         val canLoadMore = state.canLoadMore
         val loadFailed = state.loadFailed
         val selectedGroup = state.selectedGroup
-        val previewChannel = activeInlineChannel
-            ?: display.firstOrNull { it.id == previewChannelId }
-            ?: display.firstOrNull()
+        // Focus moves write previewChannelId at every D-pad step. Keep the derived preview out
+        // of this scope: reading it here recomposed the whole screen body (rail, search, every
+        // composed row) per step. Rows and the preview pane read it in their own scopes.
+        val previewChannelState = remember(display) {
+            derivedStateOf {
+                activeInlineChannel
+                    ?: display.firstOrNull { it.id == previewChannelId }
+                    ?: display.firstOrNull()
+            }
+        }
 
         val listState = androidx.compose.foundation.lazy.rememberLazyListState()
         CatalogScrollResetEffect(state.selectedGroup, query = state.query) {
@@ -389,6 +464,7 @@ private fun TvLiveTvContent(
         val channelFocus = rememberTvLazyListFocus(listState, channelKeys)
         if (BuildConfig.COMPOSITION_METRICS_ENABLED) {
             SideEffect {
+                val previewChannel = previewChannelState.value
                 LiveNavigationProbe.committed(navigationProbeId, activeInlineChannel?.id, previewChannel?.id,
                     channelKeys.filter { it == activeInlineChannel?.id || it == previewChannel?.id }.take(2))
             }
@@ -549,10 +625,16 @@ private fun TvLiveTvContent(
                             contentPadding = PaddingValues(vertical = 2.dp)
                         ) {
                             itemsIndexed(display, key = { _, channel -> channel.id }) { index, channel ->
+                                val rowSelected by remember(channel.id, previewChannelState) {
+                                    derivedStateOf {
+                                        activeInlineChannel?.id == channel.id ||
+                                            previewChannelState.value?.id == channel.id
+                                    }
+                                }
                                 ChannelListItem(
                                     channel = channel,
                                     isTv = true,
-                                    selected = activeInlineChannel?.id == channel.id || previewChannel?.id == channel.id,
+                                    selected = rowSelected,
                                     epgProgram = state.epgPrograms[channel.id],
                                     modifier = Modifier.tvLazyItemFocus(channelFocus, channel.id)
                                         .focusProperties {
@@ -591,6 +673,7 @@ private fun TvLiveTvContent(
                                         previewChannelId = channel.id
                                         previewChannelIndex = index
                                         hasRequestedInitialFocus = true
+                                        viewModel.rememberFocusedChannel(channel.id, index)
                                     },
                                     onClick = {
                                         if (activeInlineChannel?.id == channel.id) {
@@ -616,6 +699,8 @@ private fun TvLiveTvContent(
                         }
                     }
                 }
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) { IsolatedRecomposeScope {
+                val previewChannel = previewChannelState.value
                 TvChannelPreview(
                     channel = previewChannel,
                     epgProgram = previewChannel?.let { state.epgPrograms[it.id] },
@@ -628,7 +713,7 @@ private fun TvLiveTvContent(
                         else initialCategoryFocusRequester.requestFocusSafely()
                     },
                     onExpandFullscreen = {
-                        val channel = previewChannel ?: return@TvChannelPreview
+                        val channel = previewChannelState.value ?: return@TvChannelPreview
                         if (activeInlineChannel?.id == channel.id) {
                             inlinePlayerViewModel.prepareSeamlessHandoff()
                         }
@@ -639,8 +724,9 @@ private fun TvLiveTvContent(
                             state.selectedGroup ?: channel.groupTitle
                         )
                     },
-                    modifier = Modifier.weight(1f).fillMaxHeight()
+                    modifier = Modifier.fillMaxSize()
                 )
+                } }
             }
         }
         if (BuildConfig.COMPOSITION_METRICS_ENABLED) CompositionMetrics.endCpu("live.body", bodyCpu)
@@ -1159,6 +1245,10 @@ private fun ChannelListItem(
         )
     }
 
+    val isSelectedRow = selected
+    val favoriteActionLabel = stringResource(
+        if (channel.isFavorite) R.string.remove_from_favorites else R.string.add_to_favorites
+    )
     val borderWidth = when {
         isTv && isFocused -> 4.dp
         isTv && selected -> 2.dp
@@ -1203,6 +1293,22 @@ private fun ChannelListItem(
                 indication = if (isTv) null else androidx.compose.foundation.LocalIndication.current,
                 onClick = onClick
             )
+            .then(if (isTv) {
+                // Any enabled accessibility service (TV launchers often run one) makes Compose
+                // walk the semantics tree after every focus/scroll change. Expose each TV row as
+                // one node instead of logo/texts/progress/icon-button/icon children.
+                Modifier.clearAndSetSemantics {
+                    contentDescription = listOfNotNull(channel.name, epgProgram?.title).joinToString(", ")
+                    role = Role.Button
+                    focused = isFocused
+                    // `selected`/`onClick` are also parameter names here; target the receiver.
+                    this.selected = isSelectedRow
+                    this.onClick(label = null) { onClick(); true }
+                    customActions = listOf(
+                        CustomAccessibilityAction(favoriteActionLabel) { onFavoriteToggle(); true }
+                    )
+                }
+            } else Modifier)
             .padding(horizontal = if (isTv) 16.dp else 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1272,4 +1378,10 @@ private data class TvCategoryRailItem(
 
 private fun FocusRequester.requestFocusSafely() {
     runCatching { requestFocus() }
+}
+
+/** Gives [content] its own restart scope so state it reads does not recompose the caller. */
+@Composable
+private fun IsolatedRecomposeScope(content: @Composable () -> Unit) {
+    content()
 }

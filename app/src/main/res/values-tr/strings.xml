@@ -337,4 +337,9 @@
     <string name="playlists_overview">Aktif kaynak, içerik sayıları ve hızlı işlemler tek ekranda.</string>
     <string name="player_audio_description">Sesli betimleme</string>
     <string name="player_expand_fullscreen">Tam ekrana geç</string>
+    <string name="detail_kind_movie">FİLM</string>
+    <string name="detail_kind_series">DİZİ</string>
+    <string name="detail_episode_count">%1$d bölüm</string>
+    <string name="detail_season_count">%1$d sezon</string>
+    <string name="detail_trailer_unavailable">Fragman açılamadı. YouTube uygulaması bulunamadı.</string>
 </resources>

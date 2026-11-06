@@ -269,5 +269,8 @@ data class MetadataCacheEntity(
     val rating: Double = 0.0,
     val trailerUrl: String = "",
     val contentType: String = "",
-    val cachedAt: Long = System.currentTimeMillis()
+    val cachedAt: Long = System.currentTimeMillis(),
+    /** JSON list of credited actors (name, character, photo URL); see metadata/CastMember.kt. */
+    @ColumnInfo(defaultValue = "")
+    val castProfiles: String = ""
 )

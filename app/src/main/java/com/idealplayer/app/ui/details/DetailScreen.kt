@@ -3,6 +3,7 @@ package com.idealplayer.app.ui.details
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.*
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
@@ -17,11 +18,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import coil.size.Precision
+import coil.request.ImageRequest
+import coil.compose.AsyncImage
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -54,6 +60,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import com.idealplayer.app.metadata.CastMember
 
 data class DetailState(
     val movie: Movie? = null,
@@ -71,7 +78,8 @@ data class DetailState(
     val episodeError: Int? = null,
     // Enriched metadata fields (available after TMDB fetch)
     val tagline: String = "",
-    val trailerUrl: String = ""
+    val trailerUrl: String = "",
+    val castMembers: List<CastMember> = emptyList()
 )
 
 @HiltViewModel
@@ -120,7 +128,8 @@ class DetailViewModel @Inject constructor(
             isFavorite = hydratedMovie.isFavorite,
             isLoading = false,
             tagline = cachedMetadata?.tagline.orEmpty(),
-            trailerUrl = cachedMetadata?.trailerUrl.orEmpty()
+            trailerUrl = cachedMetadata?.trailerUrl.orEmpty(),
+            castMembers = cachedMetadata?.castMembers.orEmpty()
         )
 
         if (cachedMetadata == null || needsMetadataEnrichment(hydratedMovie)) {
@@ -157,7 +166,8 @@ class DetailViewModel @Inject constructor(
             isFavorite = hydratedSeries.isFavorite,
             isLoadingEpisodes = allEpisodes.isEmpty(),
             tagline = cachedMetadata?.tagline.orEmpty(),
-            trailerUrl = cachedMetadata?.trailerUrl.orEmpty()
+            trailerUrl = cachedMetadata?.trailerUrl.orEmpty(),
+            castMembers = cachedMetadata?.castMembers.orEmpty()
         )
 
         if (cachedMetadata == null || needsSeriesMetadataEnrichment(hydratedSeries)) {
@@ -209,7 +219,8 @@ class DetailViewModel @Inject constructor(
                         isEnrichingMetadata = false, 
                         metadataEnriched = true,
                         tagline = metadata.tagline,
-                        trailerUrl = metadata.trailerUrl
+                        trailerUrl = metadata.trailerUrl,
+                        castMembers = metadata.castMembers
                     ) 
                 }
             } else {
@@ -239,7 +250,8 @@ class DetailViewModel @Inject constructor(
                     isEnrichingMetadata = false,
                     metadataEnriched = it.metadataEnriched || repaired,
                     tagline = cachedMetadata?.tagline ?: it.tagline,
-                    trailerUrl = cachedMetadata?.trailerUrl ?: it.trailerUrl
+                    trailerUrl = cachedMetadata?.trailerUrl ?: it.trailerUrl,
+                    castMembers = cachedMetadata?.castMembers?.takeIf { cast -> cast.isNotEmpty() } ?: it.castMembers
                 )
             }
         }
@@ -265,7 +277,8 @@ class DetailViewModel @Inject constructor(
                         isEnrichingMetadata = false, 
                         metadataEnriched = true,
                         tagline = metadata.tagline,
-                        trailerUrl = metadata.trailerUrl
+                        trailerUrl = metadata.trailerUrl,
+                        castMembers = metadata.castMembers
                     ) 
                 }
             } else {
@@ -410,9 +423,8 @@ internal fun TvDetailContent(
     val genre = movie?.genre ?: series?.genre ?: ""
     val cast = movie?.cast ?: series?.cast ?: ""
     val director = movie?.director ?: series?.director ?: ""
-    val hasBackdrop = isUsableArtworkUrl(backdropUrl)
+    val heroArtworkUrl = backdropUrl.takeIf(::isUsableArtworkUrl) ?: posterUrl
     val onArtworkError: () -> Unit = { movie?.id?.let(onRepairMovieArtwork) }
-    val dimens = LocalIdealPlayerDimens.current
     val scrollState = rememberScrollState()
     val backFocusRequester = remember { FocusRequester() }
     val hasPlayableAction = movie?.playbackAvailable == true ||
@@ -427,58 +439,78 @@ internal fun TvDetailContent(
         }
     }
 
-    Column(
+    // Opaque root: nothing behind this screen (e.g. the splash window background) may show
+    // through, and the backdrop below is drawn once per frame without offscreen layers.
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(scrollState)
-            .padding(dimens.screenPadding)
+            .background(IdealPlayerColors.Background)
     ) {
-        Surface(
+        TvDetailBackdrop(
+            url = heroArtworkUrl,
+            onError = onArtworkError,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = if (series != null) 550.dp else 650.dp),
-            shape = RoundedCornerShape(16.dp),
-            color = IdealPlayerColors.Surface,
-            border = BorderStroke(1.dp, IdealPlayerColors.CardBorder)
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(start = 56.dp, end = 48.dp, top = 24.dp, bottom = 32.dp)
         ) {
             Row(
-                modifier = Modifier.padding(28.dp),
-                horizontalArrangement = Arrangement.spacedBy(24.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = if (series != null) 400.dp else 470.dp),
+                verticalAlignment = Alignment.Top
             ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                ) {
+                Column(modifier = Modifier.weight(1f)) {
                     TvDetailBackButton(
                         onBack = onBack,
                         focusRequester = backFocusRequester
                     )
-                    Spacer(modifier = Modifier.height(18.dp))
+                    Spacer(modifier = Modifier.height(22.dp))
+                    Text(
+                        text = stringResource(
+                            if (series != null) R.string.detail_kind_series else R.string.detail_kind_movie
+                        ),
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            shadow = null,
+                            letterSpacing = 3.sp
+                        ),
+                        color = IdealPlayerColors.Primary
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = title,
-                        style = MaterialTheme.typography.displaySmall,
+                        style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.ExtraBold),
                         color = IdealPlayerColors.TextPrimary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    DetailMetaRow(
+                    Spacer(modifier = Modifier.height(14.dp))
+                    TvDetailMetaRow(
                         year = year,
                         rating = rating,
-                        genre = genre,
-                        runtime = movie?.duration ?: series?.episodeCount?.takeIf { it > 0 } ?: 0
+                        runtimeMinutes = movie?.duration ?: 0,
+                        seasonCount = if (series != null) state.seasons.size else 0,
+                        episodeCount = series?.episodeCount ?: 0,
+                        genre = genre
                     )
                     if (plot.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(18.dp))
+                        Spacer(modifier = Modifier.height(16.dp))
                         Text(
                             text = plot,
                             style = MaterialTheme.typography.bodyLarge,
-                            color = IdealPlayerColors.TextSecondary,
-                            maxLines = if (series != null) 4 else 6,
-                            overflow = TextOverflow.Ellipsis
+                            color = IdealPlayerColors.TextPrimary.copy(alpha = 0.86f),
+                            maxLines = if (series != null) 3 else 5,
+                            overflow = TextOverflow.Ellipsis,
+                            lineHeight = 24.sp,
+                            modifier = Modifier.widthIn(max = 640.dp)
                         )
                     } else if (state.isEnrichingMetadata) {
-                        Spacer(modifier = Modifier.height(18.dp))
+                        Spacer(modifier = Modifier.height(16.dp))
                         Text(
                             text = stringResource(R.string.loading_details),
                             style = MaterialTheme.typography.bodyMedium,
@@ -486,136 +518,445 @@ internal fun TvDetailContent(
                         )
                     }
                     MetadataLoadingIndicator(state.isEnrichingMetadata)
-                    Spacer(modifier = Modifier.height(20.dp))
+                    Spacer(modifier = Modifier.height(22.dp))
                     DetailActionButtons(state, onToggleFavorite, onPlay, isTv = true)
-                    if (cast.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(16.dp))
-                        DetailInfoSection(stringResource(R.string.cast), cast)
-                    }
-                    if (director.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        DetailInfoSection(stringResource(R.string.director), director)
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .width(200.dp)
-                        .height(330.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(IdealPlayerColors.SurfaceElevated)
-                ) {
-                    PosterImage(
-                        url = if (hasBackdrop) backdropUrl else posterUrl,
-                        contentDescription = title,
-                        contentScale = ContentScale.Crop,
-                        decodeClass = ArtworkDecodeClass.Backdrop,
-                        onError = onArtworkError,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer { alpha = 0.46f }
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(
-                                        IdealPlayerColors.Surface.copy(alpha = 0.88f),
-                                        IdealPlayerColors.Surface.copy(alpha = 0.52f)
-                                    )
+                    // With TMDB cast photos the cast strip below replaces the plain name list.
+                    val showCastText = cast.isNotBlank() && state.castMembers.isEmpty()
+                    if (showCastText || director.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(20.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                            if (director.isNotBlank()) {
+                                TvDetailCredit(
+                                    label = stringResource(R.string.director),
+                                    value = director,
+                                    modifier = Modifier.widthIn(max = 180.dp)
                                 )
-                            )
-                    )
-                }
-            }
-        }
-
-        if (series != null) {
-            Spacer(modifier = Modifier.height(20.dp))
-            Text(
-                text = stringResource(R.string.episodes),
-                style = MaterialTheme.typography.headlineMedium,
-                color = IdealPlayerColors.TextPrimary
-            )
-            Spacer(modifier = Modifier.height(12.dp))
-
-            if (series.seriesId > 0) {
-                A2ActionButton(
-                    text = stringResource(R.string.refresh_episodes),
-                    onClick = onRefreshEpisodes,
-                    modifier = Modifier.testTag("detail-refresh"),
-                    enabled = !state.isLoadingEpisodes,
-                    variant = A2ActionVariant.Secondary
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-            }
-            when {
-                state.isLoadingEpisodes -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.dp,
-                            color = IdealPlayerColors.Primary
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Text(
-                            text = stringResource(R.string.loading_episodes),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = IdealPlayerColors.TextSecondary
-                        )
-                    }
-                }
-
-                state.seasons.isNotEmpty() -> {
-                    SeasonSelector(
-                        seasons = state.seasons,
-                        selected = state.selectedSeason,
-                        isTv = true
-                    ) { onSelectSeason(it) }
-                    Spacer(modifier = Modifier.height(16.dp))
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(20.dp),
-                        contentPadding = PaddingValues(vertical = 8.dp)
-                    ) {
-                        items(state.episodes, key = { it.id }) { episode ->
-                            TvEpisodeRow(
-                                episode = episode,
-                                modifier = Modifier
-                                    .width(520.dp)
-                                    .heightIn(min = 184.dp),
-                                onPlay = {
-                                    onPlay(
-                                        episode.streamUrl,
-                                        "${series.name} S${episode.seasonNumber}E${episode.episodeNumber}",
-                                        episode.id,
-                                        "SERIES",
-                                        episode.lastPosition
-                                    )
-                                }
-                            )
+                            }
+                            if (showCastText) {
+                                TvDetailCredit(
+                                    label = stringResource(R.string.cast),
+                                    value = cast,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                            }
                         }
                     }
                 }
 
-                else -> {
-                    Text(
-                        text = stringResource(state.episodeError ?: R.string.no_episodes_available),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = IdealPlayerColors.TextTertiary
+                Spacer(modifier = Modifier.width(40.dp))
+
+                val posterShape = RoundedCornerShape(18.dp)
+                Box(
+                    modifier = Modifier
+                        .padding(top = 64.dp)
+                        .width(196.dp)
+                        .aspectRatio(2f / 3f)
+                        .clip(posterShape)
+                        .background(IdealPlayerColors.SurfaceElevated)
+                        .border(1.dp, IdealPlayerColors.GlassBorder, posterShape)
+                ) {
+                    PosterImage(
+                        url = posterUrl.takeIf(::isUsableArtworkUrl) ?: heroArtworkUrl,
+                        contentDescription = title,
+                        contentScale = ContentScale.Crop,
+                        onError = onArtworkError,
+                        modifier = Modifier.fillMaxSize()
                     )
-                    if (state.episodeError != null) {
-                        Spacer(modifier = Modifier.height(8.dp))
+                }
+            }
+
+            if (series != null) {
+                Spacer(modifier = Modifier.height(20.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.episodes),
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        color = IdealPlayerColors.TextPrimary
+                    )
+                    Spacer(modifier = Modifier.width(20.dp))
+                    if (state.seasons.isNotEmpty() && !state.isLoadingEpisodes) {
+                        SeasonSelector(
+                            seasons = state.seasons,
+                            selected = state.selectedSeason,
+                            isTv = true,
+                            modifier = Modifier.weight(1f)
+                        ) { onSelectSeason(it) }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                    if (series.seriesId > 0) {
+                        Spacer(modifier = Modifier.width(12.dp))
                         A2ActionButton(
-                            text = stringResource(R.string.retry),
+                            text = stringResource(R.string.refresh_episodes),
                             onClick = onRefreshEpisodes,
-                            variant = A2ActionVariant.Secondary
+                            modifier = Modifier.testTag("detail-refresh"),
+                            enabled = !state.isLoadingEpisodes,
+                            variant = A2ActionVariant.Ghost
                         )
                     }
                 }
+                Spacer(modifier = Modifier.height(14.dp))
+                when {
+                    state.isLoadingEpisodes -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.dp,
+                                color = IdealPlayerColors.Primary
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = stringResource(R.string.loading_episodes),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = IdealPlayerColors.TextSecondary
+                            )
+                        }
+                    }
+
+                    state.seasons.isNotEmpty() -> {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(18.dp),
+                            contentPadding = PaddingValues(vertical = 10.dp, horizontal = 4.dp)
+                        ) {
+                            items(state.episodes, key = { it.id }) { episode ->
+                                TvEpisodeRow(
+                                    episode = episode,
+                                    modifier = Modifier
+                                        .width(420.dp)
+                                        .height(150.dp),
+                                    onPlay = {
+                                        onPlay(
+                                            episode.streamUrl,
+                                            "${series.name} S${episode.seasonNumber}E${episode.episodeNumber}",
+                                            episode.id,
+                                            "SERIES",
+                                            episode.lastPosition
+                                        )
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        Text(
+                            text = stringResource(state.episodeError ?: R.string.no_episodes_available),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = IdealPlayerColors.TextTertiary
+                        )
+                        if (state.episodeError != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            A2ActionButton(
+                                text = stringResource(R.string.retry),
+                                onClick = onRefreshEpisodes,
+                                variant = A2ActionVariant.Secondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (state.castMembers.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(if (series != null) 28.dp else 22.dp))
+                TvCastSection(castMembers = state.castMembers)
             }
         }
-        Spacer(modifier = Modifier.height(32.dp))
+    }
+}
+
+/**
+ * Cast strip: lazily composed circular portraits. Each photo is a ~10 KB TMDB w185 image
+ * decoded at its on-screen size (no crossfade), so only the visible 6-7 portraits cost memory.
+ * Every card has the same size, which keeps D-pad search inside the row predictable.
+ */
+@Composable
+private fun TvCastSection(castMembers: List<CastMember>) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = stringResource(R.string.cast),
+            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+            color = IdealPlayerColors.TextPrimary
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(vertical = 8.dp, horizontal = 4.dp)
+        ) {
+            items(castMembers, key = { "${it.name}|${it.character}" }) { member ->
+                TvCastCard(member)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TvCastCard(member: CastMember) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val scale by animateFloatAsState(if (focused) 1.06f else 1f, label = "castScale")
+    val context = LocalContext.current
+    val photoSizePx = with(androidx.compose.ui.platform.LocalDensity.current) { TV_CAST_PHOTO_SIZE.roundToPx() }
+    val request = remember(member.profileUrl, photoSizePx) {
+        member.profileUrl.takeIf { it.isNotBlank() }?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .size(photoSizePx, photoSizePx)
+                .precision(Precision.INEXACT)
+                .crossfade(false)
+                .build()
+        }
+    }
+    val cardShape = RoundedCornerShape(18.dp)
+    Column(
+        modifier = Modifier
+            .width(TV_CAST_CARD_WIDTH)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(cardShape)
+            .background(if (focused) IdealPlayerColors.SurfaceSelected else Color.Transparent)
+            .border(if (focused) 3.dp else 0.dp, if (focused) IdealPlayerColors.FocusBorder else Color.Transparent, cardShape)
+            // Focusable only so the remote can scroll the strip; there is no person screen.
+            .focusable(interactionSource = interactionSource)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .size(TV_CAST_PHOTO_SIZE)
+                .clip(androidx.compose.foundation.shape.CircleShape)
+                .background(IdealPlayerColors.SurfaceElevated)
+                .border(
+                    width = 2.dp,
+                    color = if (focused) IdealPlayerColors.FocusBorder else IdealPlayerColors.GlassBorder,
+                    shape = androidx.compose.foundation.shape.CircleShape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = castInitials(member.name),
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = IdealPlayerColors.TextTertiary
+            )
+            if (request != null) {
+                AsyncImage(
+                    model = request,
+                    contentDescription = member.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = member.name,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = IdealPlayerColors.TextPrimary,
+            maxLines = 2,
+            minLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        )
+        Text(
+            text = member.character,
+            style = MaterialTheme.typography.bodySmall,
+            color = IdealPlayerColors.TextTertiary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        )
+    }
+}
+
+private val TV_CAST_PHOTO_SIZE = 104.dp
+private val TV_CAST_CARD_WIDTH = 148.dp
+
+internal fun castInitials(name: String): String =
+    name.split(' ').filter { it.isNotBlank() }.take(2)
+        .mapNotNull { it.firstOrNull()?.uppercaseChar() }
+        .joinToString("")
+
+/**
+ * YouTube players in preference order. Many IPTV boxes ship with official YouTube disabled and a
+ * third-party client instead; without an explicit package the link may land in a browser or a
+ * downloader that happens to be the default handler.
+ */
+internal val TRAILER_PLAYER_PACKAGES = listOf(
+    "com.google.android.youtube.tv",
+    "com.google.android.youtube",
+    "com.teamsmart.videomanager.tv",
+    "com.liskovsoft.smarttubetv",
+    "com.liskovsoft.smarttubetv.beta",
+    "io.gh.reisxd.tizentube.cobalt"
+)
+
+/** First installed YouTube player; otherwise any app that opens the link. */
+internal fun openTrailer(context: android.content.Context, url: String): Boolean {
+    val uri = Uri.parse(url)
+    val attempts = TRAILER_PLAYER_PACKAGES.map { Intent(Intent.ACTION_VIEW, uri).setPackage(it) } +
+        Intent(Intent.ACTION_VIEW, uri)
+    for (intent in attempts) {
+        try {
+            if (context !is android.app.Activity) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            return true
+        } catch (_: android.content.ActivityNotFoundException) {
+        } catch (_: SecurityException) {
+        }
+    }
+    return false
+}
+
+/**
+ * Hero artwork for TV sticks. The image only covers the upper-right area (the left side is the
+ * near-opaque text column anyway) and is rendered together with its scrims into one cached
+ * offscreen layer, so scrolling/focus frames composite a single texture instead of a 1080p
+ * bitmap plus two full-screen gradients. Bounded 1280x720 decode, no blur, crossfade or shimmer.
+ */
+@Composable
+private fun TvDetailBackdrop(
+    url: String,
+    onError: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val safeUrl = url.takeIf(::isUsableArtworkUrl) ?: return
+    val background = IdealPlayerColors.Background
+    Box(modifier = modifier) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .fillMaxWidth(0.70f)
+                .fillMaxHeight(0.80f)
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithCache {
+                    val horizontal = Brush.horizontalGradient(
+                        0f to background,
+                        0.28f to background.copy(alpha = 0.78f),
+                        0.62f to background.copy(alpha = 0.30f),
+                        1f to background.copy(alpha = 0.12f)
+                    )
+                    val vertical = Brush.verticalGradient(
+                        0f to background.copy(alpha = 0.30f),
+                        0.20f to Color.Transparent,
+                        0.52f to Color.Transparent,
+                        1f to background
+                    )
+                    onDrawWithContent {
+                        drawContent()
+                        drawRect(horizontal)
+                        drawRect(vertical)
+                    }
+                }
+        ) {
+            val bounds = artworkDecodeBounds(isTvLayout = true, decodeClass = ArtworkDecodeClass.Backdrop)
+            AsyncImage(
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(safeUrl)
+                    .size(bounds.widthPx, bounds.heightPx)
+                    .precision(Precision.INEXACT)
+                    .crossfade(false)
+                    .build(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
+                onError = { onError() },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvDetailMetaRow(
+    year: Int,
+    rating: Double,
+    runtimeMinutes: Int,
+    seasonCount: Int,
+    episodeCount: Int,
+    genre: String
+) {
+    val genres = remember(genre) {
+        genre.split(",").map(String::trim).filter(String::isNotBlank).take(3)
+    }
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (rating > 0) {
+            TvDetailPill(
+                text = String.format(java.util.Locale.US, "%.1f", normalizeContentRating(rating)),
+                icon = Icons.Filled.Star,
+                accent = IdealPlayerColors.RatingStarColor
+            )
+        }
+        if (year > 0) TvDetailPill(text = year.toString())
+        if (runtimeMinutes > 0) {
+            TvDetailPill(text = com.idealplayer.app.core.common.StringUtils.formatDurationMinutes(runtimeMinutes))
+        }
+        if (seasonCount > 1) {
+            TvDetailPill(text = stringResource(R.string.detail_season_count, seasonCount))
+        }
+        if (episodeCount > 0) {
+            TvDetailPill(text = stringResource(R.string.detail_episode_count, episodeCount))
+        }
+        if (genres.isNotEmpty()) {
+            Text(
+                text = genres.joinToString("  •  "),
+                style = MaterialTheme.typography.bodyMedium,
+                color = IdealPlayerColors.TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 6.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun TvDetailPill(
+    text: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    accent: Color = IdealPlayerColors.TextPrimary
+) {
+    val shape = RoundedCornerShape(999.dp)
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(IdealPlayerColors.GlassBackground)
+            .border(1.dp, IdealPlayerColors.GlassBorder, shape)
+            .padding(horizontal = 12.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp))
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = accent
+        )
+    }
+}
+
+@Composable
+private fun TvDetailCredit(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier = modifier) {
+        Text(
+            text = label.uppercase(),
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = IdealPlayerColors.TextTertiary,
+            letterSpacing = 1.5.sp
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = IdealPlayerColors.TextSecondary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -1138,6 +1479,14 @@ private fun DetailActionButtons(
     val movie = state.movie
     val series = state.series
     val context = LocalContext.current
+    // The TV layout passes no explicit URL; it used to drop the trailer entirely.
+    val effectiveTrailerUrl = trailerUrl.ifBlank { state.trailerUrl }
+    val trailerUnavailable = stringResource(R.string.detail_trailer_unavailable)
+    val onOpenTrailer: () -> Unit = {
+        if (!openTrailer(context, effectiveTrailerUrl)) {
+            android.widget.Toast.makeText(context, trailerUnavailable, android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
     val resumeEpisode = state.resumeEpisode ?: state.episodes.firstOrNull()
     val hasMoviePlayback = movie?.playbackAvailable == true
     val hasSeriesPlayback = resumeEpisode?.playbackAvailable == true
@@ -1227,6 +1576,16 @@ private fun DetailActionButtons(
             }
         }
 
+        if (isTv && effectiveTrailerUrl.isNotBlank()) {
+            A2ActionButton(
+                text = stringResource(R.string.a2_trailer),
+                icon = Icons.Filled.Movie,
+                modifier = Modifier.testTag("detail-trailer"),
+                variant = A2ActionVariant.Secondary,
+                onClick = onOpenTrailer
+            )
+        }
+
         // Favorite button
         A2IconButton(
             icon = if (state.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
@@ -1238,15 +1597,12 @@ private fun DetailActionButtons(
             onClick = onToggleFavorite
         )
 
-        // Trailer button (when available)
-        if (trailerUrl.isNotBlank()) {
+        // Trailer (when TMDB has one). On TV it is a labelled action next to Play.
+        if (!isTv && effectiveTrailerUrl.isNotBlank()) {
             A2IconButton(
                 icon = Icons.Filled.PlayCircle,
                 contentDescription = stringResource(R.string.a2_trailer),
-                onClick = {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trailerUrl))
-                    context.startActivity(intent)
-                },
+                onClick = onOpenTrailer,
                 variant = A2ActionVariant.Ghost
             )
         }
@@ -1393,17 +1749,18 @@ private fun TvEpisodeRow(
         focusedSurface = IdealPlayerColors.SurfaceFocus,
         selectedFocusedSurface = IdealPlayerColors.SurfaceFocus
     )
+    val watchedFraction = if (episode.lastPosition > 0L && episode.totalDuration > 0L) {
+        (episode.lastPosition.toFloat() / episode.totalDuration).coerceIn(0f, 1f)
+    } else null
+    val episodeTitle = episode.name.ifBlank {
+        stringResource(R.string.episode_format, episode.episodeNumber, "").trimEnd(' ', '—')
+    }
 
-    Row(
+    Box(
         modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 5.dp)
             .graphicsLayer {
                 scaleX = focusState.scale
                 scaleY = focusState.scale
-                this.shape = episodeShape
-                clip = false
-                shadowElevation = focusState.shadowElevation.toPx()
             }
             .clip(episodeShape)
             .background(focusState.backgroundColor)
@@ -1413,89 +1770,91 @@ private fun TvEpisodeRow(
                 indication = null,
                 onClick = onPlay
             )
-            .padding(horizontal = 18.dp, vertical = 16.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .width(focusState.accentWidth)
-                .height(52.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(focusState.accentColor)
-        )
-        Spacer(modifier = Modifier.width(if (focusState.accentWidth > 0.dp) 16.dp else 10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = stringResource(R.string.episode_format, episode.episodeNumber, episode.name),
-                style = MaterialTheme.typography.titleMedium,
-                color = focusState.contentColor,
-                fontWeight = when {
-                    isFocused && episode.lastPosition > 0L -> FontWeight.ExtraBold
-                    isFocused -> FontWeight.Bold
-                    else -> FontWeight.SemiBold
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (episode.plot.isNotBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = episode.plot,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = focusState.secondaryContentColor,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (episode.duration > 0) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = com.idealplayer.app.core.common.StringUtils.formatDurationMinutes(episode.duration),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = focusState.secondaryContentColor
-                )
-            }
-        }
-        if (episode.lastPosition > 0) {
-            Spacer(modifier = Modifier.width(10.dp))
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = focusState.accentColor.copy(alpha = 0.18f),
-                border = BorderStroke(1.dp, focusState.accentColor.copy(alpha = 0.7f))
+                .fillMaxSize()
+                .padding(horizontal = 18.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(
+                        if (isFocused) IdealPlayerColors.Primary
+                        else IdealPlayerColors.GlassBackground
+                    ),
+                contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = stringResource(R.string.action_resume),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = focusState.contentColor,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    text = episode.episodeNumber.toString().padStart(2, '0'),
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+                    color = if (isFocused) Color.White else IdealPlayerColors.TextPrimary
                 )
             }
-        }
-        Spacer(modifier = Modifier.width(12.dp))
-        Box(
-            modifier = Modifier
-                .size(42.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(focusState.accentColor.copy(alpha = 0.18f))
-                .border(1.5.dp, focusState.accentColor.copy(alpha = 0.7f), RoundedCornerShape(14.dp)),
-            contentAlignment = Alignment.Center
-        ) {
+            Spacer(modifier = Modifier.width(16.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = episodeTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = focusState.contentColor,
+                    fontWeight = if (isFocused) FontWeight.Bold else FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (episode.plot.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = episode.plot,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = focusState.secondaryContentColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (episode.duration > 0) {
+                        Text(
+                            text = com.idealplayer.app.core.common.StringUtils.formatDurationMinutes(episode.duration),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = focusState.secondaryContentColor
+                        )
+                    }
+                    if (episode.lastPosition > 0) {
+                        if (episode.duration > 0) Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = stringResource(R.string.action_resume),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = IdealPlayerColors.Secondary
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.width(12.dp))
             Icon(
                 imageVector = Icons.Filled.PlayCircle,
                 contentDescription = stringResource(R.string.action_play),
-                tint = focusState.contentColor,
-                modifier = Modifier.size(26.dp)
+                tint = if (isFocused) IdealPlayerColors.Primary else focusState.secondaryContentColor,
+                modifier = Modifier.size(34.dp)
             )
         }
-        if (focusState.glowColor != Color.Transparent) {
-            Spacer(modifier = Modifier.width(12.dp))
+        if (watchedFraction != null) {
             Box(
                 modifier = Modifier
-                    .width(10.dp)
-                    .height(42.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(focusState.glowColor)
-            )
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .background(IdealPlayerColors.GlassBackground)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(watchedFraction)
+                        .fillMaxHeight()
+                        .background(IdealPlayerColors.Primary)
+                )
+            }
         }
     }
 }

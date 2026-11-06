@@ -25,7 +25,11 @@ internal class CatalogStateIndex(
     init {
         synchronized(lock) {
             db.execSQL("CREATE TABLE prior_state (kind TEXT NOT NULL, source_id INTEGER NOT NULL, lookup TEXT NOT NULL, payload TEXT NOT NULL, claimed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(kind, source_id))")
-            db.execSQL("CREATE INDEX prior_state_lookup ON prior_state(kind, lookup, claimed)")
+            // source_id must be part of the lookup index. claim() orders by it with LIMIT 1; with a
+            // (kind, lookup, claimed) index SQLite instead walks the (kind, source_id) primary key
+            // and checks every row of that kind per claim — O(n²) over a refresh (minutes for
+            // ~10k movies on a TV stick, holding the publish transaction the whole time).
+            db.execSQL("CREATE INDEX prior_state_lookup ON prior_state(kind, lookup, claimed, source_id)")
             db.execSQL("CREATE TABLE catalog_artwork (kind TEXT NOT NULL, lookup TEXT NOT NULL, slot TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind, lookup, slot))")
         }
     }

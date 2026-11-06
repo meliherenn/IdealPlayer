@@ -28,14 +28,25 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.focused
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -51,6 +62,23 @@ internal fun tvCategoryLazyKey(scope: String, category: String?): String = when 
     else -> "$scope:item:$category"
 }
 
+/**
+ * Focus target of the panel's selected category. Spatial search would enter the rail at the row
+ * beside the focused channel/card; returning from content should land on the selected category.
+ */
+internal class TvSelectedCategoryFocus {
+    val requester = FocusRequester()
+    private var attached = 0
+
+    fun attach() { attached++ }
+    fun detach() { attached-- }
+
+    fun requestIfAttached(): Boolean =
+        attached > 0 && runCatching { requester.requestFocus() }.getOrDefault(false)
+}
+
+internal val LocalTvSelectedCategoryFocus = staticCompositionLocalOf<TvSelectedCategoryFocus?> { null }
+
 @Composable
 fun TvCategoryPanel(
     modifier: Modifier = Modifier,
@@ -58,6 +86,7 @@ fun TvCategoryPanel(
 ) {
     val dimens = LocalIdealPlayerDimens.current
     val panelShape = RoundedCornerShape(dimens.borderRadius)
+    val selectedFocus = remember { TvSelectedCategoryFocus() }
 
     Box(
         modifier = modifier
@@ -77,14 +106,27 @@ fun TvCategoryPanel(
                 )
                 .padding(horizontal = 10.dp, vertical = 14.dp)
         ) {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .focusGroup(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(vertical = 4.dp),
-                content = content
-            )
+            CompositionLocalProvider(LocalTvSelectedCategoryFocus provides selectedFocus) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .focusProperties {
+                            onEnter = {
+                                // Horizontal entry (back from the content, from the drawer) and
+                                // restore-on-return go to the selected category when it is
+                                // composed; otherwise default search finds a visible category.
+                                val redirect = requestedFocusDirection == FocusDirection.Left ||
+                                    requestedFocusDirection == FocusDirection.Right ||
+                                    requestedFocusDirection == FocusDirection.Enter
+                                if (redirect) selectedFocus.requestIfAttached()
+                            }
+                        }
+                        .focusGroup(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(vertical = 4.dp),
+                    content = content
+                )
+            }
         }
     }
 }
@@ -169,8 +211,17 @@ fun TvRailCategoryItem(
         label = "tvCategoryAccentWidth"
     )
 
+    val selectedFocus = if (isSelected) LocalTvSelectedCategoryFocus.current else null
+    if (selectedFocus != null) {
+        DisposableEffect(selectedFocus) {
+            selectedFocus.attach()
+            onDispose { selectedFocus.detach() }
+        }
+    }
+
     Row(
         modifier = modifier
+            .then(selectedFocus?.let { Modifier.focusRequester(it.requester) } ?: Modifier)
             .fillMaxWidth()
             .heightIn(min = dimens.touchTargetMin)
             .graphicsLayer {
@@ -187,9 +238,14 @@ fun TvRailCategoryItem(
                 indication = null,
                 onClick = onClick
             )
-            .semantics {
+            // Single node per rail row (see LiveTvScreen's ChannelListItem): the label is the
+            // description, so accessibility services walk one node instead of the row subtree.
+            .clearAndSetSemantics {
+                contentDescription = name
                 role = Role.Button
                 selected = isSelected
+                focused = isFocused
+                this.onClick(label = null) { onClick(); true }
             }
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically

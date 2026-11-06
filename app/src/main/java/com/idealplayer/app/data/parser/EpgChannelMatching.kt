@@ -87,7 +87,26 @@ internal fun epgLookupKeys(value: String): List<String> = buildList {
     addEpgLookupKeys(value)
 }.distinct()
 
+// Key expansion is a pure function of its input but costs a Unicode normalization, several regex
+// passes and token permutations. XMLTV import resolves the same ~2k channel ids for every
+// programme (100k+), and the live list re-resolves its viewport on each D-pad step, so memoize.
+private const val LOOKUP_KEY_CACHE_LIMIT = 8_192
+private val lookupKeyCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
+private fun cachedEpgLookupKeys(value: String): List<String> {
+    lookupKeyCache[value]?.let { return it }
+    val computed = ArrayList<String>().apply { computeEpgLookupKeys(value) }
+    if (lookupKeyCache.size >= LOOKUP_KEY_CACHE_LIMIT) lookupKeyCache.clear()
+    lookupKeyCache[value] = computed
+    return computed
+}
+
 private fun MutableList<String>.addEpgLookupKeys(value: String) {
+    if (value.isBlank()) return
+    cachedEpgLookupKeys(value).forEach(::addUnique)
+}
+
+private fun MutableList<String>.computeEpgLookupKeys(value: String) {
     val trimmed = value.trim()
     if (trimmed.isBlank()) return
 

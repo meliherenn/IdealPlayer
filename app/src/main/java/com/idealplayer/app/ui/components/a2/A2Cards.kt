@@ -509,15 +509,16 @@ private fun CompactTwoLineCardText(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        if (secondary != null) {
-            Text(
-                text = secondary,
-                color = IdealPlayerColors.TextSecondary,
-                style = metadataStyle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        // Always reserve the secondary line. Cards in one rail/grid row must share a height:
+        // a taller neighbour (genre/year line) counts as "below" the scaled focused card in
+        // 2D focus search, so DOWN would jump sideways within the row instead of leaving it.
+        Text(
+            text = secondary.orEmpty(),
+            color = IdealPlayerColors.TextSecondary,
+            style = metadataStyle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

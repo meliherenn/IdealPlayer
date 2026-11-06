@@ -73,7 +73,9 @@ class PlayerManager @Inject constructor(
         val from: Any,
         val destination: Any? = null,
         val expiresAt: Long = SystemClock.elapsedRealtime() + 5_000L,
-        var sourceHidden: Boolean = false
+        var sourceHidden: Boolean = false,
+        /** Live content the returning screen should adopt when it differs from what it showed. */
+        val returnedContentId: Long? = null
     )
     private var handoff: Handoff? = null
     private var returnOwner: Any? = null
@@ -89,11 +91,18 @@ class PlayerManager @Inject constructor(
         return true
     }
 
-    fun prepareReturnHandoff(owner: Any): Boolean {
+    /**
+     * Hands the running live playback back to the screen that opened the player. With
+     * [returnedContentId] the user may have zapped meanwhile: the returning screen adopts that
+     * channel instead of restarting the one it showed (a new connection, often over a
+     * single-connection subscription). Without it only the originally opened stream returns.
+     */
+    fun prepareReturnHandoff(owner: Any, returnedContentId: Long? = null): Boolean {
         val destination = returnOwner ?: return false
         val request = lastPlaybackRequest ?: return false
-        if (!acceptsOwner(owner) || request.profile != PlaybackProfile.LIVE || request.url != returnUrl) return false
-        val transfer = Handoff(request.id, owner, destination)
+        if (!acceptsOwner(owner) || request.profile != PlaybackProfile.LIVE) return false
+        if (request.url != returnUrl && returnedContentId == null) return false
+        val transfer = Handoff(request.id, owner, destination, returnedContentId = returnedContentId)
         handoff = transfer
         expireUnclaimedHandoff(transfer)
         returnOwner = null
@@ -122,6 +131,10 @@ class PlayerManager @Inject constructor(
     }
 
     fun isHandoffPendingFrom(owner: Any): Boolean = validHandoff()?.from === owner
+
+    /** Live content id handed back to [owner] by a returning full-screen player, if any. */
+    fun returnedContentIdFor(owner: Any): Long? =
+        validHandoff()?.takeIf { it.destination === owner }?.returnedContentId
 
     fun canResumeHandoff(url: String, profile: PlaybackProfile, owner: Any): Boolean =
         acceptsOwner(owner) && validHandoff() != null &&

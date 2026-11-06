@@ -5,10 +5,13 @@ import org.junit.Test
 
 class CatalogRefreshWorkerTest {
     @org.junit.Test fun `fresh catalog survives brief app switches but stale missing and clock reset refresh`() {
-        val now = 2_000_000L
+        val now = 100_000_000L
+        val interval = CATALOG_FOREGROUND_REFRESH_INTERVAL_MS
         assertThat(catalogNeedsForegroundRefresh(now - 1, true, now)).isFalse()
-        assertThat(catalogNeedsForegroundRefresh(now - 899_999, true, now)).isFalse()
-        assertThat(catalogNeedsForegroundRefresh(now - 900_000, true, now)).isTrue()
+        // Re-opening the app within the interval must not re-run a full catalog/guide import.
+        assertThat(catalogNeedsForegroundRefresh(now - 15 * 60 * 1_000L, true, now)).isFalse()
+        assertThat(catalogNeedsForegroundRefresh(now - (interval - 1), true, now)).isFalse()
+        assertThat(catalogNeedsForegroundRefresh(now - interval, true, now)).isTrue()
         assertThat(catalogNeedsForegroundRefresh(now, false, now)).isTrue()
         assertThat(catalogNeedsForegroundRefresh(0, true, now)).isTrue()
         assertThat(catalogNeedsForegroundRefresh(now + 1, true, now)).isTrue()

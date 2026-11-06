@@ -67,15 +67,20 @@ class PlayerAccessRefreshTest {
         val open = ParentalAccessState(ready = true, enabled = false)
         accessChanges.emit(open)
         viewModel.init("https://example.test/movie.mp4", "Movie", 0L, 7L, "MOVIE", "")
+        // Session loading continues on Dispatchers.IO; wait for it instead of racing it (the
+        // immediate count was flaky when the full suite loaded the machine).
+        coVerify(timeout = 5_000, atLeast = 1) { content.getMovie(7L) }
+        Thread.sleep(200)
         val baseline = mockkCallCount { content.getMovie(7L) }
 
         // Same policy re-emitted by a progress/favorite/last-watched invalidation.
         repeat(3) { accessChanges.emit(open) }
+        Thread.sleep(300) // give a (wrong) asynchronous rebuild the chance to show up
         coVerify(exactly = baseline) { content.getMovie(7L) }
         coVerify(exactly = 0) { content.getChannels(any()) }
 
         accessChanges.emit(open.copy(enabled = true, isPinSet = true))
-        coVerify(atLeast = baseline + 1) { content.getMovie(7L) }
+        coVerify(timeout = 5_000, atLeast = baseline + 1) { content.getMovie(7L) }
         // VOD never needs the live channel browser.
         coVerify(exactly = 0) { content.getChannels(any()) }
     }

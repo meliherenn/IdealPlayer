@@ -76,6 +76,28 @@ open class MainActivity : AppCompatActivity() {
                 IdealPlayerNavHost(deviceUiMode = deviceUiMode)
             }
         }
+        replaceSplashWindowBackgroundAfterFirstDraw()
+    }
+
+    /**
+     * The splash theme's window background is the centred logo. Left in place it shows through
+     * every screen area the UI leaves transparent (e.g. between the detail hero and the episode
+     * rows) and is composited under every frame. Swap it for plain black once the UI has drawn.
+     */
+    private fun replaceSplashWindowBackgroundAfterFirstDraw() {
+        val decorView = window.decorView
+        val listener = object : android.view.ViewTreeObserver.OnDrawListener {
+            private var done = false
+            override fun onDraw() {
+                if (done) return
+                done = true
+                decorView.post {
+                    if (decorView.viewTreeObserver.isAlive) decorView.viewTreeObserver.removeOnDrawListener(this)
+                    window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
+                }
+            }
+        }
+        decorView.viewTreeObserver.addOnDrawListener(listener)
     }
 
     override fun onStart() {

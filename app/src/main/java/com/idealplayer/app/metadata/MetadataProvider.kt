@@ -30,7 +30,8 @@ data class MetadataResult(
     val rating: Double = 0.0,
     val year: Int = 0,
     val trailerUrl: String = "",
-    val confidence: Double = 0.0
+    val confidence: Double = 0.0,
+    val castMembers: List<CastMember> = emptyList()
 )
 
 internal fun resolveMetadataLanguageTag(
@@ -523,7 +524,10 @@ class MetadataProvider @Inject constructor(
                 ?: StringUtils.extractYear(bestMatch?.releaseDate ?: bestMatch?.firstAirDate)
                 ?: effectiveYear,
             trailerUrl = trailerUrl,
-            confidence = confidence
+            confidence = confidence,
+            castMembers = cast.take(MAX_CAST_MEMBERS).filter { it.name.isNotBlank() }.map {
+                CastMember(name = it.name, character = it.character, profileUrl = tmdbProfileUrl(it.profilePath))
+            }
         )
     }
 
@@ -550,7 +554,8 @@ class MetadataProvider @Inject constructor(
                 runtime = result.runtime,
                 rating = result.rating,
                 trailerUrl = result.trailerUrl,
-                contentType = metadataCacheType(contentType)
+                contentType = metadataCacheType(contentType),
+                castProfiles = encodeCastMembers(result.castMembers)
             )
         )
     }
@@ -697,7 +702,11 @@ class MetadataProvider @Inject constructor(
     }
 
     private fun isFreshUsableCache(cached: MetadataCacheEntity): Boolean {
-        return System.currentTimeMillis() - cached.cachedAt < CACHE_TTL_MS && cached.toResult().hasUsableDetails()
+        // Rows cached before cast photos were stored are refreshed once, so the cast strip fills.
+        val missesCastPhotos = cached.cast.isNotBlank() && cached.castProfiles.isBlank()
+        return System.currentTimeMillis() - cached.cachedAt < CACHE_TTL_MS &&
+            !missesCastPhotos &&
+            cached.toResult().hasUsableDetails()
     }
 
     private fun TmdbDetailResponse.needsFallbackDetail(): Boolean {
@@ -738,6 +747,7 @@ class MetadataProvider @Inject constructor(
         rating = rating,
         year = year,
         trailerUrl = trailerUrl,
-        confidence = 100.0 // Cached results were already validated
+        confidence = 100.0, // Cached results were already validated
+        castMembers = decodeCastMembers(castProfiles)
     )
 }

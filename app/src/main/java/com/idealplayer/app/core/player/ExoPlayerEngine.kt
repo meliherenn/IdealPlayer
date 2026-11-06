@@ -170,7 +170,10 @@ class ExoPlayerEngine @Inject constructor(
 
     override fun initialize() {
         runOnMain {
-            ensurePlayer(currentProfile ?: PlaybackProfile.VOD)
+            // The first play() builds the player with its real profile and the cached settings.
+            // Building a VOD player here made the next setPlaybackConfiguration()/LIVE play()
+            // release and rebuild it (~300 ms of main-thread ExoPlayer setup per session).
+            currentProfile?.let(::ensurePlayer)
         }
     }
 

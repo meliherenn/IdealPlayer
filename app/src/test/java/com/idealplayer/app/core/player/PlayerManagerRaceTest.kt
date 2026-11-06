@@ -145,6 +145,34 @@ class PlayerManagerRaceTest {
         assertThat(manager.canResumeHandoff("https://example.test/second.ts", PlaybackProfile.LIVE, third)).isFalse()
     }
 
+    @Test fun `zapped fullscreen hands its current channel back without restarting it`() = runTest(dispatcher) {
+        manager.play("https://example.test/first.ts", profile = PlaybackProfile.LIVE, owner = owner)
+        runCurrent()
+        assertThat(manager.prepareSeamlessHandoff(owner)).isTrue()
+        val fullscreen = Any()
+        manager.claimOwnership(fullscreen)
+        manager.initializeWithSettings(fullscreen)
+        manager.play("https://example.test/first.ts", profile = PlaybackProfile.LIVE, owner = fullscreen)
+        // The user zaps in full screen.
+        manager.play("https://example.test/second.ts", profile = PlaybackProfile.LIVE, owner = fullscreen)
+        runCurrent()
+        val zappedRequest = exoState.value.requestId
+
+        // Without the current channel id the old rule stands: only the opened stream returns.
+        assertThat(manager.prepareReturnHandoff(fullscreen)).isFalse()
+        assertThat(manager.prepareReturnHandoff(fullscreen, returnedContentId = 42L)).isTrue()
+        assertThat(manager.returnedContentIdFor(owner)).isEqualTo(42L)
+        assertThat(manager.returnedContentIdFor(Any())).isNull()
+
+        clearMocks(exo, answers = false, recordedCalls = true)
+        manager.claimOwnership(owner)
+        assertThat(manager.canResumeHandoff("https://example.test/second.ts", PlaybackProfile.LIVE, owner)).isTrue()
+        manager.play("https://example.test/second.ts", profile = PlaybackProfile.LIVE, owner = owner)
+        runCurrent()
+        verify(exactly = 0) { exo.release(); exo.stop(); exo.play(any(), any(), any(), any()) }
+        assertThat(exoState.value.requestId).isEqualTo(zappedRequest)
+    }
+
     @Test fun `fifty queued zaps only start newest request and ignore stale confirmation`() = runTest(dispatcher) {
         val settingsGate = CompletableDeferred<Unit>()
         coEvery { settings.getPlaybackEngineProfile(any()) } coAnswers { settingsGate.await(); null }

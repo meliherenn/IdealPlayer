@@ -82,6 +82,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -122,6 +124,9 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.focused
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -3101,14 +3106,12 @@ private fun TvPlayerPanelHost(
                     ?.takeIf { it.isNotBlank() }
                     ?.let { group -> "${stringResource(R.string.channels)} • $group" }
                     ?: stringResource(R.string.channel_list)
-                TvOptionPanel(
-                    title = panelTitle,
-                    onDismiss = onDismiss,
-                    dismissLabel = panelDismissLabel,
-                    edgeToEdge = true,
-                    panelSide = TvPanelSide.START,
-                    width = 420.dp,
-                    items = channels.map { channel ->
+                val latestOnDismiss by rememberUpdatedState(onDismiss)
+                val latestOnSelectChannel by rememberUpdatedState(onSelectChannel)
+                // A group can hold 1000+ channels. Rebuild the options only when their inputs
+                // change, not on every recomposition of the panel host.
+                val channelOptions = remember(channels, epgPrograms, currentChannelId) {
+                    channels.map { channel ->
                         val epgProgram = epgPrograms[channel.id]
                         val isCurrentChannel = channel.id == currentChannelId
                         TvPanelOption(
@@ -3118,10 +3121,19 @@ private fun TvPlayerPanelHost(
                             progressFraction = epgProgram?.progressFraction,
                             selected = isCurrentChannel,
                             onClick = {
-                                if (isCurrentChannel) onDismiss() else onSelectChannel(channel)
+                                if (isCurrentChannel) latestOnDismiss() else latestOnSelectChannel(channel)
                             }
                         )
                     }
+                }
+                TvOptionPanel(
+                    title = panelTitle,
+                    onDismiss = onDismiss,
+                    dismissLabel = panelDismissLabel,
+                    edgeToEdge = true,
+                    panelSide = TvPanelSide.START,
+                    width = 420.dp,
+                    items = channelOptions
                 )
             }
 
@@ -3682,13 +3694,18 @@ internal fun TvOptionPanel(
                         items = items,
                         key = { index, item -> optionKeys[index] }
                     ) { index, item ->
+                        // Only the rows whose answer changes recompose on a D-pad step; reading
+                        // visualFocusIndex directly invalidated every composed row.
+                        val rowVisuallyFocused by remember(index) {
+                            derivedStateOf { visualFocusIndex == index }
+                        }
                         TvPanelOptionRow(
                             title = item.title,
                             subtitle = item.subtitle,
                             progressFraction = item.progressFraction,
                             selected = item.selected,
                             enabled = item.enabled,
-                            visuallyFocused = visualFocusIndex == index,
+                            visuallyFocused = rowVisuallyFocused,
                             onClick = item.onClick,
                             focusRequester = optionRequesters.getValue(optionKeys[index]),
                             isFirstFocusable = index == firstEnabledIndex,
@@ -4455,10 +4472,14 @@ private fun TvPanelOptionRow(
                     onFocused()
                 }
             }
-            .semantics(mergeDescendants = true) {
+            // One node per row: with any accessibility service enabled, Compose walks the
+            // semantics tree after each D-pad step; merged children are still walked.
+            .clearAndSetSemantics {
+                contentDescription = listOfNotNull(title, subtitle?.takeIf(String::isNotBlank)).joinToString(", ")
                 this.selected = selected
+                focused = hasRealFocus
                 role = Role.Button
-                if (!enabled) disabled()
+                if (!enabled) disabled() else this.onClick(label = null) { onClick(); true }
                 progressFraction?.let { progress ->
                     progressBarRangeInfo = ProgressBarRangeInfo(
                         current = progress.coerceIn(0f, 1f),
@@ -4466,7 +4487,14 @@ private fun TvPanelOptionRow(
                     )
                 }
             }
-            .clickable(enabled = enabled, onClick = onClick),
+            // Focus is drawn by the row's own colors/border/scale/bar; the default ripple only
+            // added a second focus state layer drawn on every focus change.
+            .clickable(
+                interactionSource = null,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick
+            ),
         shape = RoundedCornerShape(18.dp),
         color = focusState.backgroundColor,
         border = BorderStroke(

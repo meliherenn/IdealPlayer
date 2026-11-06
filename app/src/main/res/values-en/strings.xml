@@ -337,4 +337,9 @@
     <string name="playlists_overview">Your active source, content counts and quick actions in one place.</string>
     <string name="player_audio_description">Audio description</string>
     <string name="player_expand_fullscreen">Open fullscreen</string>
+    <string name="detail_kind_movie">MOVIE</string>
+    <string name="detail_kind_series">SERIES</string>
+    <string name="detail_episode_count">%1$d episodes</string>
+    <string name="detail_season_count">%1$d seasons</string>
+    <string name="detail_trailer_unavailable">Couldn\'t open the trailer. No YouTube app found.</string>
 </resources>

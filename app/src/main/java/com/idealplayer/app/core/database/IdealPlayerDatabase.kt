@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FavoriteEntity::class,
         MetadataCacheEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = true
 )
 abstract class IdealPlayerDatabase : RoomDatabase() {
@@ -35,6 +35,13 @@ abstract class IdealPlayerDatabase : RoomDatabase() {
     abstract fun metadataCacheDao(): MetadataCacheDao
 
     companion object {
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Additive: cast photos for the detail screen. Existing cache rows stay valid.
+                db.execSQL("ALTER TABLE metadata_cache ADD COLUMN castProfiles TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         val MIGRATION_9_10 = object : Migration(9, 10) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // Index-only change: every row and stable ID is preserved.
