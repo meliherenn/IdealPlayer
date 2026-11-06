@@ -94,7 +94,12 @@ fun PlayerScreen(
     catchupEnd: Long = 0,
     viewModel: PlayerViewModel = hiltViewModel()
 ) {
-    val playerState by viewModel.state.collectAsStateWithLifecycle()
+    // The root only reacts to playback metadata. The moving position lives in this raw State,
+    // which is read inside derivedStateOf/snapshotFlow/overlay lambdas, never the root body.
+    val rawPlayerState = viewModel.state.collectAsStateWithLifecycle()
+    val presentationStates = remember(viewModel) { viewModel.state.playbackPresentationStates() }
+    val initialPlayerState = remember(viewModel) { viewModel.state.value.withoutPlaybackProgress() }
+    val playerState by presentationStates.collectAsStateWithLifecycle(initialValue = initialPlayerState)
     val diagnostics by viewModel.diagnostics.collectAsStateWithLifecycle()
     val playerReady by viewModel.playerReady.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -168,27 +173,22 @@ fun PlayerScreen(
     val showSwitchingOverlay = isChannelSwitching && !playerState.isPlaybackConfirmed
     val showBufferingOverlay = playerState.playbackState == PlaybackState.BUFFERING &&
         !playerState.isPlaybackConfirmed
-    val showUpNext = remember(
-        isTv,
-        isSeriesPlayback,
-        session.nextEpisode,
-        playerState.currentPosition,
-        playerState.duration,
-        playerState.playbackState,
-        showSettingsSheet
-    ) {
+    val showUpNext by remember(isTv, isSeriesPlayback, session.nextEpisode, showSettingsSheet) {
+        derivedStateOf {
+        val progressState = rawPlayerState.value
         !isTv &&
             !showSettingsSheet &&
             isSeriesPlayback &&
             session.nextEpisode != null &&
             (
-                playerState.playbackState == PlaybackState.ENDED ||
+                progressState.playbackState == PlaybackState.ENDED ||
                     (
-                        playerState.duration > 0L &&
-                            playerState.currentPosition > 30_000L &&
-                            (playerState.duration - playerState.currentPosition) <= 45_000L
+                        progressState.duration > 0L &&
+                            progressState.currentPosition > 30_000L &&
+                            (progressState.duration - progressState.currentPosition) <= 45_000L
                     )
             )
+        }
     }
 
     LaunchedEffect(url, contentId, isLivePlayback, settings.startFullscreenLive) {
@@ -198,25 +198,22 @@ fun PlayerScreen(
         pendingSeekPosition = null
     }
 
-    LaunchedEffect(
-        playerState.currentPosition,
-        playerState.duration,
-        isScrubbing,
-        pendingSeekPosition
-    ) {
-        if (!isScrubbing) {
-            val pending = pendingSeekPosition
-            if (pending == null) {
-                scrubPosition = playerState.currentPosition
-            } else if (abs(playerState.currentPosition - pending) <= 1_500L) {
-                pendingSeekPosition = null
-                scrubPosition = playerState.currentPosition
-            } else {
-                // Hold the committed target until the engine confirms its discontinuity. This
-                // prevents the progress poller from briefly painting the pre-seek position.
-                scrubPosition = pending
+    LaunchedEffect(Unit) {
+        snapshotFlow { Triple(rawPlayerState.value.currentPosition, isScrubbing, pendingSeekPosition) }
+            .collect { (position, scrubbing, pending) ->
+                if (!scrubbing) {
+                    if (pending == null) {
+                        scrubPosition = position
+                    } else if (abs(position - pending) <= 1_500L) {
+                        pendingSeekPosition = null
+                        scrubPosition = position
+                    } else {
+                        // Hold the committed target until the engine confirms its discontinuity. This
+                        // prevents the progress poller from briefly painting the pre-seek position.
+                        scrubPosition = pending
+                    }
+                }
             }
-        }
     }
 
     // Register player screen as active so onUserLeaveHint() triggers PiP
@@ -808,18 +805,19 @@ fun PlayerScreen(
             enter = fadeIn(tween(200)),
             exit = fadeOut(tween(300))
         ) {
+            val overlayPlayerState = rawPlayerState.value
             val displayedPosition = if (isScrubbing || pendingSeekPosition != null) {
                 scrubPosition
             } else {
-                playerState.currentPosition
-            }.coerceIn(0L, playerState.duration.coerceAtLeast(0L))
+                overlayPlayerState.currentPosition
+            }.coerceIn(0L, overlayPlayerState.duration.coerceAtLeast(0L))
 
             A2TouchPlaybackOverlay(
                 title = displayTitle,
                 subtitle = overlaySubtitle,
                 isLivePlayback = isLivePlayback,
                 isSeriesPlayback = isSeriesPlayback,
-                playerState = playerState,
+                playerState = overlayPlayerState,
                 seekBackwardSeconds = (settings.seekBackwardMs / 1_000L).coerceAtLeast(1L),
                 seekForwardSeconds = (settings.seekForwardMs / 1_000L).coerceAtLeast(1L),
                 currentEpgProgram = currentEpgProgram,

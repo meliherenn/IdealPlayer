@@ -32,7 +32,9 @@ class CatalogProjectionTest {
         val channelExpected = channel.toModel().copy(streamUrl = "", catchupSource = "", playbackAvailable = true, supportsCatchup = true)
         val movieExpected = movie.toModel().copy(streamUrl = "", playbackAvailable = true)
         assertThat(f.content.getChannelsPage(1, null, 60, 0).items.single()).isEqualTo(channelExpected)
-        assertThat(f.content.getMoviesPage(1, null, CatalogSortOption.TITLE, 60, 0).items.single()).isEqualTo(movieExpected)
+        // Grid pages are slim: detail-only text stays in the database until the detail screen loads it.
+        assertThat(f.content.getMoviesPage(1, null, CatalogSortOption.TITLE, 60, 0).items.single())
+            .isEqualTo(movieExpected.copy(plot = "", cast = "", director = ""))
         assertThat(channel.toCatalogModel()).isEqualTo(channelExpected)
         assertThat(movie.toCatalogModel()).isEqualTo(movieExpected)
         for (table in listOf(CatalogTable.CHANNELS, CatalogTable.MOVIES)) {

@@ -483,12 +483,15 @@ class ExoPlayerEngine @Inject constructor(
     fun attachPlayerView(view: PlayerView) {
         runOnMain {
             if (playerView === view) {
+                val needsRebind = view.player !== player || surfaceBinding == null
                 view.player = player
                 if (surfaceBinding == null) {
                     monitorVideoSurface(view.videoSurfaceView)
                 }
                 applyResizeModeToView(_state.value.aspectRatioMode)
-                publishPlayerState()
+                // Compose re-runs AndroidView.update with the same view; republishing then would
+                // emit a fresh position and feed back into recomposition.
+                if (needsRebind) publishPlayerState()
                 updatePlaybackGate()
                 return@runOnMain
             }

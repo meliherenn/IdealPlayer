@@ -33,6 +33,7 @@ import com.idealplayer.app.core.player.SleepTimerState
 import com.idealplayer.app.core.player.StreamRetryManager
 import com.idealplayer.app.core.player.TvMediaSessionBridge
 import com.idealplayer.app.core.player.VideoQualityMode
+import com.idealplayer.app.core.security.ParentalAccessState
 import com.idealplayer.app.data.repository.ContentRepository
 import com.idealplayer.app.data.repository.EpgRepository
 import com.idealplayer.app.data.repository.PlaylistRepository
@@ -48,11 +49,15 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -100,6 +105,7 @@ private data class AutoPlayNextSnapshot(
     val duration: Long
 )
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
     val playerManager: PlayerManager,
@@ -207,7 +213,13 @@ class PlayerViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            contentRepository.accessChanges.collect {
+            // accessChanges also fires for every progress/last-watched/favorite write. The
+            // permission check below is cheap, but the session context (and its channel list)
+            // must only be rebuilt when the parental policy itself changed.
+            var lastAccessPolicy: ParentalAccessState? = null
+            contentRepository.accessChanges.collect { policy ->
+                val policyChanged = lastAccessPolicy != null && lastAccessPolicy != policy
+                lastAccessPolicy = policy
                 if (currentContentType.isNotBlank()) {
                     val id = currentContentId
                     val type = currentContentType
@@ -218,13 +230,35 @@ class PlayerViewModel @Inject constructor(
                         contentPlaybackJob?.cancelAndJoin()
                         httpRetryJob?.cancelAndJoin()
                         blockContentAccess()
-                    } else if (!accessDenied) {
+                    } else if (!accessDenied && policyChanged) {
                         // Drop cached browser/neighbour data on policy changes as well.
                         refreshSessionContext(currentOriginalUrl, currentTitle, currentContentId, currentContentType, currentGroupContext)
-                        loadChannelBrowser(currentGroupContext)
+                        // The channel browser only exists for live playback; loading it for VOD
+                        // pulled the whole channel table and its EPG for no visible effect.
+                        if (currentContentType.equals(ContentType.LIVE.name, ignoreCase = true)) {
+                            loadChannelBrowser(currentGroupContext)
+                        }
                     }
                 }
             }
+        }
+        viewModelScope.launch {
+            // A completed catalog publication can move or re-number rows under the playing item.
+            // The revision only advances on publication, never on user-state writes.
+            playlistRepository.getActivePlaylistSummary()
+                .map { it?.id }
+                .distinctUntilChanged()
+                .flatMapLatest { id ->
+                    if (id == null) emptyFlow() else contentRepository.observeCatalogRevision(id).drop(1)
+                }
+                .collect {
+                    if (currentContentType.isNotBlank() && !accessDenied && contentRepository.canPlay(currentContentId, currentContentType)) {
+                        refreshSessionContext(currentOriginalUrl, currentTitle, currentContentId, currentContentType, currentGroupContext)
+                        if (currentContentType.equals(ContentType.LIVE.name, ignoreCase = true)) {
+                            loadChannelBrowser(currentGroupContext)
+                        }
+                    }
+                }
         }
         viewModelScope.launch {
             while (true) {
@@ -588,10 +622,15 @@ class PlayerViewModel @Inject constructor(
                 _playerReady.value = true
             }
             if (!checkContentAccess()) return@initializeAndPlay
-            refreshSessionContext(url, title, contentId, contentType, groupContext)
+            if (!isLiveContent) refreshSessionContext(url, title, contentId, contentType, groupContext)
 
             val playbackStarted = if (isLiveContent) {
-                startLiveChannelPlayback(resolvedCandidates, effectiveStartPosition)
+                // Loading the channel list/groups must not delay time-to-first-frame; the
+                // session context is only needed by overlays and channel navigation.
+                coroutineScope {
+                    launch { refreshSessionContext(url, title, contentId, contentType, groupContext) }
+                    startLiveChannelPlayback(resolvedCandidates, effectiveStartPosition)
+                }
             } else {
                 playAuthorized(
                     url = effectiveResolvedUrl,

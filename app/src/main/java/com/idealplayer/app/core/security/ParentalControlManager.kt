@@ -66,6 +66,9 @@ class ParentalControlManager internal constructor(
         }
     }.map { readState() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
+    /** Builds the encrypted prefs (Keystore/Tink setup) off the UI path; call from a background thread. */
+    fun prewarm() { runCatching { prefs } }
+
     suspend fun snapshot(): ParentalAccessState = withContext(Dispatchers.IO) { readState() }
 
     private fun readState(): ParentalAccessState = runCatching {

@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         FavoriteEntity::class,
         MetadataCacheEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = true
 )
 abstract class IdealPlayerDatabase : RoomDatabase() {
@@ -35,6 +35,15 @@ abstract class IdealPlayerDatabase : RoomDatabase() {
     abstract fun metadataCacheDao(): MetadataCacheDao
 
     companion object {
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Index-only change: every row and stable ID is preserved.
+                for (table in listOf("movies", "series")) {
+                    db.execSQL("CREATE INDEX IF NOT EXISTS index_${table}_playlistId_addedAt_sourceOrder_id ON $table (playlistId ASC, addedAt DESC, sourceOrder ASC, id DESC)")
+                }
+            }
+        }
+
         val MIGRATION_8_9 = object : Migration(8, 9) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // Preserve every row and its stable ID; only add access paths for TV paging.

@@ -59,6 +59,11 @@ class ContentRepository @Inject constructor(
     private val episodeSyncMutexes = ConcurrentHashMap<Long, Mutex>()
     private val movieArtworkRepairMutex = Mutex()
     private val movieArtworkRepairIds = ConcurrentHashMap.newKeySet<Long>()
+    // Backfill remembers what it already tried this session so unmatched titles are not
+    // re-fetched from the provider and TMDB on every screen entry.
+    private val movieBackfillAttemptedIds = ConcurrentHashMap.newKeySet<Long>()
+    private val seriesBackfillAttemptedIds = ConcurrentHashMap.newKeySet<Long>()
+    private val cardArtworkRepairPermits = Semaphore(3)
     private val movieArtworkAttemptedIds = ConcurrentHashMap.newKeySet<Long>()
     private val seriesArtworkRepairMutex = Mutex()
     private val seriesArtworkRepairIds = ConcurrentHashMap.newKeySet<Long>()
@@ -88,7 +93,7 @@ class ContentRepository @Inject constructor(
             .mapLatest {
                 movieDao.browse(catalogQuery(CatalogTable.MOVIES, playlistId, category,
                     permittedCategories(CatalogTable.MOVIES, playlistId), sort = sort.ordinal,
-                    limit = size, maxLimit = size)).map { it.toCatalogModel() }
+                    limit = size, maxLimit = size, slim = true)).map { it.toCatalogModel() }
             }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -97,7 +102,7 @@ class ContentRepository @Inject constructor(
             .mapLatest {
                 seriesDao.browse(catalogQuery(CatalogTable.SERIES, playlistId, category,
                     permittedCategories(CatalogTable.SERIES, playlistId), sort = sort.ordinal,
-                    limit = size, maxLimit = size)).map { it.toModel() }
+                    limit = size, maxLimit = size, slim = true)).map { it.toModel() }
             }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     /** Home rows apply permissions before SQL LIMIT; never materialize the full catalog. */
@@ -279,7 +284,7 @@ class ContentRepository @Inject constructor(
             ))
             val rows = movieDao.browse(catalogQuery(
                 CatalogTable.MOVIES, playlistId, category, allowed, sort = sortOption.ordinal,
-                query = "", limit = limit, offset = offset
+                query = "", limit = limit, offset = offset, slim = true
             ))
             CatalogPage(rows.map { it.toCatalogModel() }, total)
         }
@@ -304,11 +309,12 @@ class ContentRepository @Inject constructor(
                 currentCoroutineContext().ensureActive()
                 val page = movieDao.getRefreshPage(playlistId, afterId, 500)
                 if (page.isEmpty()) break
-                candidates += page.filterNot { isUsableArtworkUrl(it.posterUrl) }
+                candidates += page.filterNot { isUsableArtworkUrl(it.posterUrl) || it.id in movieBackfillAttemptedIds }
                     .take(limit.coerceIn(1, 60) - candidates.size)
                 afterId = page.last().id
             }
             if (candidates.isEmpty()) return@withContext 0
+            candidates.forEach { movieBackfillAttemptedIds.add(it.id) }
 
             val semaphore = Semaphore(3)
             coroutineScope {
@@ -335,7 +341,7 @@ class ContentRepository @Inject constructor(
         if (!movieArtworkAttemptedIds.add(movieId)) return@withContext false
         val entity = movieDao.getById(movieId) ?: return@withContext false
         val playlist = playlistDao.getById(entity.playlistId)?.toModel(secretCodec) ?: return@withContext false
-        repairMovieArtwork(entity, playlist, replaceExistingArtwork = true)
+        cardArtworkRepairPermits.withPermit { repairMovieArtwork(entity, playlist, replaceExistingArtwork = true) }
     }
 
     private suspend fun repairMovieArtwork(
@@ -391,7 +397,7 @@ class ContentRepository @Inject constructor(
             if (replaceExistingArtwork && entity.posterUrl.isNotBlank()) {
                 // Provider artwork failed to decode and TMDB had no replacement; clear the broken URL
                 // so the card renders its clean placeholder instead of failing on every scroll.
-                movieDao.insertAll(listOf(entity.copy(posterUrl = "")))
+                movieDao.clearPoster(entity.id)
             }
             return providerMetadataResult?.improves(movie, replaceExistingArtwork) == true
         } finally {
@@ -451,7 +457,7 @@ class ContentRepository @Inject constructor(
             ))
             val rows = seriesDao.browse(catalogQuery(
                 CatalogTable.SERIES, playlistId, category, allowed, sort = sortOption.ordinal,
-                query = "", limit = limit, offset = offset
+                query = "", limit = limit, offset = offset, slim = true
             ))
             CatalogPage(rows.map { it.toModel() }, total)
         }
@@ -476,11 +482,12 @@ class ContentRepository @Inject constructor(
                 currentCoroutineContext().ensureActive()
                 val page = seriesDao.getRefreshPage(playlistId, afterId, 500)
                 if (page.isEmpty()) break
-                candidates += page.filterNot { isUsableArtworkUrl(it.posterUrl) }
+                candidates += page.filterNot { isUsableArtworkUrl(it.posterUrl) || it.id in seriesBackfillAttemptedIds }
                     .take(limit.coerceIn(1, 60) - candidates.size)
                 afterId = page.last().id
             }
             if (candidates.isEmpty()) return@withContext 0
+            candidates.forEach { seriesBackfillAttemptedIds.add(it.id) }
 
             val semaphore = Semaphore(3)
             coroutineScope {
@@ -501,7 +508,7 @@ class ContentRepository @Inject constructor(
         if (!seriesArtworkAttemptedIds.add(seriesId)) return@withContext false
         val entity = seriesDao.getById(seriesId) ?: return@withContext false
         val playlist = playlistDao.getById(entity.playlistId)?.toModel(secretCodec) ?: return@withContext false
-        repairSeriesMetadata(entity, playlist, replaceExistingArtwork = true)
+        cardArtworkRepairPermits.withPermit { repairSeriesMetadata(entity, playlist, replaceExistingArtwork = true) }
     }
 
     /**
@@ -630,7 +637,7 @@ class ContentRepository @Inject constructor(
             )
             if (fetched == null) {
                 if (replaceExistingArtwork && entity.posterUrl.isNotBlank()) {
-                    seriesDao.insertAll(listOf(entity.copy(posterUrl = "")))
+                    seriesDao.clearPoster(entity.id)
                 }
                 return providerMetadataResult?.improves(series, replaceExistingArtwork) == true
             }
@@ -638,7 +645,7 @@ class ContentRepository @Inject constructor(
                 fetched.tmdbId != requestedTmdbId
             if (!fetched.improves(series, replaceExistingArtwork) && !identityCorrected) {
                 if (replaceExistingArtwork && entity.posterUrl.isNotBlank()) {
-                    seriesDao.insertAll(listOf(entity.copy(posterUrl = "")))
+                    seriesDao.clearPoster(entity.id)
                 }
                 return false
             }
@@ -792,7 +799,8 @@ class ContentRepository @Inject constructor(
         replaceExistingIdentity: Boolean = false
     ) {
         withContext(Dispatchers.IO) {
-            val entity = movieDao.getById(movieId) ?: return@withContext
+            database.withTransaction {
+            val entity = movieDao.getById(movieId) ?: return@withTransaction
             val updated = entity.copy(
                 plot = metadata.overview.ifBlank { entity.plot },
                 cast = metadata.cast.ifBlank { entity.cast },
@@ -818,7 +826,8 @@ class ContentRepository @Inject constructor(
                 },
                 duration = if ((replaceExistingIdentity || entity.duration == 0) && metadata.runtime > 0) metadata.runtime else entity.duration
             )
-            movieDao.insertAll(listOf(updated))
+            movieDao.update(updated)
+            }
         }
     }
 
@@ -832,7 +841,8 @@ class ContentRepository @Inject constructor(
         replaceExistingIdentity: Boolean = false
     ) {
         withContext(Dispatchers.IO) {
-            val entity = seriesDao.getById(seriesId) ?: return@withContext
+            database.withTransaction {
+            val entity = seriesDao.getById(seriesId) ?: return@withTransaction
             val updated = entity.copy(
                 plot = metadata.overview.ifBlank { entity.plot },
                 cast = metadata.cast.ifBlank { entity.cast },
@@ -857,7 +867,8 @@ class ContentRepository @Inject constructor(
                     entity.imdbId
                 }
             )
-            seriesDao.insertAll(listOf(updated))
+            seriesDao.update(updated)
+            }
         }
     }
 

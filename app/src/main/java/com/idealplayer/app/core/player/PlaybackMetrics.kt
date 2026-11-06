@@ -89,8 +89,12 @@ internal class NetworkThroughputSampler(
     }
 
     fun sample(): Long {
-        val currentBytes = receivedBytes()
         val currentTimestampMs = elapsedRealtimeMs()
+        // Check the sampling gate before the TrafficStats call; publishPlayerState() invokes this often.
+        if (previousBytes >= 0L && previousTimestampMs >= 0L && currentTimestampMs >= previousTimestampMs &&
+            currentTimestampMs - previousTimestampMs < minimumSampleDurationMs
+        ) return lastSpeedKbps
+        val currentBytes = receivedBytes()
         if (currentBytes < 0L || currentTimestampMs < 0L) {
             reset()
             return 0L

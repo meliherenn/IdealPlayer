@@ -56,7 +56,12 @@ data class ChannelEntity(
     indices = [
         Index(value = ["playlistId"]),
         Index(value = ["categoryId"]),
-        Index(value = ["playlistId", "addedAt", "sourceOrder"])
+        Index(value = ["playlistId", "addedAt", "sourceOrder"]),
+        // Matches "Latest added" (addedAt DESC, sourceOrder ASC, id DESC) so it needs no temp sort.
+        Index(
+            value = ["playlistId", "addedAt", "sourceOrder", "id"],
+            orders = [Index.Order.ASC, Index.Order.DESC, Index.Order.ASC, Index.Order.DESC]
+        )
     ]
 )
 @kotlinx.serialization.Serializable
@@ -94,7 +99,12 @@ data class MovieEntity(
     indices = [
         Index(value = ["playlistId"]),
         Index(value = ["categoryId"]),
-        Index(value = ["playlistId", "addedAt", "sourceOrder"])
+        Index(value = ["playlistId", "addedAt", "sourceOrder"]),
+        // Matches "Latest added" (addedAt DESC, sourceOrder ASC, id DESC) so it needs no temp sort.
+        Index(
+            value = ["playlistId", "addedAt", "sourceOrder", "id"],
+            orders = [Index.Order.ASC, Index.Order.DESC, Index.Order.ASC, Index.Order.DESC]
+        )
     ]
 )
 @kotlinx.serialization.Serializable

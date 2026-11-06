@@ -267,6 +267,8 @@ class VlcPlayerEngine @Inject constructor(
         val destroyed = AtomicBoolean(false)
         return destroy@{
             if (!destroyed.compareAndSet(false, true)) return@destroy
+            // Players retired by play() must be released before their LibVLC instance.
+            runCatching { retirementExecutor.submit {}.get() }
             try {
                 retiringPlayer?.stop()
             } catch (throwable: Throwable) {
@@ -297,8 +299,18 @@ class VlcPlayerEngine @Inject constructor(
         pausedByAudioFocus = false
         mediaPlayer?.setEventListener(null)
         detachVlcFromSurface()
-        mediaPlayer?.stop()
-        mediaPlayer?.release()
+        // Native stop() can block for hundreds of ms; retire the old player off the main thread
+        // (serialized so stop/release order is preserved) while the next request starts.
+        mediaPlayer?.let { retiringPlayer ->
+            retirementExecutor.execute {
+                try {
+                    retiringPlayer.stop()
+                    retiringPlayer.release()
+                } catch (throwable: Throwable) {
+                    Timber.w("VLC player retirement failed: %s", throwable.javaClass.simpleName)
+                }
+            }
+        }
         val vlc = libVlc ?: return
         val nextPlayer = MediaPlayer(vlc)
         mediaPlayer = nextPlayer
@@ -1316,6 +1328,10 @@ class VlcPlayerEngine @Inject constructor(
     }
 
     private companion object {
+        val retirementExecutor: java.util.concurrent.ExecutorService =
+            java.util.concurrent.Executors.newSingleThreadExecutor { runnable ->
+                Thread(runnable, "vlc-retire").apply { isDaemon = true }
+            }
         const val DUCK_VOLUME_MULTIPLIER = 0.2f
         const val PLAYBACK_CONFIRMATION_PROGRESS_MS = 750L
     }

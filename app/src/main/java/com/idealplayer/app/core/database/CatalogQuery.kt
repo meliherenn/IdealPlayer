@@ -18,7 +18,8 @@ internal fun catalogQuery(
     limit: Int = 60,
     offset: Int = 0,
     count: Boolean = false,
-    maxLimit: Int = 500
+    maxLimit: Int = 500,
+    slim: Boolean = false
 ): SupportSQLiteQuery {
     val args = mutableListOf<Any>(playlistId)
     val conditions = mutableListOf("playlistId = ?")
@@ -54,7 +55,8 @@ internal fun catalogQuery(
     val columns = when {
         count -> "COUNT(*)"
         table == CatalogTable.CHANNELS -> CHANNEL_CATALOG_COLUMNS
-        table == CatalogTable.MOVIES -> MOVIE_CATALOG_COLUMNS
+        table == CatalogTable.MOVIES -> if (slim) MOVIE_GRID_COLUMNS else MOVIE_CATALOG_COLUMNS
+        slim -> SERIES_GRID_COLUMNS
         else -> "*" // Series entities contain no playback credential fields.
     }
     return SimpleSQLiteQuery(

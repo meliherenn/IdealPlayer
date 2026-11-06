@@ -76,5 +76,14 @@ private const val BLANK_CHARS = "char(9,10,11,12,13,28,29,30,31,32,160,5760,8192
 internal const val CHANNEL_CATALOG_COLUMNS = "id, playlistId, streamId, name, logoUrl, groupTitle, epgChannelId, isFavorite, lastWatched, sortOrder, " +
     "(trim(streamUrl, $BLANK_CHARS) != '') AS playbackAvailable, " +
     "(trim(catchupSource, $BLANK_CHARS) != '') AS supportsCatchup"
-internal const val MOVIE_CATALOG_COLUMNS = "id, playlistId, streamId, name, posterUrl, backdropUrl, genre, plot, `cast`, director, releaseDate, year, duration, rating, imdbId, tmdbId, containerExtension, categoryId, categoryName, isFavorite, lastPosition, lastWatched, totalDuration, addedAt, sourceOrder, " +
+private const val MOVIE_CATALOG_COLUMNS_PREFIX = "id, playlistId, streamId, name, posterUrl, backdropUrl, genre, "
+private const val MOVIE_CATALOG_COLUMNS_SUFFIX = " releaseDate, year, duration, rating, imdbId, tmdbId, containerExtension, categoryId, categoryName, isFavorite, lastPosition, lastWatched, totalDuration, addedAt, sourceOrder, " +
     "(trim(streamUrl, $BLANK_CHARS) != '') AS playbackAvailable"
+internal const val MOVIE_CATALOG_COLUMNS = MOVIE_CATALOG_COLUMNS_PREFIX + "plot, `cast`, director," + MOVIE_CATALOG_COLUMNS_SUFFIX
+/** Grids never render plot/cast/director; blank literals avoid reading those large text columns. */
+internal const val MOVIE_GRID_COLUMNS = MOVIE_CATALOG_COLUMNS_PREFIX + "'' AS plot, '' AS `cast`, '' AS director," + MOVIE_CATALOG_COLUMNS_SUFFIX
+
+/** Series grids never render plot/cast/director; blank literals avoid reading those text columns. */
+internal const val SERIES_GRID_COLUMNS = "id, playlistId, seriesId, name, posterUrl, backdropUrl, genre, " +
+    "'' AS plot, '' AS `cast`, '' AS director, releaseDate, year, rating, imdbId, tmdbId, categoryId, categoryName, " +
+    "isFavorite, lastWatchedEpisodeId, seasonCount, episodeCount, episodesRefreshedAt, addedAt, sourceOrder"

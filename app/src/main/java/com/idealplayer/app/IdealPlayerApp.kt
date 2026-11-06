@@ -5,6 +5,7 @@ import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import coil.Coil
 import com.idealplayer.app.core.common.buildIdealPlayerImageLoader
+import com.idealplayer.app.core.security.ParentalControlManager
 import com.idealplayer.app.core.worker.SecretMigrationWorker
 import dagger.hilt.android.HiltAndroidApp
 import okhttp3.OkHttpClient
@@ -16,6 +17,7 @@ class IdealPlayerApp : Application(), Configuration.Provider {
 
     @Inject lateinit var workerFactory: HiltWorkerFactory
     @Inject lateinit var okHttpClient: OkHttpClient
+    @Inject lateinit var parentalControl: ParentalControlManager
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
@@ -33,5 +35,7 @@ class IdealPlayerApp : Application(), Configuration.Provider {
         // Initialize Coil with disk cache (100MB) and memory cache
         Coil.setImageLoader { buildIdealPlayerImageLoader(this, okHttpClient) }
         SecretMigrationWorker.enqueue(this)
+        // The first catalog query waits on the parental policy; pay the Keystore cost in the background.
+        Thread({ parentalControl.prewarm() }, "parental-prewarm").start()
     }
 }
