@@ -48,7 +48,7 @@
           </div>
           <div>
             <dt>Son güncelleme / Last updated</dt>
-            <dd>24 Temmuz 2026 / July 24, 2026</dd>
+            <dd>7 Kasım 2026 / November 7, 2026</dd>
           </div>
         </dl>
       </section>
@@ -83,8 +83,9 @@
           </ul>
           <p>
             Ebeveyn PIN’i açık metin olarak saklanmaz. Rastgele salt ile PBKDF2 özeti oluşturulur;
-            bu özet Android Keystore destekli şifreli uygulama tercihlerinde tutulur. Bu ifade,
-            cihazdaki tüm uygulama veritabanının ayrıca şifrelendiği anlamına gelmez.
+            bu özet Android Keystore anahtarıyla şifrelenerek diğer ebeveyn ayarlarıyla birlikte
+            uygulamaya özel tercihlerde tutulur. Bu ifade, cihazdaki tüm uygulama veritabanının
+            ayrıca şifrelendiği anlamına gelmez.
           </p>
           <p>
             Bu bilgiler Android’in uygulamaya özel depolama alanında tutulur. Uygulama
@@ -224,9 +225,9 @@
           </ul>
           <p>
             The parental PIN is not stored as plain text. It is converted to a PBKDF2 hash with
-            a random salt, and that hash is kept in encrypted app preferences backed by Android
-            Keystore. This does not mean that the app’s entire local database is separately
-            encrypted.
+            a random salt, and that hash is encrypted with an Android Keystore key before it is
+            saved in the app’s private preferences, next to the other parental-control settings.
+            This does not mean that the app’s entire local database is separately encrypted.
           </p>
           <p>
             This information is kept in Android app-private storage. The app disables

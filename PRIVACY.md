@@ -4,7 +4,7 @@
 - Paket adı / Package name: `com.idealplayer.app`
 - Uygulama işletmecisi / App operator: **MezTech**
 - Yürürlük tarihi / Effective date: **24 Temmuz 2026 / July 24, 2026**
-- Son güncelleme / Last updated: **24 Temmuz 2026 / July 24, 2026**
+- Son güncelleme / Last updated: **7 Kasım 2026 / November 7, 2026**
 - Herkese açık sürüm / Public version: <https://idealplayer.netlify.app/privacy>
 - Gizlilik iletişimi / Privacy contact: <idealplayer.support@gmail.com>
 
@@ -28,9 +28,9 @@ Uygulama şunları Android uygulama özel depolama alanında saklayabilir:
 - uygulama, oynatıcı, dil ve EPG tercihleri ile önbelleğe alınmış metadata;
 - ebeveyn denetimi ayarları ve izin verilen kategori listesi.
 
-Ebeveyn PIN’i açık metin olarak saklanmaz. Rastgele salt ile PBKDF2 özeti oluşturulur ve bu özet
-Android Keystore destekli şifreli uygulama tercihlerinde tutulur. Bu, uygulamanın tüm yerel
-veritabanının ayrıca şifrelendiği anlamına gelmez.
+Ebeveyn PIN’i açık metin olarak saklanmaz. Rastgele salt ile PBKDF2 özeti oluşturulur; bu özet
+Android Keystore anahtarıyla şifrelenerek diğer ebeveyn ayarlarıyla birlikte uygulamaya özel
+tercihlerde tutulur. Bu, uygulamanın tüm yerel veritabanının ayrıca şifrelendiği anlamına gelmez.
 
 Ideal Player, Android cloud backup ve cihazlar arası aktarımı kapatır. Android uygulama korumaları
 normal kullanımda diğer uygulamaların erişimini sınırlar; root edilmiş veya güvenliği bozulmuş bir
@@ -110,8 +110,9 @@ The app may store the following in Android app-private storage:
 - parental-control settings and the list of allowed categories.
 
 The parental PIN is not stored as plain text. It is converted to a PBKDF2 hash with a random salt,
-and that hash is kept in encrypted app preferences backed by Android Keystore. This does not mean
-that the app’s entire local database is separately encrypted.
+and that hash is encrypted with an Android Keystore key before it is saved in the app’s private
+preferences, next to the other parental-control settings. This does not mean that the app’s entire
+local database is separately encrypted.
 
 Ideal Player disables Android cloud backup and device-to-device transfer. Android’s app sandbox
 limits access by other apps during normal operation, but a rooted or otherwise compromised device

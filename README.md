@@ -27,7 +27,8 @@ SDK 36, Java 17.
 - Audio/subtitle track selection, playback speed, quality policy, and aspect ratio controls.
 - Mobile gestures, edge-to-edge player UI, orientation handling, and Picture-in-Picture.
 - Android TV launcher, D-pad navigation, explicit focus treatment, and TV player overlays.
-- PBKDF2-hashed parental PIN with encrypted local preference storage and lockout behavior.
+- PBKDF2-hashed parental PIN (hash wrapped with an Android Keystore AES-GCM key), lockout behavior,
+  and a recovery path when the device's secure key is lost.
 - Optional TMDB metadata enrichment when a developer supplies an API key.
 - Optional Connected IdealPlayer TV setup integration, currently closed pending the authenticated
   claim/ACK and expiry-purge protocol.

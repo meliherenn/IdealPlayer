@@ -2,8 +2,6 @@ package com.idealplayer.app.core.security
 
 import android.content.Context
 import android.content.SharedPreferences
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Locale
 import javax.inject.Inject
@@ -23,7 +21,9 @@ data class ParentalAccessState(
     val ready: Boolean = false,
     val isPinSet: Boolean = false,
     val enabled: Boolean = true,
-    val allowedCategories: Set<String> = emptySet()
+    val allowedCategories: Set<String> = emptySet(),
+    /** A PIN is configured but its stored hash can no longer be read (e.g. Keystore reset). */
+    val recoveryRequired: Boolean = false
 ) {
     fun allows(category: String): Boolean = ready &&
         (!enabled || (category.isNotBlank() && normalizeCategory(category) in allowedCategories))
@@ -36,16 +36,23 @@ internal fun normalizeCategory(category: String): String = category.trim().lower
 class ParentalControlManager internal constructor(
     private val preferences: () -> SharedPreferences,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val monotonicClock: () -> Long = { System.nanoTime() / 1_000_000L }
+    private val monotonicClock: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val hashCodec: PinHashCodec = PinHashCodec.Plain
 ) {
-    @Inject constructor(@ApplicationContext context: Context) : this({
-        val key = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
-        EncryptedSharedPreferences.create(
-            context, "idealplayer_parental_control", key,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
-    })
+    @Inject constructor(
+        @ApplicationContext context: Context,
+        secretCodec: SecretEnvelopeCodec
+    ) : this(
+        preferences = {
+            val codec = EnvelopePinHashCodec(secretCodec)
+            ParentalStorage.open(
+                store = context.getSharedPreferences(ParentalStorage.PREFERENCES_NAME, Context.MODE_PRIVATE),
+                legacy = AndroidLegacyParentalSource(context),
+                hashCodec = codec
+            )
+        },
+        hashCodec = EnvelopePinHashCodec(secretCodec)
+    )
 
     class Authorization internal constructor(internal val issuedAt: Long)
 
@@ -66,7 +73,7 @@ class ParentalControlManager internal constructor(
         }
     }.map { readState() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
-    /** Builds the encrypted prefs (Keystore/Tink setup) off the UI path; call from a background thread. */
+    /** Opens (and if needed migrates) the parental store off the UI path; call from a background thread. */
     fun prewarm() { runCatching { prefs } }
 
     suspend fun snapshot(): ParentalAccessState = withContext(Dispatchers.IO) { readState() }
@@ -74,23 +81,30 @@ class ParentalControlManager internal constructor(
     private fun readState(): ParentalAccessState = runCatching {
         val isPinSet = prefs.getBoolean(KEY_PIN_SET, false)
         val enabled = prefs.getBoolean(KEY_CHILD_LOCK, false)
-        check(!isPinSet || !prefs.getString(KEY_PIN_HASH, null).isNullOrBlank())
+        val storedHash = prefs.getString(KEY_PIN_HASH, null)
+        check(!isPinSet || storedHash != null)
         check(!enabled || isPinSet)
+        val recoveryRequired = isPinSet && readableHash(storedHash) == null
         ParentalAccessState(
             ready = true,
             isPinSet = isPinSet,
             enabled = enabled,
             allowedCategories = prefs.all.filter { it.key.startsWith(KEY_WHITELIST_PREFIX) && it.value == true }
-                .keys.map { normalizeCategory(it.removePrefix(KEY_WHITELIST_PREFIX)) }.toSet()
+                .keys.map { normalizeCategory(it.removePrefix(KEY_WHITELIST_PREFIX)) }.toSet(),
+            recoveryRequired = recoveryRequired
         )
     }.getOrDefault(ParentalAccessState())
+
+    private fun readableHash(stored: String?): String? =
+        stored?.takeIf(String::isNotBlank)?.let { runCatching { hashCodec.decode(it) }.getOrNull() }
+            ?.takeIf(String::isNotBlank)
 
     suspend fun authorize(pin: String): Authorization? = withContext(Dispatchers.IO) {
         mutex.withLock {
             currentAuthorization = null
             val state = readState()
             if (!state.ready || !state.isPinSet || prefs.getLong(KEY_LOCKED_UNTIL, 0) > clock()) return@withLock null
-            val hash = prefs.getString(KEY_PIN_HASH, null) ?: return@withLock null
+            val hash = readableHash(prefs.getString(KEY_PIN_HASH, null)) ?: return@withLock null
             if (pin.length != 4 || pin.any { it !in '0'..'9' } || !PinHasher.verify(pin, hash)) {
                 val attempts = prefs.getInt(KEY_FAILED_ATTEMPTS, 0) + 1
                 prefs.edit().putInt(KEY_FAILED_ATTEMPTS, if (attempts >= 5) 0 else attempts)
@@ -98,7 +112,7 @@ class ParentalControlManager internal constructor(
                 return@withLock null
             }
             val editor = prefs.edit().remove(KEY_FAILED_ATTEMPTS).remove(KEY_LOCKED_UNTIL)
-            if (PinHasher.needsRehash(hash)) editor.putString(KEY_PIN_HASH, PinHasher.hash(pin))
+            if (PinHasher.needsRehash(hash)) editor.putString(KEY_PIN_HASH, hashCodec.encode(PinHasher.hash(pin)))
             if (!editor.commit()) return@withLock null
             Authorization(monotonicClock()).also { currentAuthorization = it }
         }
@@ -107,10 +121,10 @@ class ParentalControlManager internal constructor(
     suspend fun setPin(pin: String, authorization: Authorization? = null): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val state = readState()
-            if (!state.ready || (state.isPinSet && !authorized(authorization)) ||
+            if (!state.ready || state.recoveryRequired || (state.isPinSet && !authorized(authorization)) ||
                 pin.length != 4 || pin.any { it !in '0'..'9' }
             ) return@withLock false
-            val saved = prefs.edit().putString(KEY_PIN_HASH, PinHasher.hash(pin)).putBoolean(KEY_PIN_SET, true)
+            val saved = prefs.edit().putString(KEY_PIN_HASH, hashCodec.encode(PinHasher.hash(pin))).putBoolean(KEY_PIN_SET, true)
                 .remove(KEY_FAILED_ATTEMPTS).remove(KEY_LOCKED_UNTIL).commit()
             currentAuthorization = null
             saved
@@ -134,6 +148,18 @@ class ParentalControlManager internal constructor(
         currentAuthorization = null
     }
 
+    /**
+     * Clears every parental setting, allowed only when the stored PIN became unreadable. Callers
+     * must first remove the playlists it protected so a reset cannot be used to bypass the lock.
+     */
+    suspend fun resetAfterStorageLoss(): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (!readState().recoveryRequired) return@withLock false
+            currentAuthorization = null
+            prefs.edit().clear().putBoolean(ParentalStorage.KEY_MIGRATED, true).commit()
+        }
+    }
+
     suspend fun revokeAuthorization() = withContext(Dispatchers.IO) {
         mutex.withLock { currentAuthorization = null }
     }
@@ -150,11 +176,11 @@ class ParentalControlManager internal constructor(
         monotonicClock() - grant.issuedAt in 0 until 300_000L
 
     private companion object {
-        const val KEY_PIN_HASH = "pin_hash"
-        const val KEY_PIN_SET = "pin_set"
-        const val KEY_CHILD_LOCK = "child_lock_enabled"
-        const val KEY_WHITELIST_PREFIX = "whitelist_"
-        const val KEY_FAILED_ATTEMPTS = "failed_attempts"
-        const val KEY_LOCKED_UNTIL = "locked_until"
+        const val KEY_PIN_HASH = ParentalKeys.PIN_HASH
+        const val KEY_PIN_SET = ParentalKeys.PIN_SET
+        const val KEY_CHILD_LOCK = ParentalKeys.CHILD_LOCK
+        const val KEY_WHITELIST_PREFIX = ParentalKeys.WHITELIST_PREFIX
+        const val KEY_FAILED_ATTEMPTS = ParentalKeys.FAILED_ATTEMPTS
+        const val KEY_LOCKED_UNTIL = ParentalKeys.LOCKED_UNTIL
     }
 }

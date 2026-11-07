@@ -10,10 +10,13 @@ Connected IdealPlayer sınırlarını ekler.
   yarım EXTINF kayıtlarını, okunma/transport hatalarını ve boyut sınırını güvenli bir hata olarak
   yükseltir. `PlaylistRepository` doğrulama ve cancellation kontrolünden önce mevcut Room
   snapshot'ını silmez; başarısız kaynak katalog, favori, ilerleme ve geçmiş satırlarını korur.
-- PIN ve ebeveyn ayarları Android Keystore destekli `EncryptedSharedPreferences` üzerinde tutulur.
+- PIN ve ebeveyn ayarları uygulamaya özel `idealplayer_parental_v2` tercihlerinde tutulur; PBKDF2 PIN
+  özeti, sağlayıcı kimlik bilgileriyle aynı Android Keystore AES-GCM zarfıyla sarılır. Kullanımdan
+  kalkan `EncryptedSharedPreferences` dosyası ilk açılışta bir kez taşınır ve silinir.
   Yönetim işlemleri kısa ömürlü, bellekteki doğrulama yetkisi ister; mevcut PIN olmadan PIN değişimi,
-  kilit değişimi, kategori düzenleme ve PIN silme yapılamaz. Başarısız denemelerde kilitleme ve
-  depolama okunamazsa fail-closed davranışı vardır.
+  kilit değişimi, kategori düzenleme ve PIN silme yapılamaz. Başarısız denemelerde kilitleme vardır.
+  PIN hiç kurulmadıysa güvenli anahtarın kaybı içeriği kilitlemez; PIN kuruluysa korunan içerik kilitli
+  kalır ve sıfırlama ancak cihazdaki oynatma listeleri silinerek yapılabilir (kilidi atlatmayı önler).
 - Canlı, film, dizi, bölüm, arama, kategori, favori, geçmiş, devam etme, detay ve oynatma/resume
   yolları `ContentAccessRepository` üzerinden depolanan içerik kimliği ve kategoriyle denetlenir.
   Politika veya katalog kimliği değişince açık akışlar yeniden değerlendirilir; engellenen oynatma

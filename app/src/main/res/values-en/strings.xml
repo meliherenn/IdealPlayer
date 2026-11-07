@@ -342,4 +342,9 @@
     <string name="detail_episode_count">%1$d episodes</string>
     <string name="detail_season_count">%1$d seasons</string>
     <string name="detail_trailer_unavailable">Couldn\'t open the trailer. No YouTube app found.</string>
+    <string name="parental_recovery_message">The parental PIN can no longer be read on this device (the secure key may have been reset). Protected content stays locked. Resetting also removes the playlists on this device; you can add them again afterwards.</string>
+    <string name="parental_recovery_reset">Reset parental controls</string>
+    <string name="parental_recovery_confirm_title">Remove parental controls and playlists?</string>
+    <string name="parental_recovery_confirm_message">This permanently removes the parental settings and every playlist on this device.</string>
+    <string name="parental_recovery_failed">Reset could not be completed. Try again.</string>
 </resources>

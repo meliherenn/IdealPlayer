@@ -343,4 +343,9 @@
     <string name="detail_episode_count">%1$d bölüm</string>
     <string name="detail_season_count">%1$d sezon</string>
     <string name="detail_trailer_unavailable">Fragman açılamadı. YouTube uygulaması bulunamadı.</string>
+    <string name="parental_recovery_message">Ebeveyn kilidi PIN\'i bu cihazda artık okunamıyor (güvenli anahtar sıfırlanmış olabilir). Korunan içerik kilitli kalır. Sıfırlamak için bu cihazdaki oynatma listeleri de silinir; sonra listeleri yeniden ekleyebilirsiniz.</string>
+    <string name="parental_recovery_reset">Ebeveyn kilidini sıfırla</string>
+    <string name="parental_recovery_confirm_title">Ebeveyn kilidi ve listeler silinsin mi?</string>
+    <string name="parental_recovery_confirm_message">Bu işlem ebeveyn ayarlarını ve bu cihazdaki tüm oynatma listelerini kalıcı olarak siler.</string>
+    <string name="parental_recovery_failed">Sıfırlama tamamlanamadı. Tekrar deneyin.</string>
 </resources>

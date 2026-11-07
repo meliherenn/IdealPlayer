@@ -58,6 +58,14 @@ fun ParentalControlSection(
         Text(stringResource(R.string.a2_parental_storage_unavailable))
         return
     }
+    if (policy.recoveryRequired) {
+        ParentalRecoverySection(
+            busy = busy,
+            failed = failed,
+            onReset = viewModel::resetAfterStorageLoss
+        )
+        return
+    }
     val isPinSet = policy.isPinSet
     val isChildLock = policy.enabled
     val whitelistCategories = policy.allowedCategories
@@ -655,4 +663,47 @@ private fun ParentalActionRow(
             modifier = Modifier.then(requesterModifier)
         )
     }
+}
+
+@Composable
+private fun ParentalRecoverySection(
+    busy: Boolean,
+    failed: Boolean,
+    onReset: () -> Unit
+) {
+    var confirm by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(A2Spacing.sm)) {
+        Text(
+            text = stringResource(R.string.parental_recovery_message),
+            style = MaterialTheme.typography.bodyMedium,
+            color = IdealPlayerColors.TextSecondary
+        )
+        A2ActionButton(
+            text = stringResource(R.string.parental_recovery_reset),
+            onClick = { confirm = true },
+            enabled = !busy,
+            variant = A2ActionVariant.Destructive,
+            icon = Icons.Filled.LockReset
+        )
+        if (failed) {
+            Text(
+                text = stringResource(R.string.parental_recovery_failed),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+    }
+    com.idealplayer.app.ui.components.a2.A2ConfirmationDialog(
+        visible = confirm,
+        title = stringResource(R.string.parental_recovery_confirm_title),
+        message = stringResource(R.string.parental_recovery_confirm_message),
+        confirmLabel = stringResource(R.string.parental_recovery_reset),
+        dismissLabel = stringResource(R.string.cancel),
+        onConfirm = {
+            confirm = false
+            onReset()
+        },
+        onDismiss = { confirm = false },
+        destructive = true
+    )
 }

@@ -18,7 +18,7 @@ internal enum class ParentalAdminAction { TOGGLE_LOCK, CLEAR_PIN, CHANGE_PIN, CA
 @HiltViewModel
 class ParentalControlViewModel @Inject constructor(
     private val manager: ParentalControlManager,
-    playlists: PlaylistRepository,
+    private val playlists: PlaylistRepository,
     content: ContentRepository
 ) : ViewModel() {
     val policy = manager.state.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ParentalAccessState())
@@ -49,6 +49,16 @@ class ParentalControlViewModel @Inject constructor(
     fun setPin(pin: String, complete: (Boolean) -> Unit) = execute(complete) { manager.setPin(pin, authorization) }
 
     fun setCategoryAllowed(category: String, allowed: Boolean) = execute { manager.setCategoryAllowed(category, allowed, authorization) }
+
+    /**
+     * Recovery when the stored PIN is unreadable: remove the playlists it protected first, then
+     * clear the parental settings, so the reset cannot be used to reach locked content.
+     */
+    fun resetAfterStorageLoss() = execute {
+        if (!manager.snapshot().recoveryRequired) return@execute false
+        playlists.getAllPlaylists().first().forEach { playlists.deletePlaylist(it) }
+        manager.resetAfterStorageLoss()
+    }
 
     fun finishAdministration() {
         administrationGeneration++
