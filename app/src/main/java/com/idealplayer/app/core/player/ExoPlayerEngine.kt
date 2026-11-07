@@ -74,6 +74,7 @@ class ExoPlayerEngine @Inject constructor(
         private const val MIN_WATCHED_VIDEO_FPS = 5f
         private const val BEHIND_LIVE_WINDOW_MAX_RECOVERIES = 3
         private const val BEHIND_LIVE_WINDOW_WINDOW_MS = 30_000L
+        private const val VIEW_HANDOVER_SURFACE_TIMEOUT_MS = 1_000L
     }
 
     private data class PendingPlaybackRequest(
@@ -85,6 +86,14 @@ class ExoPlayerEngine @Inject constructor(
         fun isReady(): Boolean
         fun dispose()
     }
+
+    /** A PlayerView waiting for its SurfaceView surface before it takes over video output. */
+    private class PendingViewHandover(
+        val view: PlayerView,
+        val surfaceView: SurfaceView,
+        val callback: SurfaceHolder.Callback,
+        val timeoutJob: Job
+    )
 
     private val mainScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private val userAgent = "IdealPlayer/Android"
@@ -98,6 +107,7 @@ class ExoPlayerEngine @Inject constructor(
     private var progressJob: Job? = null
 
     private var playerView: PlayerView? = null
+    private var pendingViewHandover: PendingViewHandover? = null
     private var surfaceBinding: SurfaceBinding? = null
     private var surfaceBindingGeneration = 0L
     private var pendingPlaybackRequest: PendingPlaybackRequest? = null
@@ -488,6 +498,8 @@ class ExoPlayerEngine @Inject constructor(
 
     fun attachPlayerView(view: PlayerView) {
         runOnMain {
+            // Compose re-runs AndroidView.update while the incoming surface is still being created.
+            if (pendingViewHandover?.view === view) return@runOnMain
             if (playerView === view) {
                 val needsRebind = view.player !== player || surfaceBinding == null
                 view.player = player
@@ -502,21 +514,107 @@ class ExoPlayerEngine @Inject constructor(
                 return@runOnMain
             }
 
-            clearPlayerViewInternal()
-            playerView = view
-            configurePlayerView(view)
-            view.player = player
-            monitorVideoSurface(view.videoSurfaceView)
-            applyResizeModeToView(_state.value.aspectRatioMode)
-            publishPlayerState()
-            updatePlaybackGate()
+            cancelPendingViewHandover()
+            val incomingSurfaceView = view.videoSurfaceView as? SurfaceView
+            if (incomingSurfaceView != null && shouldDeferPlayerViewHandover(
+                    hasCurrentView = playerView != null,
+                    currentSurfaceReady = surfaceReady,
+                    incomingIsSurfaceView = true,
+                    incomingSurfaceValid = incomingSurfaceView.holder.surface?.isValid == true
+                )
+            ) {
+                deferPlayerViewHandover(view, incomingSurfaceView)
+                return@runOnMain
+            }
+            switchToPlayerView(view)
         }
     }
 
     fun clearPlayerView(expectedView: PlayerView? = null) {
         runOnMain {
+            val pending = pendingViewHandover
+            if (expectedView != null && pending?.view === expectedView) {
+                cancelPendingViewHandover()
+                return@runOnMain
+            }
             if (expectedView != null && playerView !== expectedView) return@runOnMain
+            if (expectedView != null && pending != null) {
+                // The outgoing screen is gone; hand over now even if the new surface is not ready.
+                cancelPendingViewHandover()
+                switchToPlayerView(pending.view)
+                return@runOnMain
+            }
+            cancelPendingViewHandover()
             clearPlayerViewInternal()
+        }
+    }
+
+    /**
+     * Moves video output to [view]. The incoming view is attached before the outgoing one is
+     * released so Media3 swaps the codec output straight from the old surface to the new one.
+     * Releasing first routes output through a placeholder surface, and those two back-to-back
+     * setOutputSurface calls intermittently leave Amlogic Codec2 decoders without output
+     * buffers: video freezes right after a preview-to-fullscreen handoff.
+     */
+    private fun switchToPlayerView(view: PlayerView) {
+        val retiringView = playerView
+        playerView = view
+        // A new surface gets its own recovery budget.
+        videoOutputWatchdog.reset()
+        disposeSurfaceBinding()
+        surfaceReady = false
+        if (hasVideoTrack) {
+            firstFrameRendered = false
+        }
+        configurePlayerView(view)
+        view.player = player
+        if (retiringView != null && retiringView !== view) {
+            // Media3 ignores this surface clear because the incoming view already owns output.
+            cleanupStep("view detachment") { retiringView.player = null }
+        }
+        monitorVideoSurface(view.videoSurfaceView)
+        applyResizeModeToView(_state.value.aspectRatioMode)
+        publishPlayerState()
+        updatePlaybackGate()
+    }
+
+    private fun deferPlayerViewHandover(view: PlayerView, surfaceView: SurfaceView) {
+        val holder = surfaceView.holder
+        val callback = object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) = completePendingViewHandover(view)
+
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) =
+                completePendingViewHandover(view)
+
+            override fun surfaceDestroyed(holder: SurfaceHolder) = Unit
+        }
+        val timeoutJob = mainScope.launch {
+            delay(VIEW_HANDOVER_SURFACE_TIMEOUT_MS)
+            if (pendingViewHandover?.view === view) {
+                Timber.w("PlayerView surface was not ready in time; handing video output over anyway")
+                cancelPendingViewHandover()
+                switchToPlayerView(view)
+            }
+        }
+        pendingViewHandover = PendingViewHandover(view, surfaceView, callback, timeoutJob)
+        holder.addCallback(callback)
+        // The surface can become valid between the check and addCallback.
+        if (holder.surface?.isValid == true) completePendingViewHandover(view)
+    }
+
+    private fun completePendingViewHandover(view: PlayerView) {
+        val pending = pendingViewHandover ?: return
+        if (pending.view !== view || pending.surfaceView.holder.surface?.isValid != true) return
+        cancelPendingViewHandover()
+        switchToPlayerView(view)
+    }
+
+    private fun cancelPendingViewHandover() {
+        val pending = pendingViewHandover ?: return
+        pendingViewHandover = null
+        pending.timeoutJob.cancel()
+        cleanupStep("pending surface callback removal") {
+            pending.surfaceView.holder.removeCallback(pending.callback)
         }
     }
 
@@ -606,7 +704,6 @@ class ExoPlayerEngine @Inject constructor(
             // Device-lab builds only (-PidealplayerDiagnosticLogs=true); never on in shipped builds.
             exoPlayer.addAnalyticsListener(androidx.media3.exoplayer.util.EventLogger("IdealExo"))
         }
-
 
         player = exoPlayer
         currentProfile = profile
@@ -779,6 +876,7 @@ class ExoPlayerEngine @Inject constructor(
             }
             cleanupStep("view detachment") { playerView?.player = null }
         } else {
+            cancelPendingViewHandover()
             clearPlayerViewInternal()
         }
 
@@ -1789,6 +1887,17 @@ class ExoPlayerEngine @Inject constructor(
         }
     }
 }
+
+/**
+ * Keeps the current surface until a newly composed SurfaceView has a valid surface, so a
+ * preview-to-fullscreen move is a single surface swap instead of old -> placeholder -> new.
+ */
+internal fun shouldDeferPlayerViewHandover(
+    hasCurrentView: Boolean,
+    currentSurfaceReady: Boolean,
+    incomingIsSurfaceView: Boolean,
+    incomingSurfaceValid: Boolean
+): Boolean = hasCurrentView && currentSurfaceReady && incomingIsSurfaceView && !incomingSurfaceValid
 
 internal fun shouldOpenPlaybackGate(
     hasVideoTrack: Boolean,
