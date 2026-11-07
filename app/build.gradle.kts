@@ -112,6 +112,13 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "COMPOSITION_METRICS_ENABLED", "false")
+        // Device-lab only: -PidealplayerDiagnosticLogs=true enables app + Media3 event logs in
+        // release-like builds. Logs may contain stream URLs; never ship such a build.
+        buildConfigField(
+            "boolean",
+            "DIAGNOSTIC_LOGS",
+            (providers.gradleProperty("idealplayerDiagnosticLogs").orNull == "true").toString()
+        )
 
         buildConfigField("String", "TMDB_API_KEY", buildConfigString(localProperties.getProperty("TMDB_API_KEY", "")))
         buildConfigField("boolean", "REMOTE_SETUP_ENABLED", remoteSetupEnabled.toString())

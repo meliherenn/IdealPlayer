@@ -34,7 +34,7 @@ class IdealPlayerApp : Application(), Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
-        if (BuildConfig.DEBUG) {
+        if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTIC_LOGS) {
             Timber.plant(Timber.DebugTree())
         }
         // Initialize Coil with disk cache (100MB) and memory cache

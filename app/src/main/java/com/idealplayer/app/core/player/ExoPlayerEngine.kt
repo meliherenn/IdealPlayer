@@ -602,6 +602,10 @@ class ExoPlayerEngine @Inject constructor(
                 volume = 1f
                 setPlaybackSpeed(currentPlaybackSpeed)
             }
+        if (com.idealplayer.app.BuildConfig.DIAGNOSTIC_LOGS) {
+            // Device-lab builds only (-PidealplayerDiagnosticLogs=true); never on in shipped builds.
+            exoPlayer.addAnalyticsListener(androidx.media3.exoplayer.util.EventLogger("IdealExo"))
+        }
 
 
         player = exoPlayer
