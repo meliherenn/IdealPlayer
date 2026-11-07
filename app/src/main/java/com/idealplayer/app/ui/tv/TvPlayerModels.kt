@@ -1,0 +1,367 @@
+package com.idealplayer.app.ui.tv
+
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.idealplayer.app.R
+import com.idealplayer.app.core.model.ContentType
+import com.idealplayer.app.core.model.Movie
+import com.idealplayer.app.core.player.AspectRatioMode
+import com.idealplayer.app.core.player.PlaybackState
+import com.idealplayer.app.core.player.VideoQualityMode
+import kotlin.math.roundToInt
+
+internal enum class TvPlayerPanel {
+    NONE,
+    CHANNELS,
+    CATEGORIES,
+    EPISODES,
+    EPG,
+    AUDIO,
+    SUBTITLE,
+    SCREEN_MODE,
+    QUALITY,
+    SPEED,
+    SLEEP_TIMER,
+    SETTINGS,
+    STREAM_INFO
+}
+
+internal enum class TvPanelSide {
+    START,
+    END,
+    BOTTOM
+}
+
+internal enum class TvOverlayAction {
+    BACK,
+    MAIN_PREVIOUS,
+    SEEK_BACKWARD,
+    PLAY_PAUSE,
+    SEEK,
+    GO_LIVE,
+    SEEK_FORWARD,
+    MAIN_NEXT,
+    CHANNELS,
+    EPISODES,
+    EPG,
+    PREVIOUS_EPISODE,
+    NEXT_EPISODE,
+    AUDIO,
+    SUBTITLE,
+    SCREEN_MODE,
+    SETTINGS
+}
+
+internal enum class TvPlaybackKind {
+    MOVIE,
+    SERIES,
+    LIVE
+}
+
+internal const val TV_PLAYER_LOG_TAG = "TvPlayerScreen"
+internal const val TV_PLAYER_SEEK_BAR_TEST_TAG = "tv_player_seek_bar"
+
+internal fun resolveTvPlaybackKind(
+    contentType: String,
+    hasLiveChannel: Boolean,
+    hasEpisode: Boolean
+): TvPlaybackKind = when {
+    hasLiveChannel || contentType.equals(ContentType.LIVE.name, ignoreCase = true) ->
+        TvPlaybackKind.LIVE
+
+    hasEpisode || contentType.equals(ContentType.SERIES.name, ignoreCase = true) ->
+        TvPlaybackKind.SERIES
+
+    else -> TvPlaybackKind.MOVIE
+}
+
+internal fun tvPlayerUtilityActions(
+    playbackKind: TvPlaybackKind,
+    hasChannels: Boolean,
+    hasPreviousEpisode: Boolean,
+    hasNextEpisode: Boolean,
+    hasAudioTracks: Boolean,
+    hasSubtitleTracks: Boolean,
+    hasSeasonEpisodes: Boolean = false
+): List<TvOverlayAction> = buildList {
+    if (playbackKind == TvPlaybackKind.LIVE) {
+        if (hasChannels) add(TvOverlayAction.CHANNELS)
+        add(TvOverlayAction.EPG)
+    }
+    if (playbackKind == TvPlaybackKind.SERIES && hasSeasonEpisodes) {
+        add(TvOverlayAction.EPISODES)
+    }
+    if (playbackKind == TvPlaybackKind.SERIES && hasPreviousEpisode) {
+        add(TvOverlayAction.PREVIOUS_EPISODE)
+    }
+    if (playbackKind == TvPlaybackKind.SERIES && hasNextEpisode) {
+        add(TvOverlayAction.NEXT_EPISODE)
+    }
+    if (playbackKind != TvPlaybackKind.LIVE) {
+        if (hasAudioTracks) add(TvOverlayAction.AUDIO)
+        if (hasSubtitleTracks) add(TvOverlayAction.SUBTITLE)
+    }
+    add(TvOverlayAction.SCREEN_MODE)
+    add(TvOverlayAction.SETTINGS)
+}
+
+/**
+ * The player owns only these horizontal panel transitions. The action stays explicit even
+ * when its destination is empty, so an edge key cannot fall through to a disappearing Lazy
+ * item or the player root while a panel is refreshing.
+ */
+internal enum class TvPlayerPanelDirectionalAction {
+    NONE,
+    OPEN_CATEGORIES,
+    OPEN_CHANNELS
+}
+
+internal enum class TvPlayerPanelDirection {
+    LEFT,
+    RIGHT
+}
+
+internal enum class TvPlayerHiddenDirectionalAction {
+    NONE,
+    SEEK_BACKWARD,
+    SEEK_FORWARD,
+    OPEN_CHANNELS,
+    OPEN_EPG
+}
+
+internal fun tvPlayerHiddenDirectionalAction(
+    isLivePlayback: Boolean,
+    isSeekable: Boolean,
+    direction: TvPlayerPanelDirection
+): TvPlayerHiddenDirectionalAction = when {
+    isLivePlayback && direction == TvPlayerPanelDirection.LEFT ->
+        TvPlayerHiddenDirectionalAction.OPEN_CHANNELS
+
+    isLivePlayback && direction == TvPlayerPanelDirection.RIGHT ->
+        TvPlayerHiddenDirectionalAction.OPEN_EPG
+
+    !isLivePlayback && isSeekable && direction == TvPlayerPanelDirection.LEFT ->
+        TvPlayerHiddenDirectionalAction.SEEK_BACKWARD
+
+    !isLivePlayback && isSeekable && direction == TvPlayerPanelDirection.RIGHT ->
+        TvPlayerHiddenDirectionalAction.SEEK_FORWARD
+
+    else -> TvPlayerHiddenDirectionalAction.NONE
+}
+
+internal fun tvSeekStepSeconds(stepMs: Long): Long =
+    (((stepMs.coerceAtLeast(1L) - 1L) / 1_000L) + 1L).coerceAtLeast(1L)
+
+internal fun tvSeekStepForRepeat(baseStepMs: Long, repeatCount: Int): Long {
+    val multiplier = when {
+        repeatCount >= 12 -> 4L
+        repeatCount >= 5 -> 2L
+        else -> 1L
+    }
+    val safeBase = baseStepMs.coerceAtLeast(0L)
+    return if (safeBase > Long.MAX_VALUE / multiplier) Long.MAX_VALUE else safeBase * multiplier
+}
+
+internal fun tvResolvedScrubPosition(
+    enginePosition: Long,
+    localPosition: Long,
+    duration: Long,
+    pendingAgeMs: Long,
+    pendingTimeoutMs: Long = 1_500L,
+    catchUpToleranceMs: Long = 1_500L
+): Long {
+    val boundedEngine = enginePosition.coerceIn(0L, duration.coerceAtLeast(0L))
+    val boundedLocal = localPosition.coerceIn(0L, duration.coerceAtLeast(0L))
+    val shouldKeepPendingTarget = pendingAgeMs in 0L..pendingTimeoutMs &&
+        kotlin.math.abs(boundedEngine - boundedLocal) > catchUpToleranceMs
+    return if (shouldKeepPendingTarget) boundedLocal else boundedEngine
+}
+
+internal fun tvMoviePlaybackSubtitle(movie: Movie?): String = movie
+    ?.let { metadata ->
+        listOfNotNull(
+            metadata.year.takeIf { it > 0 }?.toString(),
+            metadata.genre.takeIf { it.isNotBlank() }
+        ).joinToString(" • ")
+    }
+    .orEmpty()
+
+internal fun tvSupportsQualitySelection(
+    engineName: String,
+    isAdaptiveStream: Boolean,
+    availableQualityCount: Int
+): Boolean = engineName.equals("EXOPLAYER", ignoreCase = true) &&
+    (isAdaptiveStream || availableQualityCount > 1)
+
+internal fun tvPlayerPanelDirectionalAction(
+    isLivePlayback: Boolean,
+    activePanel: TvPlayerPanel,
+    direction: TvPlayerPanelDirection
+): TvPlayerPanelDirectionalAction = when {
+    isLivePlayback && activePanel == TvPlayerPanel.CHANNELS &&
+        direction == TvPlayerPanelDirection.LEFT -> TvPlayerPanelDirectionalAction.OPEN_CATEGORIES
+
+    isLivePlayback && activePanel == TvPlayerPanel.CATEGORIES &&
+        direction == TvPlayerPanelDirection.RIGHT -> TvPlayerPanelDirectionalAction.OPEN_CHANNELS
+
+    else -> TvPlayerPanelDirectionalAction.NONE
+}
+
+internal fun tvPlayerPanelBackTarget(
+    activePanel: TvPlayerPanel,
+    parentPanel: TvPlayerPanel
+): TvPlayerPanel = when {
+    activePanel == TvPlayerPanel.CATEGORIES -> TvPlayerPanel.CHANNELS
+    parentPanel != TvPlayerPanel.NONE -> parentPanel
+    else -> TvPlayerPanel.NONE
+}
+
+internal fun shouldShowTvBlockingPlaybackOverlay(
+    blocking: Boolean,
+    activePanel: TvPlayerPanel
+): Boolean = blocking && activePanel == TvPlayerPanel.NONE
+
+internal fun shouldShowTvChannelNumberOverlay(
+    channelNumberInput: String,
+    activePanel: TvPlayerPanel,
+    showPlaybackError: Boolean
+): Boolean = channelNumberInput.isNotBlank() &&
+    activePanel == TvPlayerPanel.NONE &&
+    !showPlaybackError
+
+/**
+ * Lazy layouts need unique, stable keys. IPTV metadata can contain duplicate labels, so callers
+ * provide a semantic id and duplicate ids are disambiguated deterministically.
+ */
+internal fun tvStablePlayerPanelKeys(rawKeys: List<String>): List<String> {
+    val occurrences = mutableMapOf<String, Int>()
+    return rawKeys.mapIndexed { index, rawKey ->
+        val baseKey = rawKey.ifBlank { "option:$index" }
+        val occurrence = occurrences.getOrDefault(baseKey, 0)
+        occurrences[baseKey] = occurrence + 1
+        "$baseKey#$occurrence"
+    }
+}
+
+internal fun tvInitialPlayerPanelFocusIndex(
+    selected: List<Boolean>,
+    enabled: List<Boolean>
+): Int? {
+    if (selected.size != enabled.size) return null
+    return selected.indices.firstOrNull { selected[it] && enabled[it] }
+        ?: enabled.indices.firstOrNull { enabled[it] }
+}
+
+internal data class TvPanelOption(
+    val key: String,
+    val title: String,
+    val subtitle: String? = null,
+    val progressFraction: Float? = null,
+    val selected: Boolean = false,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit
+)
+
+internal fun TvPanelSide.edgeShape(cornerRadius: Dp): RoundedCornerShape {
+    return when (this) {
+        TvPanelSide.START -> RoundedCornerShape(
+            topStart = 0.dp,
+            topEnd = cornerRadius,
+            bottomEnd = cornerRadius,
+            bottomStart = 0.dp
+        )
+
+        TvPanelSide.END -> RoundedCornerShape(
+            topStart = cornerRadius,
+            topEnd = 0.dp,
+            bottomEnd = 0.dp,
+            bottomStart = cornerRadius
+        )
+
+        TvPanelSide.BOTTOM -> RoundedCornerShape(
+            topStart = cornerRadius,
+            topEnd = cornerRadius,
+            bottomEnd = 0.dp,
+            bottomStart = 0.dp
+        )
+    }
+}
+
+
+@Composable
+internal fun tvAspectRatioLabel(mode: AspectRatioMode): String = stringResource(
+    when (mode) {
+        AspectRatioMode.AUTO -> R.string.player_aspect_auto
+        AspectRatioMode.FIT -> R.string.player_aspect_fit
+        AspectRatioMode.FILL -> R.string.player_aspect_fill
+        AspectRatioMode.ZOOM -> R.string.player_aspect_zoom
+        AspectRatioMode.STRETCH -> R.string.player_aspect_stretch
+        AspectRatioMode.ORIGINAL -> R.string.player_aspect_original
+        AspectRatioMode.FORCE_16_9 -> R.string.player_aspect_16_9
+        AspectRatioMode.FORCE_4_3 -> R.string.player_aspect_4_3
+    }
+)
+
+@Composable
+internal fun tvQualityModeLabel(mode: VideoQualityMode): String = stringResource(
+    when (mode) {
+        VideoQualityMode.AUTO -> R.string.player_quality_auto
+        VideoQualityMode.BEST -> R.string.player_quality_best
+        VideoQualityMode.BALANCED -> R.string.player_quality_balanced
+        VideoQualityMode.DATA_SAVER -> R.string.player_quality_data_saver
+    }
+)
+
+@Composable
+internal fun tvPlaybackStateLabel(state: PlaybackState): String = stringResource(
+    when (state) {
+        PlaybackState.IDLE -> R.string.player_state_idle
+        PlaybackState.BUFFERING -> R.string.player_state_buffering
+        PlaybackState.PLAYING -> R.string.player_state_playing
+        PlaybackState.PAUSED -> R.string.player_state_paused
+        PlaybackState.ENDED -> R.string.player_state_ended
+        PlaybackState.ERROR -> R.string.player_state_error
+        PlaybackState.STOPPED -> R.string.player_state_stopped
+    }
+)
+
+internal fun tvChannelPanelSubtitle(
+    epgProgram: com.idealplayer.app.data.parser.EpgProgram?
+): String? {
+    if (epgProgram == null) {
+        return null
+    }
+
+    val timeFormatter = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+    val startTime = timeFormatter.format(java.util.Date(epgProgram.startTime))
+    val endTime = timeFormatter.format(java.util.Date(epgProgram.endTime))
+    val progressPercent = (epgProgram.progressFraction * 100f).roundToInt().coerceIn(0, 100)
+    return "${epgProgram.title} • $startTime - $endTime • $progressPercent%"
+}
+
+internal fun tvEpgPanelSubtitle(
+    epgProgram: com.idealplayer.app.data.parser.EpgProgram
+): String {
+    val timeFormatter = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+    val startTime = timeFormatter.format(java.util.Date(epgProgram.startTime))
+    val endTime = timeFormatter.format(java.util.Date(epgProgram.endTime))
+    return buildString {
+        append(startTime)
+        append(" - ")
+        append(endTime)
+        if (epgProgram.genre.isNotBlank()) {
+            append(" • ")
+            append(epgProgram.genre)
+        }
+    }
+}

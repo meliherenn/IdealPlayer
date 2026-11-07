@@ -46,9 +46,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewModelScope
 import com.idealplayer.app.R
 import com.idealplayer.app.core.common.StringUtils
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
@@ -58,8 +56,6 @@ import com.idealplayer.app.core.model.ContentType
 import com.idealplayer.app.core.model.Movie
 import com.idealplayer.app.core.model.Series
 import com.idealplayer.app.core.model.WatchHistoryItem
-import com.idealplayer.app.data.repository.ContentRepository
-import com.idealplayer.app.data.repository.PlaylistRepository
 import com.idealplayer.app.ui.components.EmptyScreen
 import com.idealplayer.app.ui.components.ArtworkFallbackStyle
 import com.idealplayer.app.ui.components.IdealPlayerDrawer
@@ -71,43 +67,11 @@ import com.idealplayer.app.ui.components.a2.A2BadgeTone
 import com.idealplayer.app.ui.components.a2.A2ContentCard
 import com.idealplayer.app.ui.components.a2.A2ContentCardKind
 import com.idealplayer.app.ui.navigation.Routes
-import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChangedBy
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.coroutineScope
-import javax.inject.Inject
 
 data class TvContinueWatchingState(
     val items: List<WatchHistoryItem> = emptyList(),
     val isLoading: Boolean = true
 )
-
-@HiltViewModel
-class TvContinueWatchingViewModel @Inject constructor(
-    private val contentRepository: ContentRepository
-) : ViewModel() {
-    private val _state = MutableStateFlow(TvContinueWatchingState())
-    val state: StateFlow<TvContinueWatchingState> = _state.asStateFlow()
-
-    init {
-        viewModelScope.launch {
-            contentRepository.getContinueWatching().collectLatest { items ->
-                _state.value = TvContinueWatchingState(
-                    items = items,
-                    isLoading = false
-                )
-            }
-        }
-    }
-
-    fun clearWatchHistory() = viewModelScope.launch {
-        contentRepository.clearWatchHistory()
-    }
-}
 
 data class TvFavoritesState(
     val movies: List<Movie> = emptyList(),
@@ -115,44 +79,6 @@ data class TvFavoritesState(
     val channels: List<Channel> = emptyList(),
     val isLoading: Boolean = true
 )
-
-@HiltViewModel
-class TvFavoritesViewModel @Inject constructor(
-    playlistRepository: PlaylistRepository,
-    contentRepository: ContentRepository
-) : ViewModel() {
-    private val _state = MutableStateFlow(TvFavoritesState())
-    val state: StateFlow<TvFavoritesState> = _state.asStateFlow()
-
-    init {
-        viewModelScope.launch {
-            playlistRepository.getActivePlaylistSummary()
-                .distinctUntilChangedBy { it?.id to it?.sourceRevision }
-                .collectLatest { playlist ->
-                    _state.value = TvFavoritesState(isLoading = playlist != null)
-                    if (playlist == null) return@collectLatest
-                    coroutineScope {
-                        launch {
-                            contentRepository.getFavoriteMovies(playlist.id).collectLatest { movies ->
-                                _state.value = _state.value.copy(movies = movies, isLoading = false)
-                            }
-                        }
-                        launch {
-                            contentRepository.getFavoriteSeries(playlist.id).collectLatest { series ->
-                                _state.value = _state.value.copy(series = series, isLoading = false)
-                            }
-                        }
-                        launch {
-                            contentRepository.getFavoriteChannels(playlist.id).collectLatest { channels ->
-                                _state.value = _state.value.copy(channels = channels, isLoading = false)
-                            }
-                        }
-                    }
-                }
-        }
-    }
-
-}
 
 @Composable
 fun TvContinueWatchingScreen(

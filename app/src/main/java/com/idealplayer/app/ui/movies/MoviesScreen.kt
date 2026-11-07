@@ -5,11 +5,8 @@ import android.view.KeyEvent as AndroidKeyEvent
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
@@ -25,14 +22,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewModelScope
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
 import com.idealplayer.app.core.designsystem.theme.LocalIdealPlayerDimens
 import com.idealplayer.app.core.model.Movie
-import com.idealplayer.app.data.repository.ContentRepository
-import com.idealplayer.app.data.repository.PlaylistRepository
 import com.idealplayer.app.ui.components.*
 import com.idealplayer.app.ui.components.a2.A2ContentCard
 import com.idealplayer.app.ui.components.a2.A2ContentCardKind
@@ -40,23 +33,15 @@ import com.idealplayer.app.ui.components.a2.A2Badge
 import com.idealplayer.app.ui.components.a2.A2BadgeTone
 import com.idealplayer.app.ui.catalog.CatalogSortMenu
 import com.idealplayer.app.ui.catalog.CatalogSortOption
-import com.idealplayer.app.ui.catalog.CatalogPager
 import com.idealplayer.app.ui.catalog.CatalogListUiState
 import com.idealplayer.app.ui.catalog.CatalogScrollResetEffect
 import com.idealplayer.app.ui.catalog.catalogListUiState
 import com.idealplayer.app.ui.navigation.Routes
-import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.Dispatchers
-import javax.inject.Inject
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import com.idealplayer.app.R
 
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 
 data class MoviesState(
     val movies: List<Movie> = emptyList(),
@@ -70,106 +55,6 @@ data class MoviesState(
     val isLoadingMore: Boolean = false,
     val loadFailed: Boolean = false
 )
-
-@HiltViewModel
-class MoviesViewModel @Inject constructor(
-    private val playlistRepository: PlaylistRepository,
-    private val contentRepository: ContentRepository
-) : ViewModel() {
-    private val _state = MutableStateFlow(MoviesState())
-    val state: StateFlow<MoviesState> = _state.asStateFlow()
-    private val pager = CatalogPager<Movie>(keyOf = Movie::id)
-    private var activePlaylistId: Long? = null
-    private var sourceScope: CoroutineScope? = null
-
-    companion object { const val PAGE_SIZE = 60 }
-
-    init {
-        viewModelScope.launch {
-            pager.state.collect { page ->
-                _state.update { it.copy(
-                    movies = page.items, totalCount = page.totalCount,
-                    isLoading = page.isLoading, isLoadingMore = page.isLoadingMore,
-                    canLoadMore = page.canLoadMore, loadFailed = page.failed
-                ) }
-            }
-        }
-        viewModelScope.launch {
-            playlistRepository.getActivePlaylistSummary()
-                .distinctUntilChangedBy { it?.id to it?.sourceRevision }
-                .collectLatest { playlist ->
-                    pager.clear()
-                    sourceScope = null
-                    activePlaylistId = playlist?.id
-                    _state.value = MoviesState(isLoading = playlist != null)
-                    if (playlist == null) return@collectLatest
-                    coroutineScope {
-                        sourceScope = this
-                        pager.observeItems(this) { size ->
-                            val selection = _state.value
-                            contentRepository.observeMoviesWindow(playlist.id, selection.selectedCategory, selection.sortOption, size)
-                        }
-                        launch(Dispatchers.IO) { contentRepository.backfillMissingMovieArtwork(playlist.id) }
-                        combine(
-                            contentRepository.getMovieCategoryCounts(playlist.id).map { it.toList() },
-                            contentRepository.catalogAccessPolicy,
-                            contentRepository.observeCatalogRevision(playlist.id)
-                        ) { counts, policy, revision -> Triple(counts, policy, revision) }.distinctUntilChanged().collect { (entries, policy, _) ->
-                            val counts = entries.toMap()
-                            val retained = _state.value.movies.filter { policy.allows(it.categoryName) }
-                            _state.update { it.copy(
-                                categories = counts.keys.toList(), categoryCounts = counts,
-                                selectedCategory = it.selectedCategory?.takeIf(counts::containsKey),
-                                movies = retained
-                            ) }
-                            loadInitialPage(playlist.id, retained)
-                        }
-                    }
-                }
-        }
-    }
-
-    private fun loadInitialPage(playlistId: Long, retained: List<Movie> = emptyList()) {
-        val scope = sourceScope ?: return
-        val selection = _state.value
-        pager.reset(scope, retained) { offset, limit ->
-            contentRepository.getMoviesPage(playlistId, selection.selectedCategory, selection.sortOption, limit, offset)
-        }
-    }
-
-    fun selectCategory(category: String?) {
-        if (_state.value.selectedCategory == category) return
-        _state.update { it.copy(
-            selectedCategory = category, movies = emptyList(), isLoading = activePlaylistId != null,
-            isLoadingMore = false, canLoadMore = false, loadFailed = false, totalCount = 0
-        ) }
-        activePlaylistId?.let { loadInitialPage(it) }
-    }
-
-    fun selectSortOption(option: CatalogSortOption) {
-        if (_state.value.sortOption == option) return
-        _state.update { it.copy(
-            sortOption = option, movies = emptyList(), isLoading = activePlaylistId != null,
-            isLoadingMore = false, canLoadMore = false, loadFailed = false, totalCount = 0
-        ) }
-        activePlaylistId?.let { loadInitialPage(it) }
-    }
-
-    fun loadMore() = pager.append()
-    fun retryPage() = pager.retry()
-
-    fun repairArtwork(movieId: Long) {
-        viewModelScope.launch(Dispatchers.IO) { contentRepository.repairMovieArtwork(movieId) }
-    }
-
-    fun toggleFavorite(movie: Movie) {
-        val updatedFavorite = !movie.isFavorite
-        // The observed catalog window updates the pager after the database confirms the write.
-        viewModelScope.launch(Dispatchers.IO) {
-            contentRepository.toggleMovieFavorite(movie.id, updatedFavorite)
-        }
-    }
-}
 
 @Composable
 fun MoviesScreen(
