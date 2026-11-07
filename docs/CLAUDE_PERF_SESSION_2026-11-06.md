@@ -1,6 +1,6 @@
 # IdealPlayer — Gerçek cihaz performans oturumu (6 Kasım 2026)
 
-Durum: **5. tur tamamlandı (16:30–17:15)**. Kod değişiklikleri çalışma ağacına uygulandı, **commit edilmedi**.
+Durum: **6. tur tamamlandı (7 Kasım, 01:45–03:15)**. 1.–5. turlar commit edildi (`89e3e55`, `36c93e8`); 6. tur çalışma ağacında, **commit edilmedi**.
 Patch yedekleri: `build/claude-perf-2026-11-06.patch` (1. tur) + `build/claude-perf-2026-11-06-part2.patch` (2. tur, 1. turun üstüne) + `build/claude-perf-2026-11-06-part3.patch` (3. tur) + `build/claude-focus-2026-11-06.patch` (4. tur) + `build/claude-cast-trailer-2026-11-06.patch` (5. tur).
 
 ## Ortam
@@ -10,7 +10,7 @@ Patch yedekleri: `build/claude-perf-2026-11-06.patch` (1. tur) + `build/claude-p
 - Derleme: claude bulut kopyasında `assembleRelease` (R8), `-x lintVital*`, test anahtarıyla imzalı. Maven Central 429 verdiği için `~/.gradle/init.d/mirror.gradle` ile Google aynası (`maven-central.storage-download.googleapis.com`) + Robolectric için `robolectric.dependency.repo.url` kullanıldı.
 - Ölçüm: `dumpsys gfxinfo` (UI), `dumpsys SurfaceFlinger --latency 'SurfaceView[...](BLAST)#N'` (video kare boşlukları), `simpleperf record --app` (APK profileable) + R8 mapping ile isim çözme.
 - Adil karşılaştırma için her kurulumdan sonra `cmd package compile -f -m speed-profile com.idealplayer.app`.
-- Cihazdaki APK'lar: `build/claude-ip-base.apk` (oturum başındaki çalışma ağacı), `build/claude-ip-fix4.apk` (1. tur), `build/claude-ip-fix6.apk` (1.+2. tur), `build/claude-ip-fix8.apk` (1.–3. tur), `build/claude-ip-fix10.apk` (1.–4. tur), `build/claude-ip-fix15.apk` (1.–5. tur, güncel, TMDB anahtarlı). TV'de şu an kurulu olan: **fix15** (test imzalı `com.idealplayer.app`).
+- APK: ara test/teşhis APK'ları 7 Kasım'da silindi; yalnız `build/claude-ip-fix16.apk` (1.–6. tur, TMDB anahtarlı, test imzalı `com.idealplayer.app`) duruyor ve TV'de kurulu olan bu. Ekran görüntüleri ve TV logları da silindi.
 
 ## Bulunan kök nedenler ve yapılan düzeltmeler
 
@@ -108,6 +108,25 @@ TV'de doğrulandı (0000 Kilometre, #Etkileyici):
 - Not: Bölüm satırında gezinme (oyuncu şeridi olmayan dizide de) %25–42 / 36–44 ms; bu eskiden beri var, bu değişiklikle ilgili değil. İleride iyileştirilebilir.
 
 Önemli: Önceki turlardaki test APK'larında TMDB anahtarı yoktu (bulut kopyasında `local.properties` boş), metadata sadece veritabanındaki eski veriden geliyordu. 5. turda yalnız `TMDB_API_KEY` satırı ekrana yazdırılmadan bulut kopyasına alındı; geçici dosya boşaltıldı. Test sırasında yanlışlıkla 0000 Kilometre ~2 sn oynatıldı, bu yüzden detayda "Devam Et" görünüyor.
+
+## 6. tur (7 Kasım 2026) — "Önizlemeden tam ekrana geçince ses var, görüntü donuk" (fix16, commit edilmedi)
+Kullanıcı bildirimi: TRT 1 FHD, NOW FHD gibi kanallarda önizlemeden tam ekrana geçince ses çalıyor, görüntü donuyor. ADB bu turda `192.168.1.57:5555`.
+
+Ölçüm yöntemi: ekran görüntüsü video katmanını yakalayamıyor (korumalı yüzey, siyah çıkıyor). Bunun yerine `dumpsys SurfaceFlinger --latency` ile tam ekran video katmanına giden son karenin yaşı ve kare boşlukları ölçüldü.
+
+Bulgular:
+- Önizleme 3+ sn oturduktan sonra tam ekrana geçiş: 10/10 sorunsuz.
+- Kanal değiştirip hemen (≤0,6 sn) tam ekrana geçiş: 6–8 denemede 1'inde görüntü kalıcı donuk (8. saniyede son kare 7–8 sn eski), ses çalıyor.
+- Teşhis sürümleriyle (diag16–19: çözücü sayaçları, Media3 `EventLogger`, devir kararları) iki mekanizma görüldü:
+  1. **Amlogic çözücü kilitlenmesi (asıl neden):** Kesintisiz devirde, ağ hatası yokken, yeni yüzeye geçtikten ~0,7 sn sonra `c2.amlogic.avc.decoder` girdi almayı ve kare üretmeyi bırakıyor (`queuedInputBufferCount` ve `renderedOutputBufferCount` donuyor). Ses arabellekten çalmaya devam ediyor.
+  2. **Sağlayıcının tek bağlantı sınırı (tetikleyici):** Hızlı kanal değişiminde önceki oturum sunucuda henüz düşmediği için yeni kanalın istekleri HTTP 406 / 503 alıyor. Canlı yayınlar Auto ayarında HLS (m3u8) açılıyor; MPEG-TS'de de yeni bağlantı ~5 sn bekletilebiliyor. Bu kısım sağlayıcı tarafında, uygulamadan tamamen çözülemez.
+- Hipotez olarak elenenler: kare hızı eşleştirme (canlıda yalnız seamless), uygulama içi seek (motor seek çağrısı yok), liste gezintisinin bağlantı açması (önizleme yalnız OK ile başlıyor).
+
+Düzeltme: `VideoOutputWatchdog` (yeni) + `ExoPlayerEngine.observeVideoOutput`. Oynatma sürerken saat ilerliyor ama 1,5 sn yeni video karesi çıkmıyorsa, video izi kısa süre kapatılıp açılarak çözücü mevcut yüzeyde yeniden kuruluyor. Yüzey ya da yayın başına en fazla 2 deneme; geri saat sıçramasında ölçüm baştan başlıyor; 5 fps altı (radyo/sabit görüntü) izlenmiyor. Kurtarma bazen ~0,5 sn yeniden arabelleğe alıyor.
+
+Doğrulama (fix16, Auto/HLS, kanal değiştir + hemen tam ekran, 14 deneme): 9. saniyede kalıcı donma 0/14 (önce 6–8'de 1). 2 denemede 3,9–4,5 sn'lik geçici takılma, ardından kendiliğinden düzeldi. Birim testleri: `VideoOutputWatchdogTest` (6), tam paket 599/599.
+
+Açık kalanlar: kurtarma süresini kısaltmak (tespit eşiği / yeniden arabelleğe alma); 406/503 için sağlayıcı oturumu düşene kadar akıllı bekleme; TS/HLS tercihinin bu panelde etkisi.
 
 ## Yeniden kurulum notları (sonraki oturum için)
 - Cihaz VM'inde adb: `$HOME/platform-tools/adb` (oturuma özel, yeniden indir: dl.google.com platform-tools). Yardımcı fonksiyonlar `$HOME/t.sh` idi (oturuma özel): `golive`, `scroll`, `vstat`, `stress`.

@@ -70,6 +70,8 @@ class ExoPlayerEngine @Inject constructor(
     companion object {
         private const val PLAYBACK_CONFIRMATION_PROGRESS_MS = 750L
         private const val PLAYBACK_PROGRESS_POLL_INTERVAL_MS = 500L
+        private const val VIDEO_DECODER_RECREATE_GAP_MS = 150L
+        private const val MIN_WATCHED_VIDEO_FPS = 5f
         private const val BEHIND_LIVE_WINDOW_MAX_RECOVERIES = 3
         private const val BEHIND_LIVE_WINDOW_WINDOW_MS = 30_000L
     }
@@ -126,6 +128,7 @@ class ExoPlayerEngine @Inject constructor(
     private var hasAudioTrack = false
     private var unsupportedTrackError: String? = null
     private val audioOutputReadiness = AudioOutputReadiness()
+    private val videoOutputWatchdog = VideoOutputWatchdog()
     private var firstFrameRendered = false
     private var playbackConfirmationBaselinePositionMs = C.TIME_UNSET
     private var playbackProgressConfirmed = false
@@ -1071,6 +1074,8 @@ class ExoPlayerEngine @Inject constructor(
     private fun clearPlayerViewInternal() {
         val retiringView = playerView
         playerView = null
+        // A new surface gets its own recovery budget.
+        videoOutputWatchdog.reset()
         disposeSurfaceBinding()
         surfaceReady = false
         if (hasVideoTrack) {
@@ -1195,6 +1200,8 @@ class ExoPlayerEngine @Inject constructor(
             exoPlayer.playWhenReady = false
             stopProgressTracking()
         }
+
+        observeVideoOutput(exoPlayer)
 
         // Media3 moves to IDLE after onPlayerError and sends more state callbacks in the same batch.
         // Keep the failure visible to PlayerManager/UI until prepare/stop clears playerError.
@@ -1618,6 +1625,7 @@ class ExoPlayerEngine @Inject constructor(
 
     private fun resetPlaybackAttemptState() {
         unsupportedTrackError = null
+        videoOutputWatchdog.reset()
         val counters = player?.audioDecoderCounters
         counters?.ensureUpdated()
         audioOutputReadiness.reset(
@@ -1639,6 +1647,58 @@ class ExoPlayerEngine @Inject constructor(
             videoQualityMode = preferredVideoQualityMode,
             isSurfaceReady = surfaceReady
         )
+    }
+
+    /**
+     * "Sound plays, picture frozen": the clock advances but the video decoder stops releasing
+     * frames, typically right after the stream moved to a new (full-screen) surface. Re-create
+     * the video codec on the current surface. Media3 may re-buffer briefly (~0.5 s on the test
+     * TV), which is far better than a picture that stays frozen until the next zap.
+     */
+    private fun observeVideoOutput(exoPlayer: ExoPlayer) {
+        val counters = exoPlayer.videoDecoderCounters
+        counters?.ensureUpdated()
+        // Still-image video tracks (radio streams) legitimately render less than 5 fps.
+        val frameRate = exoPlayer.videoFormat?.frameRate ?: -1f
+        val stillImageTrack = frameRate > 0f && frameRate < MIN_WATCHED_VIDEO_FPS
+        val watching = hasVideoTrack && surfaceReady && exoPlayer.isPlaying &&
+            exoPlayer.playerError == null && !stillImageTrack
+        val stalled = videoOutputWatchdog.observe(
+            rendered = counters?.renderedOutputBufferCount ?: 0,
+            positionMs = exoPlayer.currentPosition,
+            watching = watching,
+            nowMs = android.os.SystemClock.elapsedRealtime(),
+            decoder = counters
+        )
+        if (!stalled) return
+        val format = exoPlayer.videoFormat
+        Timber.w(
+            "Video output stalled while playing; re-creating video decoder (attempt %d): rendered=%d dropped=%d skipped=%d format=%s %dx%d@%s",
+            videoOutputWatchdog.recoveries,
+            counters?.renderedOutputBufferCount ?: -1,
+            counters?.droppedBufferCount ?: -1,
+            counters?.skippedOutputBufferCount ?: -1,
+            format?.sampleMimeType,
+            format?.width ?: -1,
+            format?.height ?: -1,
+            format?.frameRate
+        )
+        recreateVideoDecoder(exoPlayer)
+    }
+
+    private fun recreateVideoDecoder(exoPlayer: ExoPlayer) {
+        val params = exoPlayer.trackSelectionParameters
+        if (C.TRACK_TYPE_VIDEO in params.disabledTrackTypes) return
+        exoPlayer.trackSelectionParameters = params.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+            .build()
+        mainScope.launch {
+            delay(VIDEO_DECODER_RECREATE_GAP_MS)
+            if (player !== exoPlayer) return@launch
+            exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false)
+                .build()
+        }
     }
 
     private fun startProgressTracking() {
