@@ -32,3 +32,9 @@ adb_logcat_full.txt
 
 # Local Netlify folder
 .netlify
+
+# Vendored native Maven artifacts are downloaded by scripts/fetch_native_artifacts.sh
+/third_party/maven/
+
+# Local session notes, audits and device captures (kept out of the public tree)
+/docs/archive/

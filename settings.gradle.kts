@@ -31,18 +31,27 @@ dependencyResolutionManagement {
 
 // Keep local and CI builds on the native bytes exercised by the compatibility matrix.
 // A missing or modified vendored artifact must not fall back to an upstream version.
-val nativeArtifactPrefix = "third_party/maven/org/videolan/android/libvlc-all/" +
-    "3.7.2-idealplayer-remediation.8/libvlc-all-3.7.2-idealplayer-remediation.8"
-mapOf(
-    "aar" to "9028ee526d11d132b5e77e1d7abe3a696d04d3dd4eba16fb8965820a5b316d13",
-    "pom" to "908675d62c35ccdacef29e9a6532c581202af4aa90d87f2eeb66efc78629cd0f"
-).forEach { (extension, expected) ->
-    val bytes = providers.fileContents(layout.settingsDirectory.file("$nativeArtifactPrefix.$extension"))
-        .asBytes.get()
-    val actual = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
-        .joinToString("") { "%02x".format(it) }
-    check(actual == expected) { "Native artifact checksum mismatch: $nativeArtifactPrefix.$extension" }
-}
+// gradle/native-artifacts.sha256 is the single source of truth shared with
+// scripts/fetch_native_artifacts.sh, which downloads missing artifacts.
+providers.fileContents(layout.settingsDirectory.file("gradle/native-artifacts.sha256"))
+    .asText.get()
+    .lineSequence()
+    .map(String::trim)
+    .filter { it.isNotEmpty() && !it.startsWith("#") }
+    .forEach { line ->
+        val (expected, path) = line.split(Regex("\\s+"), limit = 2)
+        val bytes = providers.fileContents(layout.settingsDirectory.file(path)).asBytes.orNull
+            ?: error(
+                "Missing vendored native artifact: $path\n" +
+                    "Run `bash scripts/fetch_native_artifacts.sh` to download and verify it."
+            )
+        val actual = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+        check(actual == expected) {
+            "Native artifact checksum mismatch: $path\n" +
+                "Delete it and run `bash scripts/fetch_native_artifacts.sh` again."
+        }
+    }
 
 rootProject.name = "IdealPlayer"
 include(":app")

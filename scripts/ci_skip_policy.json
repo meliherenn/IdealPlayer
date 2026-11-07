@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "profiles": {
+    "tv-smoke": {
+      "device_family": "tv",
+      "allowed_skips": {
+        "com.idealplayer.app.MobileWindowRuntimeTest#mobileActivitySurvivesPortraitAndLandscapeWithoutTvLock": "Mobile orientation journey; exercised by the mobile matrix.",
+        "com.idealplayer.app.ui.ScreenReaderRuntimeTest#phoneTalkBackTraversesWelcomeAndDialogUsingTouchGestures": "Phone TalkBack requires a dedicated accessibility run; ordinary smoke does not certify it.",
+        "com.idealplayer.app.ui.TvScreenReaderRuntimeTest#tvReaderTraversesPlaylistDialogWithDpadAndRestoresAccessibilityFocus": "Requires the dedicated input-filter instrumentation command; ordinary smoke does not certify TV TalkBack."
+      }
+    },
+    "mobile-smoke": {
+      "device_family": "mobile",
+      "allowed_skips": {
+        "com.idealplayer.app.ui.components.TvDrawerFocusTest#rightDpadMovesFromDrawerToContentWithoutEscapingTheActivity": "TV-specific drawer focus; exercised by the TV matrix.",
+        "com.idealplayer.app.ui.components.TvDrawerFocusTest#verticalDpadTraversesOffscreenDrawerItemsWithoutDetachedRequesterCrash": "TV-specific drawer focus; exercised by the TV matrix.",
+        "com.idealplayer.app.ui.components.TvDrawerFocusTest#selectedOffscreenDrawerRouteIsScrolledBeforeProgrammaticFocus": "TV-specific drawer focus; exercised by the TV matrix.",
+        "com.idealplayer.app.ui.ScreenReaderRuntimeTest#phoneTalkBackTraversesWelcomeAndDialogUsingTouchGestures": "Requires the dedicated input-filter instrumentation command; ordinary smoke does not certify phone TalkBack.",
+        "com.idealplayer.app.ui.TvScreenReaderRuntimeTest#tvReaderTraversesPlaylistDialogWithDpadAndRestoresAccessibilityFocus": "TV screen-reader journey; requires a dedicated TV accessibility run."
+      }
+    }
+  }
+}

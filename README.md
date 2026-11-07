@@ -12,7 +12,7 @@ M3U/M3U8 and Xtream input, XMLTV EPG support, Media3 playback, and LibVLC fallba
 The repository does not bundle channels, playlists, provider directories, stream URLs, accounts, or
 copyrighted media. Users are responsible for supplying content they are authorized to access.
 
-Current app version: `1.2.8` (`versionCode` 42). Android configuration: min SDK 26, compile/target
+Current app version: `1.2.10` (`versionCode` 44). Android configuration: min SDK 26, compile/target
 SDK 36, Java 17.
 
 ## Features
@@ -91,6 +91,16 @@ At minimum, set:
 sdk.dir=/absolute/path/to/Android/Sdk
 ```
 
+The LibVLC fallback engine is a patched, checksum-pinned build that is too large for git history.
+Download and verify it once after cloning (Gradle refuses to configure without it):
+
+```bash
+bash scripts/fetch_native_artifacts.sh
+```
+
+The script reads `gradle/native-artifacts.sha256`, the same list Gradle verifies, and downloads
+from the project's GitHub Release unless `IDEALPLAYER_NATIVE_ARTIFACT_BASE_URL` points elsewhere.
+
 `TMDB_API_KEY` is optional. It is compiled into the APK and must not be treated as a server-side
 secret; use a backend proxy if the key needs stronger protection.
 
@@ -162,8 +172,8 @@ the authenticated protocol is eventually enabled.
   port; Xtream network exceptions are not printed with credential-bearing request data.
 - Cleartext HTTP is intentionally permitted for user-supplied legacy IPTV endpoints. HTTPS should
   be preferred; the app cannot safely restrict unknown user domains in a static network policy.
-- Room migrations 1 through 8 are registered and schema 8 is exported. There is no destructive
-  migration fallback.
+- Room migrations are registered for every schema version and each schema is exported under
+  `app/schemas`. There is no destructive migration fallback.
 
 See [PRIVACY.md](PRIVACY.md) before publishing a store listing or hosting optional integrations.
 
