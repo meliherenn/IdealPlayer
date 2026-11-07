@@ -1,6 +1,7 @@
 package com.idealplayer.app.data.repository
 
 import com.idealplayer.app.core.catchup.CatchupUrlResolver
+import com.idealplayer.app.core.catchup.CatchupZoneProvider
 import com.idealplayer.app.core.common.rethrowIfCancellation
 import com.idealplayer.app.core.database.*
 import com.idealplayer.app.core.model.CatchupWindow
@@ -24,7 +25,8 @@ class PlaybackSourceResolver @Inject constructor(
     private val playlists: PlaylistDao,
     private val codec: SecretEnvelopeCodec,
     private val access: ContentAccessRepository,
-    private val catchup: CatchupUrlResolver
+    private val catchup: CatchupUrlResolver,
+    private val catchupZones: CatchupZoneProvider
 ) {
     suspend fun resolve(
         contentId: Long, contentType: ContentType, window: CatchupWindow? = null
@@ -42,7 +44,8 @@ class PlaybackSourceResolver @Inject constructor(
                         catchup.resolve(channel, window.startTimeMs, window.durationMinutes,
                             serverUrl = playlist.serverUrl.takeIf { xtream }.orEmpty(),
                             username = playlist.username.takeIf { xtream }.orEmpty(),
-                            password = playlist.password.takeIf { xtream }.orEmpty()) ?: return@let null
+                            password = playlist.password.takeIf { xtream }.orEmpty(),
+                            zone = catchupZones.zoneFor(playlist.id)) ?: return@let null
                     }
                     ResolvedPlaybackSource(url, channel.name, channel.groupTitle)
                 }

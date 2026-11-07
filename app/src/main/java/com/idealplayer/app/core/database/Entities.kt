@@ -48,7 +48,9 @@ data class ChannelEntity(
     val isFavorite: Boolean = false,
     val lastWatched: Long = 0,
     val sortOrder: Int = 0,
-    val isOnline: Boolean = true  // false = dead stream (health check failed)
+    val isOnline: Boolean = true,  // false = dead stream (health check failed)
+    /** Accent/case-folded name for SQL search; derived from [name] (see StringUtils.searchKey). */
+    @ColumnInfo(defaultValue = "''") val searchKey: String = com.idealplayer.app.core.common.StringUtils.searchKey(name)
 )
 
 @Entity(
@@ -91,7 +93,8 @@ data class MovieEntity(
     val lastWatched: Long = 0,
     val totalDuration: Long = 0,
     val addedAt: Long = 0,
-    val sourceOrder: Int = 0
+    val sourceOrder: Int = 0,
+    @ColumnInfo(defaultValue = "''") val searchKey: String = com.idealplayer.app.core.common.StringUtils.searchKey(name)
 )
 
 @Entity(
@@ -132,7 +135,8 @@ data class SeriesEntity(
     val episodeCount: Int = 0,
     @ColumnInfo(defaultValue = "0") val episodesRefreshedAt: Long = 0,
     val addedAt: Long = 0,
-    val sourceOrder: Int = 0
+    val sourceOrder: Int = 0,
+    @ColumnInfo(defaultValue = "''") val searchKey: String = com.idealplayer.app.core.common.StringUtils.searchKey(name)
 )
 
 @Entity(
@@ -274,3 +278,52 @@ data class MetadataCacheEntity(
     @ColumnInfo(defaultValue = "")
     val castProfiles: String = ""
 )
+
+/** Provider account state reported by Xtream `player_api.php` (user_info/server_info). */
+@Entity(
+    tableName = "provider_accounts",
+    foreignKeys = [ForeignKey(
+        entity = PlaylistEntity::class, parentColumns = ["id"], childColumns = ["playlistId"],
+        onDelete = ForeignKey.CASCADE
+    )]
+)
+data class ProviderAccountEntity(
+    @PrimaryKey val playlistId: Long,
+    val status: String = "",
+    /** Epoch millis; [EXPIRY_UNKNOWN] when not reported, [EXPIRY_NEVER] for unlimited accounts. */
+    val expiresAt: Long = EXPIRY_UNKNOWN,
+    val isTrial: Boolean = false,
+    /** -1 when the provider did not report the value. */
+    val activeConnections: Int = -1,
+    val maxConnections: Int = -1,
+    /** IANA zone from server_info.timezone, e.g. "Europe/Istanbul"; blank when unknown. */
+    val serverTimezone: String = "",
+    val checkedAt: Long = 0
+) {
+    companion object {
+        const val EXPIRY_UNKNOWN = 0L
+        const val EXPIRY_NEVER = -1L
+    }
+}
+
+/** User's per-playlist category visibility and order, keyed by a normalized category name. */
+@Entity(
+    tableName = "category_preferences",
+    primaryKeys = ["playlistId", "contentType", "categoryKey"],
+    foreignKeys = [ForeignKey(
+        entity = PlaylistEntity::class, parentColumns = ["id"], childColumns = ["playlistId"],
+        onDelete = ForeignKey.CASCADE
+    )]
+)
+data class CategoryPreferenceEntity(
+    val playlistId: Long,
+    val contentType: String,
+    val categoryKey: String,
+    val hidden: Boolean = false,
+    /** Explicit order; [NO_POSITION] keeps the provider order after positioned categories. */
+    val position: Int = NO_POSITION
+) {
+    companion object {
+        const val NO_POSITION = -1
+    }
+}

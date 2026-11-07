@@ -19,6 +19,10 @@ SDK 36, Java 17.
 
 - User-provided M3U/M3U8 URLs, local playlist documents, and Xtream credentials.
 - Live channels, movies, series, favorites, watch history, search, and continue watching.
+- Accent- and Turkish-case-insensitive search (stored folded search keys, so "turk" finds "TÜRK").
+- Per-playlist category hiding and ordering for Live TV, movies and series.
+- Xtream account panel (status, expiry, active/allowed connections, server time zone) with an
+  expiry notice, and a configurable catch-up time base (UTC, provider zone or manual offset).
 - Mobile/TV timeline guide, XMLTV parsing, EPG channel matching, catch-up routing, and network-constrained synchronization.
 - Bounded movie-poster recovery from Xtream VOD metadata and optional TMDB enrichment.
 - Media3/ExoPlayer primary engine with automatic LibVLC recovery and privacy-safe per-stream engine profiles.

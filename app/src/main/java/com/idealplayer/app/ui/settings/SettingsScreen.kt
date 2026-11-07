@@ -51,8 +51,14 @@ import com.idealplayer.app.core.player.LiveLatencyMode
 import com.idealplayer.app.core.player.LiveStreamFormat
 import com.idealplayer.app.core.player.PlayerManager
 import com.idealplayer.app.core.player.VideoQualityMode
+import com.idealplayer.app.core.catchup.CatchupTimeMode
+import com.idealplayer.app.core.database.ProviderAccountEntity
+import com.idealplayer.app.core.model.ContentType
+import com.idealplayer.app.data.repository.CategoryEditorEntry
+import com.idealplayer.app.data.repository.CategoryPreferenceRepository
 import com.idealplayer.app.data.repository.ContentRepository
 import com.idealplayer.app.data.repository.PlaylistRepository
+import com.idealplayer.app.data.repository.ProviderAccountRepository
 import com.idealplayer.app.ui.components.*
 import com.idealplayer.app.ui.components.a2.A2ActionButton
 import com.idealplayer.app.ui.components.a2.A2ActionVariant
@@ -68,6 +74,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 private const val PRIVACY_POLICY_URL = "https://idealplayer.netlify.app/privacy"
+private const val ACCOUNT_REFRESH_MAX_AGE_MS = 15 * 60_000L
 
 data class CatalogRefreshUiState(
     val isRefreshing: Boolean = false,
@@ -80,11 +87,14 @@ data class CatalogRefreshUiState(
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 @HiltViewModel
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class SettingsViewModel @Inject constructor(
     private val settingsDataStore: SettingsDataStore,
     private val playlistRepository: PlaylistRepository,
     private val contentRepository: ContentRepository,
-    private val playerManager: PlayerManager
+    private val playerManager: PlayerManager,
+    private val providerAccounts: ProviderAccountRepository,
+    private val categoryPreferences: CategoryPreferenceRepository
 ) : ViewModel() {
     val settings: StateFlow<AppSettings> = settingsDataStore.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
@@ -92,6 +102,83 @@ class SettingsViewModel @Inject constructor(
 
     val activePlaylist = playlistRepository.getActivePlaylistSummary()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    /** Stored Xtream account state for the active playlist; null for M3U sources. */
+    val providerAccount: StateFlow<ProviderAccountEntity?> = activePlaylist
+        .flatMapLatest { playlist ->
+            if (playlist?.type == com.idealplayer.app.core.model.PlaylistType.XTREAM_CODES) {
+                providerAccounts.observe(playlist.id)
+            } else {
+                flowOf(null)
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private val _accountRefreshFailed = MutableStateFlow(false)
+    val accountRefreshFailed: StateFlow<Boolean> = _accountRefreshFailed.asStateFlow()
+
+    init {
+        // Keep connection counts and expiry fresh while settings are open, without polling.
+        viewModelScope.launch {
+            activePlaylist.map { it?.takeIf { p -> p.type == com.idealplayer.app.core.model.PlaylistType.XTREAM_CODES }?.id }
+                .distinctUntilChanged()
+                .collectLatest { id -> if (id != null) refreshAccount(id, ACCOUNT_REFRESH_MAX_AGE_MS) }
+        }
+    }
+
+    fun refreshAccount() {
+        val id = activePlaylist.value?.id ?: return
+        viewModelScope.launch { refreshAccount(id, maxAgeMs = 0L) }
+    }
+
+    private suspend fun refreshAccount(playlistId: Long, maxAgeMs: Long) {
+        _accountRefreshFailed.value = !providerAccounts.refresh(playlistId, maxAgeMs)
+    }
+
+    fun updateCatchupTimeMode(mode: CatchupTimeMode) = viewModelScope.launch {
+        settingsDataStore.updateCatchupTimeMode(mode.name)
+    }
+
+    fun updateCatchupOffsetMinutes(minutes: Int) = viewModelScope.launch {
+        settingsDataStore.updateCatchupOffsetMinutes(minutes)
+    }
+
+    // ── Category editor ──
+    private val _categoryEditorType = MutableStateFlow<ContentType?>(null)
+    val categoryEditorType: StateFlow<ContentType?> = _categoryEditorType.asStateFlow()
+    val categoryEditorEntries: StateFlow<List<CategoryEditorEntry>> =
+        combine(activePlaylist, _categoryEditorType) { playlist, type -> playlist?.id to type }
+            .flatMapLatest { (playlistId, type) ->
+                if (playlistId == null || type == null) flowOf(emptyList())
+                else contentRepository.observeCategoryEditorEntries(playlistId, type)
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun openCategoryEditor(type: ContentType = ContentType.LIVE) { _categoryEditorType.value = type }
+    fun closeCategoryEditor() { _categoryEditorType.value = null }
+
+    fun setCategoryHidden(name: String, hidden: Boolean) {
+        val playlistId = activePlaylist.value?.id ?: return
+        val type = _categoryEditorType.value ?: return
+        viewModelScope.launch { categoryPreferences.setHidden(playlistId, type, name, hidden) }
+    }
+
+    fun moveCategory(name: String, delta: Int) {
+        val playlistId = activePlaylist.value?.id ?: return
+        val type = _categoryEditorType.value ?: return
+        val names = categoryEditorEntries.value.map(CategoryEditorEntry::name).toMutableList()
+        val from = names.indexOf(name)
+        val to = from + delta
+        if (from < 0 || to !in names.indices) return
+        names.add(to, names.removeAt(from))
+        viewModelScope.launch { categoryPreferences.saveOrder(playlistId, type, names) }
+    }
+
+    fun resetCategories() {
+        val playlistId = activePlaylist.value?.id ?: return
+        val type = _categoryEditorType.value ?: return
+        viewModelScope.launch { categoryPreferences.reset(playlistId, type) }
+    }
 
     private val _catalogRefresh = MutableStateFlow(CatalogRefreshUiState())
     val catalogRefresh: StateFlow<CatalogRefreshUiState> = _catalogRefresh.asStateFlow()
@@ -172,6 +259,9 @@ class SettingsViewModel @Inject constructor(
                 val result = playlistRepository.syncPlaylist(active.id)
                 if (result is com.idealplayer.app.core.common.Resource.Error) {
                     _catalogRefresh.update { it.copy(failed = true) }
+                }
+                if (active.type == com.idealplayer.app.core.model.PlaylistType.XTREAM_CODES) {
+                    refreshAccount(active.id, maxAgeMs = 0L)
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -267,6 +357,12 @@ private fun SettingsContent(
     val scrollState = rememberScrollState()
     val activePlaylist by viewModel.activePlaylist.collectAsStateWithLifecycle()
     val catalogRefresh by viewModel.catalogRefresh.collectAsStateWithLifecycle()
+    val providerAccount by viewModel.providerAccount.collectAsStateWithLifecycle()
+    val accountRefreshFailed by viewModel.accountRefreshFailed.collectAsStateWithLifecycle()
+    val categoryEditorType by viewModel.categoryEditorType.collectAsStateWithLifecycle()
+    val categoryEditorEntries by viewModel.categoryEditorEntries.collectAsStateWithLifecycle()
+    val categoryEditorFocusRequester = remember { FocusRequester() }
+    var wasCategoryEditorVisible by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
     var showClearHistoryDialog by remember { mutableStateOf(false) }
     val initialFocusRequester = remember { FocusRequester() }
@@ -541,6 +637,40 @@ private fun SettingsContent(
                 }
             )
 
+            val catchupModes = listOf(
+                CatchupTimeMode.UTC to stringResource(R.string.catchup_time_utc),
+                CatchupTimeMode.SERVER to stringResource(R.string.catchup_time_server),
+                CatchupTimeMode.MANUAL to stringResource(R.string.catchup_time_manual)
+            )
+            val catchupMode = CatchupTimeMode.from(settings.catchupTimeMode)
+            SettingsDropdown(
+                label = stringResource(R.string.setting_catchup_time),
+                value = catchupModes.first { it.first == catchupMode }.second,
+                options = catchupModes.map { it.second },
+                isTv = isTv,
+                onSelect = { label ->
+                    catchupModes.firstOrNull { it.second == label }?.first?.let(viewModel::updateCatchupTimeMode)
+                }
+            )
+            if (catchupMode == CatchupTimeMode.MANUAL) {
+                val offsets = CATCHUP_OFFSET_CHOICES_MINUTES.map { it to formatUtcOffset(it) }
+                SettingsDropdown(
+                    label = stringResource(R.string.setting_catchup_offset),
+                    value = formatUtcOffset(settings.catchupOffsetMinutes),
+                    options = offsets.map { it.second },
+                    isTv = isTv,
+                    onSelect = { label ->
+                        offsets.firstOrNull { it.second == label }?.first?.let(viewModel::updateCatchupOffsetMinutes)
+                    }
+                )
+            }
+            Text(
+                stringResource(R.string.setting_catchup_time_description),
+                style = MaterialTheme.typography.bodySmall,
+                color = IdealPlayerColors.TextTertiary,
+                modifier = Modifier.padding(horizontal = A2Spacing.sm, vertical = A2Spacing.xs)
+            )
+
             SettingsSwitch(
                 label = stringResource(R.string.settings_live_reconnect),
                 checked = settings.liveReconnectOnFailure,
@@ -558,6 +688,31 @@ private fun SettingsContent(
                 checked = settings.startFullscreenLive,
                 isTv = isTv,
                 onCheckedChange = { viewModel.updateStartFullscreen(it) }
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // ══════════════════════════════════════════════
+        // CATEGORIES (hide / reorder)
+        // ══════════════════════════════════════════════
+        SettingsSection(
+            icon = Icons.Filled.Category,
+            title = stringResource(R.string.settings_categories_title),
+            isTv = isTv
+        ) {
+            Text(
+                stringResource(R.string.settings_categories_description),
+                style = MaterialTheme.typography.bodySmall,
+                color = IdealPlayerColors.TextTertiary,
+                modifier = Modifier.padding(horizontal = A2Spacing.sm, vertical = A2Spacing.xs)
+            )
+            SettingsActionButton(
+                icon = Icons.Filled.Reorder,
+                label = stringResource(R.string.settings_categories_edit),
+                isTv = isTv,
+                focusRequester = if (isTv) categoryEditorFocusRequester else null,
+                onClick = { viewModel.openCategoryEditor() }
             )
         }
 
@@ -613,6 +768,17 @@ private fun SettingsContent(
                         )
                     }
                 }
+                HorizontalDivider(color = IdealPlayerColors.DividerColor, modifier = Modifier.padding(vertical = 4.dp))
+            }
+
+            providerAccount?.let { account ->
+                ProviderAccountPanel(account = account, refreshFailed = accountRefreshFailed)
+                SettingsActionButton(
+                    icon = Icons.Filled.ManageAccounts,
+                    label = stringResource(R.string.account_refresh),
+                    isTv = isTv,
+                    onClick = { viewModel.refreshAccount() }
+                )
                 HorizontalDivider(color = IdealPlayerColors.DividerColor, modifier = Modifier.padding(vertical = 4.dp))
             }
 
@@ -738,6 +904,29 @@ private fun SettingsContent(
             viewModel.clearWatchHistory()
         }
     )
+
+    categoryEditorType?.let { type ->
+        CategoryEditorDialog(
+            isTv = isTv,
+            type = type,
+            entries = categoryEditorEntries,
+            onSelectType = viewModel::openCategoryEditor,
+            onToggleHidden = viewModel::setCategoryHidden,
+            onMove = viewModel::moveCategory,
+            onReset = viewModel::resetCategories,
+            onDismiss = viewModel::closeCategoryEditor
+        )
+    }
+    LaunchedEffect(isTv, categoryEditorType) {
+        if (!isTv) return@LaunchedEffect
+        if (categoryEditorType != null) {
+            wasCategoryEditorVisible = true
+        } else if (wasCategoryEditorVisible) {
+            withFrameNanos { }
+            runCatching { categoryEditorFocusRequester.requestFocus() }
+            wasCategoryEditorVisible = false
+        }
+    }
 
     if (catalogRefresh.isRefreshing) {
         CatalogSyncDialog(

@@ -191,7 +191,8 @@ class IdealPlayerDatabaseMigrationTest {
                 IdealPlayerDatabase.MIGRATION_7_8,
                 IdealPlayerDatabase.MIGRATION_8_9,
                 IdealPlayerDatabase.MIGRATION_9_10,
-                IdealPlayerDatabase.MIGRATION_10_11
+                IdealPlayerDatabase.MIGRATION_10_11,
+                IdealPlayerDatabase.MIGRATION_11_12
             )
             .allowMainThreadQueries()
             .build()

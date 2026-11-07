@@ -62,6 +62,18 @@ fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val expiryNotice by viewModel.expiryNotice.collectAsStateWithLifecycle()
+    val noticeContext = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(expiryNotice) {
+        val daysLeft = expiryNotice ?: return@LaunchedEffect
+        val message = if (daysLeft <= 0L) {
+            noticeContext.getString(R.string.account_expired_warning)
+        } else {
+            noticeContext.getString(R.string.account_expiry_warning, daysLeft.toInt())
+        }
+        android.widget.Toast.makeText(noticeContext, message, android.widget.Toast.LENGTH_LONG).show()
+        viewModel.consumeExpiryNotice()
+    }
 
     if (isTv) {
         IdealPlayerDrawer(

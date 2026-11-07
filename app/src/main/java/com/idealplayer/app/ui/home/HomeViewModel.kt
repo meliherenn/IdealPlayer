@@ -6,6 +6,9 @@ import com.idealplayer.app.core.model.*
 import com.idealplayer.app.core.datastore.SettingsDataStore
 import com.idealplayer.app.data.repository.ContentRepository
 import com.idealplayer.app.data.repository.PlaylistRepository
+import com.idealplayer.app.data.repository.ProviderAccountRepository
+import com.idealplayer.app.ui.settings.ACCOUNT_EXPIRY_WARNING_DAYS
+import com.idealplayer.app.ui.settings.accountDaysLeft
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.Dispatchers
@@ -31,13 +34,30 @@ data class HomeState(
 class HomeViewModel @Inject constructor(
     private val playlistRepository: PlaylistRepository,
     private val contentRepository: ContentRepository,
-    private val settingsDataStore: SettingsDataStore
+    private val settingsDataStore: SettingsDataStore,
+    private val providerAccounts: ProviderAccountRepository
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(HomeState())
     val state: StateFlow<HomeState> = _state.asStateFlow()
 
+    /** Days left (0 = expired) for a one-time subscription notice, or null. */
+    private val _expiryNotice = MutableStateFlow<Long?>(null)
+    val expiryNotice: StateFlow<Long?> = _expiryNotice.asStateFlow()
+
+    fun consumeExpiryNotice() { _expiryNotice.value = null }
+
     init {
+        viewModelScope.launch {
+            playlistRepository.getActivePlaylistSummary().map { it?.takeIf { p -> p.type == PlaylistType.XTREAM_CODES }?.id }
+                .distinctUntilChanged()
+                .collectLatest { playlistId ->
+                    if (playlistId == null || !expiryNoticeShown.add(playlistId)) return@collectLatest
+                    providerAccounts.refresh(playlistId, maxAgeMs = ACCOUNT_REFRESH_MAX_AGE_MS)
+                    val daysLeft = providerAccounts.get(playlistId)?.expiresAt?.let { accountDaysLeft(it) }
+                    if (daysLeft != null && daysLeft <= ACCOUNT_EXPIRY_WARNING_DAYS) _expiryNotice.value = daysLeft
+                }
+        }
         viewModelScope.launch {
             playlistRepository.getActivePlaylistSummary().distinctUntilChangedBy { it?.id to it?.sourceRevision }.collectLatest { playlist ->
                 _state.value = HomeState(playlist = playlist, isLoading = playlist != null)
@@ -110,3 +130,8 @@ class HomeViewModel @Inject constructor(
         }
     }
 }
+
+private const val ACCOUNT_REFRESH_MAX_AGE_MS = 6 * 60 * 60_000L
+
+/** One notice per playlist per process; the settings screen always shows the state. */
+private val expiryNoticeShown: MutableSet<Long> = java.util.concurrent.ConcurrentHashMap.newKeySet()

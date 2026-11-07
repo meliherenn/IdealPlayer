@@ -86,4 +86,4 @@ internal const val MOVIE_GRID_COLUMNS = MOVIE_CATALOG_COLUMNS_PREFIX + "'' AS pl
 /** Series grids never render plot/cast/director; blank literals avoid reading those text columns. */
 internal const val SERIES_GRID_COLUMNS = "id, playlistId, seriesId, name, posterUrl, backdropUrl, genre, " +
     "'' AS plot, '' AS `cast`, '' AS director, releaseDate, year, rating, imdbId, tmdbId, categoryId, categoryName, " +
-    "isFavorite, lastWatchedEpisodeId, seasonCount, episodeCount, episodesRefreshedAt, addedAt, sourceOrder"
+    "isFavorite, lastWatchedEpisodeId, seasonCount, episodeCount, episodesRefreshedAt, addedAt, sourceOrder, searchKey"

@@ -56,6 +56,10 @@ data class AppSettings(
     // Live TV
     val liveLatencyMode: String = "BALANCED",
     val preferredLiveStreamFormat: String = "AUTO",
+    /** How catch-up start times are written into provider URLs (see CatchupTimeMode). */
+    val catchupTimeMode: String = "UTC",
+    /** Manual offset from UTC in minutes, used when [catchupTimeMode] is MANUAL. */
+    val catchupOffsetMinutes: Int = 0,
     val liveReconnectOnFailure: Boolean = true,
     val rememberLastChannel: Boolean = true,
     val startFullscreenLive: Boolean = true,
@@ -119,6 +123,8 @@ class SettingsDataStore @Inject constructor(
         // Live TV
         val LIVE_LATENCY_MODE = stringPreferencesKey("live_latency_mode")
         val PREFERRED_LIVE_STREAM_FORMAT = stringPreferencesKey("preferred_live_stream_format")
+        val CATCHUP_TIME_MODE = stringPreferencesKey("catchup_time_mode")
+        val CATCHUP_OFFSET_MINUTES = intPreferencesKey("catchup_offset_minutes")
         val LIVE_RECONNECT = booleanPreferencesKey("live_reconnect_on_failure")
         val REMEMBER_LAST_CHANNEL = booleanPreferencesKey("remember_last_channel")
         val START_FULLSCREEN_LIVE = booleanPreferencesKey("start_fullscreen_live")
@@ -180,6 +186,8 @@ class SettingsDataStore @Inject constructor(
 
             liveLatencyMode = prefs[Keys.LIVE_LATENCY_MODE] ?: "BALANCED",
             preferredLiveStreamFormat = prefs[Keys.PREFERRED_LIVE_STREAM_FORMAT] ?: "AUTO",
+            catchupTimeMode = prefs[Keys.CATCHUP_TIME_MODE] ?: "UTC",
+            catchupOffsetMinutes = prefs[Keys.CATCHUP_OFFSET_MINUTES] ?: 0,
             liveReconnectOnFailure = prefs[Keys.LIVE_RECONNECT] ?: true,
             rememberLastChannel = prefs[Keys.REMEMBER_LAST_CHANNEL] ?: true,
             startFullscreenLive = prefs[Keys.START_FULLSCREEN_LIVE] ?: true,
@@ -242,6 +250,10 @@ class SettingsDataStore @Inject constructor(
     // ━━━━━━ Live TV ━━━━━━
     suspend fun updateLiveLatencyMode(mode: String) { store.edit { it[Keys.LIVE_LATENCY_MODE] = mode } }
     suspend fun updatePreferredLiveStreamFormat(format: String) { store.edit { it[Keys.PREFERRED_LIVE_STREAM_FORMAT] = format } }
+    suspend fun updateCatchupTimeMode(mode: String) { store.edit { it[Keys.CATCHUP_TIME_MODE] = mode } }
+    suspend fun updateCatchupOffsetMinutes(minutes: Int) {
+        store.edit { it[Keys.CATCHUP_OFFSET_MINUTES] = minutes.coerceIn(-12 * 60, 14 * 60) }
+    }
     suspend fun updateLiveReconnect(enabled: Boolean) { store.edit { it[Keys.LIVE_RECONNECT] = enabled } }
     suspend fun updateRememberLastChannel(enabled: Boolean) { store.edit { it[Keys.REMEMBER_LAST_CHANNEL] = enabled } }
     suspend fun updateStartFullscreenLive(enabled: Boolean) { store.edit { it[Keys.START_FULLSCREEN_LIVE] = enabled } }

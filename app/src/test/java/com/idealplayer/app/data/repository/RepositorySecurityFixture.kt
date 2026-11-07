@@ -36,13 +36,15 @@ internal class RepositorySecurityFixture(recordSecrets: Boolean = true) : AutoCl
     val access = ContentAccessRepository(parental, database.channelDao(), database.movieDao(), database.seriesDao(), database.episodeDao(), database)
     val xtream = mockk<XtreamClient>(relaxed = true)
     val content = ContentRepository(database.channelDao(), database.movieDao(), database.seriesDao(), database.episodeDao(),
-        database.watchHistoryDao(), database.favoriteDao(), database.playlistDao(), xtream, mockk(relaxed = true), codec, access, database)
+        database.watchHistoryDao(), database.favoriteDao(), database.playlistDao(), xtream, mockk(relaxed = true), codec, access, database,
+        CategoryPreferenceRepository(database.categoryPreferenceDao()))
 
     fun epg(client: OkHttpClient = OkHttpClient()) = EpgRepository(database, database.epgDao(), database.channelDao(),
         database.playlistDao(), XmltvParser(), client, codec, context)
 
     fun resolver() = PlaybackSourceResolver(database.channelDao(), database.movieDao(), database.episodeDao(),
-        database.seriesDao(), database.playlistDao(), codec, access, com.idealplayer.app.core.catchup.CatchupUrlResolver())
+        database.seriesDao(), database.playlistDao(), codec, access, com.idealplayer.app.core.catchup.CatchupUrlResolver(),
+        com.idealplayer.app.core.catchup.CatchupZoneProvider(settings, database.providerAccountDao()))
 
     fun playlists(client: OkHttpClient = OkHttpClient()) = PlaylistRepository(
         database.playlistDao(), database.channelDao(), database.movieDao(), database.seriesDao(), database.episodeDao(),

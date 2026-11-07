@@ -17,9 +17,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         EpgSyncStateEntity::class,
         WatchHistoryEntity::class,
         FavoriteEntity::class,
-        MetadataCacheEntity::class
+        MetadataCacheEntity::class,
+        ProviderAccountEntity::class,
+        CategoryPreferenceEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = true
 )
 abstract class IdealPlayerDatabase : RoomDatabase() {
@@ -33,8 +35,58 @@ abstract class IdealPlayerDatabase : RoomDatabase() {
     abstract fun watchHistoryDao(): WatchHistoryDao
     abstract fun favoriteDao(): FavoriteDao
     abstract fun metadataCacheDao(): MetadataCacheDao
+    abstract fun providerAccountDao(): ProviderAccountDao
+    abstract fun categoryPreferenceDao(): CategoryPreferenceDao
 
     companion object {
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Additive: accent-folded search keys, provider account state and user category
+                // preferences. Every existing row and stable ID is preserved.
+                for (table in SEARCH_KEY_TABLES) {
+                    db.execSQL("ALTER TABLE $table ADD COLUMN searchKey TEXT NOT NULL DEFAULT ''")
+                    backfillSearchKeys(db, table)
+                }
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `provider_accounts` (`playlistId` INTEGER NOT NULL, " +
+                        "`status` TEXT NOT NULL, `expiresAt` INTEGER NOT NULL, `isTrial` INTEGER NOT NULL, " +
+                        "`activeConnections` INTEGER NOT NULL, `maxConnections` INTEGER NOT NULL, " +
+                        "`serverTimezone` TEXT NOT NULL, `checkedAt` INTEGER NOT NULL, PRIMARY KEY(`playlistId`), " +
+                        "FOREIGN KEY(`playlistId`) REFERENCES `playlists`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `category_preferences` (`playlistId` INTEGER NOT NULL, " +
+                        "`contentType` TEXT NOT NULL, `categoryKey` TEXT NOT NULL, `hidden` INTEGER NOT NULL, " +
+                        "`position` INTEGER NOT NULL, PRIMARY KEY(`playlistId`, `contentType`, `categoryKey`), " +
+                        "FOREIGN KEY(`playlistId`) REFERENCES `playlists`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+                )
+            }
+        }
+
+        private val SEARCH_KEY_TABLES = listOf("channels", "movies", "series")
+
+        /** SQLite cannot Unicode-fold, so keys are computed in Kotlin in bounded id pages. */
+        internal fun backfillSearchKeys(db: SupportSQLiteDatabase, table: String) {
+            require(table in SEARCH_KEY_TABLES)
+            val update = db.compileStatement("UPDATE $table SET searchKey = ? WHERE id = ?")
+            var afterId = 0L
+            while (true) {
+                val page = mutableListOf<Pair<Long, String>>()
+                db.query("SELECT id, name FROM $table WHERE id > ? ORDER BY id LIMIT 500", arrayOf<Any>(afterId)).use { c ->
+                    while (c.moveToNext()) page += c.getLong(0) to (c.getString(1) ?: "")
+                }
+                if (page.isEmpty()) break
+                for ((id, name) in page) {
+                    update.bindString(1, com.idealplayer.app.core.common.StringUtils.searchKey(name))
+                    update.bindLong(2, id)
+                    update.executeUpdateDelete()
+                    update.clearBindings()
+                }
+                afterId = page.last().first
+            }
+            update.close()
+        }
+
         val MIGRATION_10_11 = object : Migration(10, 11) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // Additive: cast photos for the detail screen. Existing cache rows stay valid.

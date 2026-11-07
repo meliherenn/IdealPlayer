@@ -30,7 +30,8 @@ data class XtreamServerInfo(
     @SerialName("https_port") val httpsPort: String = "",
     @SerialName("server_protocol") val serverProtocol: String = "http",
     @SerialName("timestamp_now") val timestampNow: Long = 0,
-    @SerialName("time_now") val timeNow: String = ""
+    @SerialName("time_now") val timeNow: String = "",
+    @SerialName("timezone") val timezone: String = ""
 )
 
 @Serializable

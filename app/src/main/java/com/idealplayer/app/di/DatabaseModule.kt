@@ -32,7 +32,8 @@ object DatabaseModule {
                 IdealPlayerDatabase.MIGRATION_7_8,
                 IdealPlayerDatabase.MIGRATION_8_9,
                 IdealPlayerDatabase.MIGRATION_9_10,
-                IdealPlayerDatabase.MIGRATION_10_11
+                IdealPlayerDatabase.MIGRATION_10_11,
+                IdealPlayerDatabase.MIGRATION_11_12
             )
             .build()
     }
@@ -47,4 +48,6 @@ object DatabaseModule {
     @Provides fun provideWatchHistoryDao(db: IdealPlayerDatabase): WatchHistoryDao = db.watchHistoryDao()
     @Provides fun provideFavoriteDao(db: IdealPlayerDatabase): FavoriteDao = db.favoriteDao()
     @Provides fun provideMetadataCacheDao(db: IdealPlayerDatabase): MetadataCacheDao = db.metadataCacheDao()
+    @Provides fun provideProviderAccountDao(db: IdealPlayerDatabase): ProviderAccountDao = db.providerAccountDao()
+    @Provides fun provideCategoryPreferenceDao(db: IdealPlayerDatabase): CategoryPreferenceDao = db.categoryPreferenceDao()
 }

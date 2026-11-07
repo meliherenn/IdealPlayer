@@ -88,7 +88,7 @@ class ActivePlaylistSubscriptionsTest {
 
     @Test fun `Home movies series favorites live and guide each own one cancellable source tree`() = runTest(dispatcher) {
         val screens: List<Pair<ViewModel, Flow<List<Long>>>> = listOf(
-            HomeViewModel(playlists, content, settings).let { it to it.state.map { state -> state.allMovies.map(Movie::id) } },
+            HomeViewModel(playlists, content, settings, mockk(relaxed = true)).let { it to it.state.map { state -> state.allMovies.map(Movie::id) } },
             MoviesViewModel(playlists, content).let { it to it.state.map { state -> state.movies.map(Movie::id) } },
             SeriesViewModel(playlists, content).let { it to it.state.map { state -> state.series.map(Series::id) } },
             TvFavoritesViewModel(playlists, content).let { it to it.state.map { state -> state.movies.map(Movie::id) } },

@@ -3,6 +3,7 @@ package com.idealplayer.app.core.catchup
 import com.idealplayer.app.core.model.Channel
 import com.idealplayer.app.core.common.buildXtreamPathUrl
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import javax.inject.Inject
@@ -27,7 +28,6 @@ class CatchupUrlResolver @Inject constructor() {
     companion object {
         private const val CATCHUP_EXT = "ts"
         private val DATE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd:HH-mm")
-            .withZone(ZoneOffset.UTC)
     }
 
     /**
@@ -39,6 +39,8 @@ class CatchupUrlResolver @Inject constructor() {
      * @param serverUrl     Xtream Codes server base URL (e.g. http://host:port)
      * @param username      Xtream Codes username
      * @param password      Xtream Codes password
+     * @param zone          Zone used for wall-clock start values ({start}, Xtream timeshift);
+     *                      epoch placeholders ({utc}, {utcend}) are zone independent
      *
      * @return Resolved URL string, or null if channel has no catchup support
      */
@@ -48,7 +50,8 @@ class CatchupUrlResolver @Inject constructor() {
         durationMins: Int,
         serverUrl: String = "",
         username: String = "",
-        password: String = ""
+        password: String = "",
+        zone: ZoneId = ZoneOffset.UTC
     ): String? {
         if (startTimeMs <= 0 || durationMins <= 0) return null
         val source = channel.catchupSource.trim()
@@ -56,7 +59,7 @@ class CatchupUrlResolver @Inject constructor() {
         return when {
             // Direct template (Xtream-style or custom)
             source.isNotEmpty() && (source.contains("{utc}") || source.contains("{duration}")) -> {
-                interpolateTemplate(source, startTimeMs, durationMins)
+                interpolateTemplate(source, startTimeMs, durationMins, zone)
             }
 
             // Xtream Codes standard timeshift
@@ -67,7 +70,8 @@ class CatchupUrlResolver @Inject constructor() {
                     password = password,
                     streamId = channel.streamId,
                     startMs = startTimeMs,
-                    durationMins = durationMins
+                    durationMins = durationMins,
+                    zone = zone
                 )
             }
 
@@ -76,14 +80,14 @@ class CatchupUrlResolver @Inject constructor() {
         }
     }
 
-    private fun interpolateTemplate(template: String, startMs: Long, durationMins: Int): String {
+    private fun interpolateTemplate(template: String, startMs: Long, durationMins: Int, zone: ZoneId): String {
         val utcSecs = startMs / 1000
         val utcEnd = utcSecs + durationMins * 60
         return template
             .replace("{utc}", utcSecs.toString())
             .replace("{utcend}", utcEnd.toString())
             .replace("{duration}", durationMins.toString())
-            .replace("{start}", formatCatchupStart(startMs))
+            .replace("{start}", formatCatchupStart(startMs, zone))
     }
 
     private fun buildXtreamTimeshiftUrl(
@@ -92,13 +96,36 @@ class CatchupUrlResolver @Inject constructor() {
         password: String,
         streamId: Int,
         startMs: Long,
-        durationMins: Int
+        durationMins: Int,
+        zone: ZoneId
     ): String {
-        val start = formatCatchupStart(startMs)
+        val start = formatCatchupStart(startMs, zone)
         return buildXtreamPathUrl(serverUrl, "timeshift", username, password,
             durationMins.toString(), start, "$streamId.$CATCHUP_EXT")
     }
 
-    private fun formatCatchupStart(startMs: Long): String =
-        DATE_FMT.format(Instant.ofEpochMilli(startMs))
+    private fun formatCatchupStart(startMs: Long, zone: ZoneId): String =
+        DATE_FMT.withZone(zone).format(Instant.ofEpochMilli(startMs))
+}
+
+/** How catch-up wall-clock start times are expressed in provider URLs. */
+enum class CatchupTimeMode {
+    /** Current behaviour and default: start times in UTC. */
+    UTC,
+    /** The zone the Xtream server reports in server_info.timezone (UTC when unknown). */
+    SERVER,
+    /** A fixed offset chosen by the user. */
+    MANUAL;
+
+    companion object {
+        fun from(value: String?): CatchupTimeMode =
+            entries.firstOrNull { it.name.equals(value?.trim(), ignoreCase = true) } ?: UTC
+    }
+}
+
+fun catchupZone(mode: CatchupTimeMode, manualOffsetMinutes: Int, serverTimezone: String): ZoneId = when (mode) {
+    CatchupTimeMode.UTC -> ZoneOffset.UTC
+    CatchupTimeMode.SERVER -> serverTimezone.trim().takeIf(String::isNotEmpty)
+        ?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: ZoneOffset.UTC
+    CatchupTimeMode.MANUAL -> ZoneOffset.ofTotalSeconds(manualOffsetMinutes.coerceIn(-12 * 60, 14 * 60) * 60)
 }

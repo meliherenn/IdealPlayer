@@ -99,6 +99,7 @@ interface ChannelDao {
         WHERE playlistId = :playlistId
         AND (
             name LIKE '%' || :query || '%'
+            OR (:key != '' AND searchKey LIKE '%' || :key || '%')
             OR groupTitle LIKE '%' || :query || '%'
             OR epgChannelId LIKE '%' || :query || '%'
             OR CAST(streamId AS TEXT) LIKE '%' || :query || '%'
@@ -106,6 +107,7 @@ interface ChannelDao {
                 :token != ''
                 AND (
                     name LIKE '%' || :token || '%'
+                    OR searchKey LIKE '%' || :token || '%'
                     OR groupTitle LIKE '%' || :token || '%'
                     OR epgChannelId LIKE '%' || :token || '%'
                 )
@@ -113,6 +115,7 @@ interface ChannelDao {
         )
         ORDER BY
             CASE
+                WHEN :key != '' AND searchKey LIKE :key || '%' THEN 0
                 WHEN name LIKE :query || '%' THEN 0
                 WHEN name LIKE '%' || :query || '%' THEN 1
                 ELSE 3
@@ -125,6 +128,7 @@ interface ChannelDao {
         playlistId: Long,
         query: String,
         token: String,
+        key: String,
         limit: Int
     ): List<ChannelEntity>
 
@@ -226,6 +230,7 @@ interface MovieDao {
         WHERE playlistId = :playlistId
         AND (
             name LIKE '%' || :query || '%'
+            OR (:key != '' AND searchKey LIKE '%' || :key || '%')
             OR categoryName LIKE '%' || :query || '%'
             OR genre LIKE '%' || :query || '%'
             OR releaseDate LIKE '%' || :query || '%'
@@ -236,6 +241,7 @@ interface MovieDao {
                 :token != ''
                 AND (
                     name LIKE '%' || :token || '%'
+                    OR searchKey LIKE '%' || :token || '%'
                     OR categoryName LIKE '%' || :token || '%'
                     OR genre LIKE '%' || :token || '%'
                     OR releaseDate LIKE '%' || :token || '%'
@@ -244,6 +250,7 @@ interface MovieDao {
         )
         ORDER BY
             CASE
+                WHEN :key != '' AND searchKey LIKE :key || '%' THEN 0
                 WHEN name LIKE :query || '%' THEN 0
                 WHEN name LIKE '%' || :query || '%' THEN 1
                 ELSE 3
@@ -255,6 +262,7 @@ interface MovieDao {
         playlistId: Long,
         query: String,
         token: String,
+        key: String,
         limit: Int
     ): List<MovieEntity>
 
@@ -376,6 +384,7 @@ interface SeriesDao {
         WHERE playlistId = :playlistId
         AND (
             name LIKE '%' || :query || '%'
+            OR (:key != '' AND searchKey LIKE '%' || :key || '%')
             OR categoryName LIKE '%' || :query || '%'
             OR genre LIKE '%' || :query || '%'
             OR releaseDate LIKE '%' || :query || '%'
@@ -386,6 +395,7 @@ interface SeriesDao {
                 :token != ''
                 AND (
                     name LIKE '%' || :token || '%'
+                    OR searchKey LIKE '%' || :token || '%'
                     OR categoryName LIKE '%' || :token || '%'
                     OR genre LIKE '%' || :token || '%'
                     OR releaseDate LIKE '%' || :token || '%'
@@ -394,6 +404,7 @@ interface SeriesDao {
         )
         ORDER BY
             CASE
+                WHEN :key != '' AND searchKey LIKE :key || '%' THEN 0
                 WHEN name LIKE :query || '%' THEN 0
                 WHEN name LIKE '%' || :query || '%' THEN 1
                 ELSE 3
@@ -405,6 +416,7 @@ interface SeriesDao {
         playlistId: Long,
         query: String,
         token: String,
+        key: String,
         limit: Int
     ): List<SeriesEntity>
 
@@ -651,4 +663,37 @@ interface MetadataCacheDao {
 
     @Query("DELETE FROM metadata_cache WHERE cachedAt < :before")
     suspend fun deleteOld(before: Long)
+}
+
+@Dao
+interface ProviderAccountDao {
+    @Query("SELECT * FROM provider_accounts WHERE playlistId = :playlistId")
+    fun observe(playlistId: Long): Flow<ProviderAccountEntity?>
+
+    @Query("SELECT * FROM provider_accounts WHERE playlistId = :playlistId")
+    suspend fun get(playlistId: Long): ProviderAccountEntity?
+
+    @Upsert
+    suspend fun upsert(account: ProviderAccountEntity)
+}
+
+@Dao
+interface CategoryPreferenceDao {
+    @Query("SELECT * FROM category_preferences WHERE playlistId = :playlistId AND contentType = :contentType")
+    fun observe(playlistId: Long, contentType: String): Flow<List<CategoryPreferenceEntity>>
+
+    @Query("SELECT * FROM category_preferences WHERE playlistId = :playlistId AND contentType = :contentType")
+    suspend fun getAll(playlistId: Long, contentType: String): List<CategoryPreferenceEntity>
+
+    @Upsert
+    suspend fun upsertAll(preferences: List<CategoryPreferenceEntity>)
+
+    @Query("DELETE FROM category_preferences WHERE playlistId = :playlistId AND contentType = :contentType")
+    suspend fun deleteAll(playlistId: Long, contentType: String)
+
+    @Transaction
+    suspend fun replaceAll(playlistId: Long, contentType: String, preferences: List<CategoryPreferenceEntity>) {
+        deleteAll(playlistId, contentType)
+        if (preferences.isNotEmpty()) upsertAll(preferences)
+    }
 }

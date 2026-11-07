@@ -36,6 +36,12 @@ object StringUtils {
             .replace(whitespacePattern, " ")
     }
 
+    /**
+     * Accent/case-insensitive key stored with catalog rows for SQL search. Separators become
+     * spaces so "TRT-1" and "trt 1" match; Turkish ı/İ, ş, ğ, ç, ö, ü fold to ASCII.
+     */
+    fun searchKey(value: String): String = normalizeTitle(minimalSeparatorsPattern.replace(value, " "))
+
     private fun transliterateSpecialLetters(value: String): String {
         return value
             .replace('ı', 'i')

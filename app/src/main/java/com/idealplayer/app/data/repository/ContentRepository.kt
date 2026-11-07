@@ -34,11 +34,16 @@ import java.util.concurrent.ConcurrentHashMap
 
 private const val SEARCH_CANDIDATE_LIMIT = 360
 private const val SEARCH_FULL_SCAN_FALLBACK_MIN_LENGTH = 3
+private const val CATEGORY_PREFERENCES_TABLE = "category_preferences"
+
+data class CategoryEditorEntry(val name: String, val count: Int, val hidden: Boolean)
 
 private data class SearchQueryParts(
     val sqlQuery: String,
     val token: String,
-    val normalizedQuery: String
+    val normalizedQuery: String,
+    /** Same folding as the stored `searchKey` column (accents, Turkish ı/İ, separators). */
+    val searchKey: String
 )
 
 @Singleton
@@ -54,7 +59,8 @@ class ContentRepository @Inject constructor(
     private val metadataProvider: MetadataProvider,
     private val secretCodec: SecretEnvelopeCodec,
     private val access: ContentAccessRepository,
-    private val database: IdealPlayerDatabase
+    private val database: IdealPlayerDatabase,
+    private val categoryPreferences: CategoryPreferenceRepository
 ) {
     private val episodeSyncMutexes = ConcurrentHashMap<Long, Mutex>()
     private val movieArtworkRepairMutex = Mutex()
@@ -80,7 +86,7 @@ class ContentRepository @Inject constructor(
     // Reusing catalogQuery keeps permissions before LIMIT and excludes playback secrets.
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun observeChannelsWindow(playlistId: Long, group: String?, query: String, size: Int): Flow<List<Channel>> =
-        combine(database.invalidationTracker.createFlow("channels"), access.policy) { _, _ -> Unit }
+        combine(database.invalidationTracker.createFlow("channels", CATEGORY_PREFERENCES_TABLE), access.policy) { _, _ -> Unit }
             .mapLatest {
                 channelDao.browse(catalogQuery(CatalogTable.CHANNELS, playlistId, group,
                     permittedCategories(CatalogTable.CHANNELS, playlistId), query = query,
@@ -89,7 +95,7 @@ class ContentRepository @Inject constructor(
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun observeMoviesWindow(playlistId: Long, category: String?, sort: CatalogSortOption, size: Int): Flow<List<Movie>> =
-        combine(database.invalidationTracker.createFlow("movies"), access.policy) { _, _ -> Unit }
+        combine(database.invalidationTracker.createFlow("movies", CATEGORY_PREFERENCES_TABLE), access.policy) { _, _ -> Unit }
             .mapLatest {
                 movieDao.browse(catalogQuery(CatalogTable.MOVIES, playlistId, category,
                     permittedCategories(CatalogTable.MOVIES, playlistId), sort = sort.ordinal,
@@ -98,7 +104,7 @@ class ContentRepository @Inject constructor(
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun observeSeriesWindow(playlistId: Long, category: String?, sort: CatalogSortOption, size: Int): Flow<List<Series>> =
-        combine(database.invalidationTracker.createFlow("series"), access.policy) { _, _ -> Unit }
+        combine(database.invalidationTracker.createFlow("series", CATEGORY_PREFERENCES_TABLE), access.policy) { _, _ -> Unit }
             .mapLatest {
                 seriesDao.browse(catalogQuery(CatalogTable.SERIES, playlistId, category,
                     permittedCategories(CatalogTable.SERIES, playlistId), sort = sort.ordinal,
@@ -108,7 +114,7 @@ class ContentRepository @Inject constructor(
     /** Home rows apply permissions before SQL LIMIT; never materialize the full catalog. */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun getMoviePreview(playlistId: Long, limit: Int = 50): Flow<List<Movie>> = combine(
-        database.invalidationTracker.createFlow("movies"), access.policy
+        database.invalidationTracker.createFlow("movies", CATEGORY_PREFERENCES_TABLE), access.policy
     ) { _, _ -> Unit }.mapLatest {
         movieDao.browse(catalogQuery(CatalogTable.MOVIES, playlistId, null,
             permittedCategories(CatalogTable.MOVIES, playlistId), limit = limit))
@@ -117,7 +123,7 @@ class ContentRepository @Inject constructor(
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun getSeriesPreview(playlistId: Long, limit: Int = 50): Flow<List<Series>> = combine(
-        database.invalidationTracker.createFlow("series"), access.policy
+        database.invalidationTracker.createFlow("series", CATEGORY_PREFERENCES_TABLE), access.policy
     ) { _, _ -> Unit }.mapLatest {
         seriesDao.browse(catalogQuery(CatalogTable.SERIES, playlistId, null,
             permittedCategories(CatalogTable.SERIES, playlistId), limit = limit))
@@ -141,14 +147,51 @@ class ContentRepository @Inject constructor(
     private suspend fun permittedCategories(table: CatalogTable, playlistId: Long): List<String>? {
         val policy = access.snapshot()
         if (!policy.ready) return emptyList()
-        if (!policy.enabled) return null
+        val preferences = categoryPreferences.snapshot(playlistId, table.contentType)
+        if (!policy.enabled && !preferences.hasHidden) return null
         val categories = when (table) {
             CatalogTable.CHANNELS -> channelDao.getGroups(playlistId).first()
             CatalogTable.MOVIES -> movieDao.getCategories(playlistId).first()
             CatalogTable.SERIES -> seriesDao.getCategories(playlistId).first()
         }
         // Normalize with the same Unicode policy as playback, not SQLite's ASCII LOWER().
-        return categories.filter(policy::allows)
+        // User-hidden categories leave "All" lists exactly like parental restrictions do.
+        return categories.filter { policy.allows(it) && !preferences.isHidden(it) }
+    }
+
+    /**
+     * Every category the policy allows, including user-hidden ones, in display order for the
+     * category editor.
+     */
+    fun observeCategoryEditorEntries(playlistId: Long, type: ContentType): Flow<List<CategoryEditorEntry>> {
+        val counts: Flow<List<Pair<String, Int>>> = when (type) {
+            ContentType.LIVE -> access.filter(channelDao.getGroupCounts(playlistId)) { it.groupTitle }
+                .map { rows -> rows.map { it.groupTitle to it.count } }
+            ContentType.MOVIE -> access.filter(movieDao.getCategoryCounts(playlistId)) { it.categoryName }
+                .map { rows -> rows.map { it.categoryName to it.count } }
+            ContentType.SERIES -> access.filter(seriesDao.getCategoryCounts(playlistId)) { it.categoryName }
+                .map { rows -> rows.map { it.categoryName to it.count } }
+        }
+        return combine(counts, categoryPreferences.observe(playlistId, type)) { rows, preferences ->
+            preferences.arrange(rows) { it.first }
+                .map { (name, count) -> CategoryEditorEntry(name, count, preferences.isHidden(name)) }
+        }.distinctUntilChanged().flowOn(Dispatchers.IO)
+    }
+
+    private val CatalogTable.contentType: ContentType
+        get() = when (this) {
+            CatalogTable.CHANNELS -> ContentType.LIVE
+            CatalogTable.MOVIES -> ContentType.MOVIE
+            CatalogTable.SERIES -> ContentType.SERIES
+        }
+
+    /** Category rail entries without hidden categories, in the user's order. */
+    private fun <T> Flow<List<T>>.applyCategoryPreferences(
+        playlistId: Long,
+        type: ContentType,
+        name: (T) -> String
+    ): Flow<List<T>> = combine(this, categoryPreferences.observe(playlistId, type)) { items, preferences ->
+        preferences.visible(items, name)
     }
 
     // Channels
@@ -162,7 +205,9 @@ class ContentRepository @Inject constructor(
         access.filter(channelDao.getByGroup(playlistId, group)) { it.groupTitle }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
 
     fun getChannelGroups(playlistId: Long): Flow<List<String>> =
-        access.filter(channelDao.getGroups(playlistId)) { it }.map { orderCategoryNames(it) }.distinctUntilChanged()
+        access.filter(channelDao.getGroups(playlistId)) { it }.map { orderCategoryNames(it) }
+            .applyCategoryPreferences(playlistId, ContentType.LIVE) { it }
+            .distinctUntilChanged()
 
     fun getFavoriteChannels(playlistId: Long): Flow<List<Channel>> =
         access.filter(channelDao.getFavorites(playlistId)) { it.groupTitle }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
@@ -183,6 +228,7 @@ class ContentRepository @Inject constructor(
 
     fun getChannelGroupCounts(playlistId: Long): Flow<Map<String, Int>> =
         access.filter(channelDao.getGroupCounts(playlistId)) { it.groupTitle }
+            .applyCategoryPreferences(playlistId, ContentType.LIVE) { it.groupTitle }
             .map { list -> list.associate { it.groupTitle to it.count } }
             .distinctUntilChanged { old, new -> old.entries.toList() == new.entries.toList() }
             .flowOn(Dispatchers.IO)
@@ -228,6 +274,7 @@ class ContentRepository @Inject constructor(
 
     fun getMovieCategories(playlistId: Long): Flow<List<String>> =
         access.filter(movieDao.getCategories(playlistId)) { it }.map { orderCategoryNames(it) }
+            .applyCategoryPreferences(playlistId, ContentType.MOVIE) { it }
 
     fun getFavoriteMovies(playlistId: Long): Flow<List<Movie>> =
         access.filter(movieDao.getFavorites(playlistId)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
@@ -258,6 +305,7 @@ class ContentRepository @Inject constructor(
 
     fun getMovieCategoryCounts(playlistId: Long): Flow<Map<String, Int>> =
         access.filter(movieDao.getCategoryCounts(playlistId)) { it.categoryName }
+            .applyCategoryPreferences(playlistId, ContentType.MOVIE) { it.categoryName }
             .map { list -> list.associate { it.categoryName to it.count } }
             .distinctUntilChanged { old, new -> old.entries.toList() == new.entries.toList() }
             .flowOn(Dispatchers.IO)
@@ -414,6 +462,7 @@ class ContentRepository @Inject constructor(
 
     fun getSeriesCategories(playlistId: Long): Flow<List<String>> =
         access.filter(seriesDao.getCategories(playlistId)) { it }.map { orderCategoryNames(it) }
+            .applyCategoryPreferences(playlistId, ContentType.SERIES) { it }
 
     fun getFavoriteSeries(playlistId: Long): Flow<List<Series>> =
         access.filter(seriesDao.getFavorites(playlistId)) { it.categoryName }.map { list -> list.map { it.toModel() } }.flowOn(Dispatchers.IO)
@@ -431,6 +480,7 @@ class ContentRepository @Inject constructor(
 
     fun getSeriesCategoryCounts(playlistId: Long): Flow<Map<String, Int>> =
         access.filter(seriesDao.getCategoryCounts(playlistId)) { it.categoryName }
+            .applyCategoryPreferences(playlistId, ContentType.SERIES) { it.categoryName }
             .map { list -> list.associate { it.categoryName to it.count } }
             .distinctUntilChanged { old, new -> old.entries.toList() == new.entries.toList() }
             .flowOn(Dispatchers.IO)
@@ -967,6 +1017,8 @@ class ContentRepository @Inject constructor(
         allowFullScanFallback: Boolean = true
     ): List<Channel> =
         rankCandidateSearch(
+            playlistId = playlistId,
+            contentType = ContentType.LIVE,
             query = query,
             allowFullScanFallback = allowFullScanFallback,
             loadCandidates = { parts ->
@@ -974,6 +1026,7 @@ class ContentRepository @Inject constructor(
                     playlistId = playlistId,
                     query = parts.sqlQuery,
                     token = parts.token,
+                    key = parts.searchKey,
                     limit = SEARCH_CANDIDATE_LIMIT
                 )
             },
@@ -1005,6 +1058,8 @@ class ContentRepository @Inject constructor(
         allowFullScanFallback: Boolean = true
     ): List<Movie> =
         rankCandidateSearch(
+            playlistId = playlistId,
+            contentType = ContentType.MOVIE,
             query = query,
             allowFullScanFallback = allowFullScanFallback,
             loadCandidates = { parts ->
@@ -1012,6 +1067,7 @@ class ContentRepository @Inject constructor(
                     playlistId = playlistId,
                     query = parts.sqlQuery,
                     token = parts.token,
+                    key = parts.searchKey,
                     limit = SEARCH_CANDIDATE_LIMIT
                 )
             },
@@ -1050,6 +1106,8 @@ class ContentRepository @Inject constructor(
         allowFullScanFallback: Boolean = true
     ): List<Series> =
         rankCandidateSearch(
+            playlistId = playlistId,
+            contentType = ContentType.SERIES,
             query = query,
             allowFullScanFallback = allowFullScanFallback,
             loadCandidates = { parts ->
@@ -1057,6 +1115,7 @@ class ContentRepository @Inject constructor(
                     playlistId = playlistId,
                     query = parts.sqlQuery,
                     token = parts.token,
+                    key = parts.searchKey,
                     limit = SEARCH_CANDIDATE_LIMIT
                 )
             },
@@ -1094,6 +1153,8 @@ class ContentRepository @Inject constructor(
     }
 
     private suspend fun <Entity, Model> rankCandidateSearch(
+        playlistId: Long,
+        contentType: ContentType,
         query: String,
         allowFullScanFallback: Boolean,
         loadCandidates: suspend (SearchQueryParts) -> List<Entity>,
@@ -1107,7 +1168,9 @@ class ContentRepository @Inject constructor(
     ): List<Model> {
         val parts = query.toSearchQueryParts() ?: return emptyList()
         val policy = access.snapshot()
-        val candidates = withContext(Dispatchers.IO) { loadCandidates(parts) }.filter { policy.allows(category(it)) }
+        val preferences = categoryPreferences.snapshot(playlistId, contentType)
+        val allowed: (Entity) -> Boolean = { policy.allows(category(it)) && !preferences.isHidden(category(it)) }
+        val candidates = withContext(Dispatchers.IO) { loadCandidates(parts) }.filter(allowed)
         val rankedCandidates = rankSearchItems(
             items = candidates,
             query = query,
@@ -1132,7 +1195,7 @@ class ContentRepository @Inject constructor(
                 currentCoroutineContext().ensureActive()
                 val page = withContext(Dispatchers.IO) { loadFallback(afterId) }
                 if (page.isEmpty()) break
-                best = SearchMatcher.rank(query = query, items = best + page.filter { policy.allows(category(it)) },
+                best = SearchMatcher.rank(query = query, items = best + page.filter(allowed),
                     primary = primary, secondary = secondary, year = year)
                 afterId = fallbackId(page.last())
             }
@@ -1199,7 +1262,8 @@ class ContentRepository @Inject constructor(
         val normalized = StringUtils.normalizeTitle(trimmed)
         if (normalized.isBlank()) return null
 
-        val terms = normalized
+        val folded = StringUtils.searchKey(trimmed)
+        val terms = folded
             .split(" ")
             .filter { it.length >= 2 }
         val token = terms.maxByOrNull { it.length } ?: normalized.takeIf { it.length >= 2 }.orEmpty()
@@ -1213,7 +1277,8 @@ class ContentRepository @Inject constructor(
         return SearchQueryParts(
             sqlQuery = sqlQuery,
             token = token,
-            normalizedQuery = normalized
+            normalizedQuery = normalized,
+            searchKey = folded
         )
     }
 }

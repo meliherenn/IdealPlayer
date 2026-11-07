@@ -82,6 +82,17 @@ class XtreamClient @Inject constructor(
         }
     }
 
+    /** Raw account/server info regardless of status, for the account screen (no stream session). */
+    suspend fun accountInfo(serverUrl: String, username: String, password: String): Result<XtreamAuthResponse> {
+        return try {
+            Result.success(api.authenticate(buildApiUrl(serverUrl), username, password))
+        } catch (e: Exception) {
+            e.rethrowIfCancellation()
+            logRequestFailure("Xtream account info", e)
+            Result.failure(e)
+        }
+    }
+
     suspend fun loadContentStreaming(
         serverUrl: String,
         username: String,
