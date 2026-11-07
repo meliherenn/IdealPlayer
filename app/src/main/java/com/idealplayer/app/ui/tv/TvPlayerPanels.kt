@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.idealplayer.app.R
+import com.idealplayer.app.ui.components.rememberClockTimeFormat
 import kotlinx.coroutines.flow.StateFlow
 import com.idealplayer.app.core.common.StringUtils
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
@@ -129,6 +130,7 @@ internal fun TvPlayerPanelHost(
     onRetry: () -> Unit,
     onCopyDiagnostics: () -> Unit
 ) {
+    val panelClockFormat = rememberClockTimeFormat()
     val playerState by playerStates.collectAsStateWithLifecycle()
     val panelDismissLabel = stringResource(
         if (hasParentPanel || activePanel == TvPlayerPanel.CATEGORIES) {
@@ -173,14 +175,14 @@ internal fun TvPlayerPanelHost(
                 val latestOnSelectChannel by rememberUpdatedState(onSelectChannel)
                 // A group can hold 1000+ channels. Rebuild the options only when their inputs
                 // change, not on every recomposition of the panel host.
-                val channelOptions = remember(channels, epgPrograms, currentChannelId) {
+                val channelOptions = remember(channels, epgPrograms, currentChannelId, panelClockFormat) {
                     channels.map { channel ->
                         val epgProgram = epgPrograms[channel.id]
                         val isCurrentChannel = channel.id == currentChannelId
                         TvPanelOption(
                             key = "channel:${channel.id}",
                             title = channel.name,
-                            subtitle = tvChannelPanelSubtitle(epgProgram),
+                            subtitle = tvChannelPanelSubtitle(epgProgram, panelClockFormat),
                             progressFraction = epgProgram?.progressFraction,
                             selected = isCurrentChannel,
                             onClick = {
@@ -263,7 +265,7 @@ internal fun TvPlayerPanelHost(
                                 } else {
                                     program.title
                                 },
-                                subtitle = tvEpgPanelSubtitle(program),
+                                subtitle = tvEpgPanelSubtitle(program, panelClockFormat),
                                 progressFraction = program.progressFraction.takeIf { isCurrent },
                                 selected = isCurrent,
                                 onClick = {}

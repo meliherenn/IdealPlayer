@@ -625,12 +625,12 @@ class PlaylistRepository @Inject constructor(
      * IPTV servers often reject HEAD while accepting the GET used by the actual sync. Try the
      * inexpensive probe first, then a tiny ranged GET before reporting a false failure.
      */
-    private fun testM3uUrlConnection(url: String): Result<String> {
+    private suspend fun testM3uUrlConnection(url: String): Result<String> {
         val headSucceeded = runCatching {
-            okHttpClient.newCall(Request.Builder().url(url).head().build()).execute().use { response ->
+            okHttpClient.newCall(Request.Builder().url(url).head().build()).awaitResponse().use { response ->
                 response.isSuccessful
             }
-        }.getOrDefault(false)
+        }.onFailure { it.rethrowIfCancellation() }.getOrDefault(false)
         if (headSucceeded) return Result.success("Connection successful")
 
         return runCatching {
@@ -640,14 +640,14 @@ class PlaylistRepository @Inject constructor(
                     .header("Range", "bytes=0-1023")
                     .get()
                     .build()
-            ).execute().use { response ->
+            ).awaitResponse().use { response ->
                 if (response.isSuccessful) {
                     "Connection successful"
                 } else {
                     throw IllegalStateException("HTTP ${response.code}")
                 }
             }
-        }
+        }.onFailure { it.rethrowIfCancellation() }
     }
 
     private fun openLocalPlaylist(location: String): java.io.InputStream {

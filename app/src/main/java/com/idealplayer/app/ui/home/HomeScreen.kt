@@ -64,13 +64,15 @@ fun HomeScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val expiryNotice by viewModel.expiryNotice.collectAsStateWithLifecycle()
     val noticeContext = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(expiryNotice) {
-        val daysLeft = expiryNotice ?: return@LaunchedEffect
-        val message = if (daysLeft <= 0L) {
-            noticeContext.getString(R.string.account_expired_warning)
+    val expiryMessage = expiryNotice?.let { daysLeft ->
+        if (daysLeft <= 0L) {
+            stringResource(R.string.account_expired_warning)
         } else {
-            noticeContext.getString(R.string.account_expiry_warning, daysLeft.toInt())
+            androidx.compose.ui.res.pluralStringResource(R.plurals.account_expiry_warning, daysLeft.toInt(), daysLeft.toInt())
         }
+    }
+    LaunchedEffect(expiryMessage) {
+        val message = expiryMessage ?: return@LaunchedEffect
         android.widget.Toast.makeText(noticeContext, message, android.widget.Toast.LENGTH_LONG).show()
         viewModel.consumeExpiryNotice()
     }

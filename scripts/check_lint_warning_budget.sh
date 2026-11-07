@@ -2,7 +2,7 @@
 set -euo pipefail
 
 report_path="${1:-app/build/reports/lint-results-debug.txt}"
-warning_budget="${LINT_WARNING_BUDGET:-129}"
+warning_budget="${LINT_WARNING_BUDGET:-85}"
 
 if [[ ! -f "$report_path" ]]; then
   echo "Lint report not found: $report_path" >&2

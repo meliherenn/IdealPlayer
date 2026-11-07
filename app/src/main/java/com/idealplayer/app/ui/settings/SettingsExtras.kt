@@ -42,6 +42,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -91,10 +92,18 @@ internal fun ProviderAccountPanel(account: ProviderAccountEntity, refreshFailed:
         account.expiresAt == ProviderAccountEntity.EXPIRY_NEVER -> stringResource(R.string.account_expiry_never)
         daysLeft == null -> unknown
         daysLeft == 0L -> stringResource(R.string.account_expired, dateFormat.format(Date(account.expiresAt)))
-        else -> stringResource(R.string.account_expiry_days_left, dateFormat.format(Date(account.expiresAt)), daysLeft.toInt())
+        else -> pluralStringResource(
+            R.plurals.account_expiry_days_left, daysLeft.toInt(),
+            dateFormat.format(Date(account.expiresAt)), daysLeft.toInt()
+        )
     }
     val warning = daysLeft != null && daysLeft <= ACCOUNT_EXPIRY_WARNING_DAYS
     Column(verticalArrangement = Arrangement.spacedBy(A2Spacing.xs), modifier = Modifier.padding(vertical = A2Spacing.xs)) {
+        Text(
+            stringResource(R.string.settings_account_title),
+            style = MaterialTheme.typography.titleSmall,
+            color = IdealPlayerColors.TextSecondary
+        )
         AccountInfoRow(stringResource(R.string.account_status), account.status.ifBlank { unknown })
         AccountInfoRow(stringResource(R.string.account_expires), expiry, highlight = warning)
         AccountInfoRow(
@@ -247,9 +256,9 @@ internal fun CategoryEditorDialog(
                                     Text(
                                         if (entry.hidden) {
                                             stringResource(R.string.category_editor_hidden) + " · " +
-                                                stringResource(R.string.category_editor_count, entry.count)
+                                                pluralStringResource(R.plurals.category_editor_count, entry.count, entry.count)
                                         } else {
-                                            stringResource(R.string.category_editor_count, entry.count)
+                                            pluralStringResource(R.plurals.category_editor_count, entry.count, entry.count)
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = IdealPlayerColors.TextTertiary

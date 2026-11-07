@@ -336,13 +336,13 @@ internal fun tvPlaybackStateLabel(state: PlaybackState): String = stringResource
 )
 
 internal fun tvChannelPanelSubtitle(
-    epgProgram: com.idealplayer.app.data.parser.EpgProgram?
+    epgProgram: com.idealplayer.app.data.parser.EpgProgram?,
+    timeFormatter: java.text.DateFormat
 ): String? {
     if (epgProgram == null) {
         return null
     }
 
-    val timeFormatter = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
     val startTime = timeFormatter.format(java.util.Date(epgProgram.startTime))
     val endTime = timeFormatter.format(java.util.Date(epgProgram.endTime))
     val progressPercent = (epgProgram.progressFraction * 100f).roundToInt().coerceIn(0, 100)
@@ -350,9 +350,9 @@ internal fun tvChannelPanelSubtitle(
 }
 
 internal fun tvEpgPanelSubtitle(
-    epgProgram: com.idealplayer.app.data.parser.EpgProgram
+    epgProgram: com.idealplayer.app.data.parser.EpgProgram,
+    timeFormatter: java.text.DateFormat
 ): String {
-    val timeFormatter = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
     val startTime = timeFormatter.format(java.util.Date(epgProgram.startTime))
     val endTime = timeFormatter.format(java.util.Date(epgProgram.endTime))
     return buildString {

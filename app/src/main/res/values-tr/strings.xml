@@ -1,10 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="guide_sync_failed">Rehber yenilenemedi. Son kaydedilen programlar gösteriliyor; yeniden deneyebilirsiniz.</string>
     <string name="app_name">IdealPlayer</string>
     <string name="add_playlist">Oynatma Listesi Ekle</string>
     <string name="playlist_name">Oynatma Listesi Adı</string>
-    <string name="playlist_url">Oynatma Listesi URL\'si</string>
     <string name="server_url">Sunucu URL\'si</string>
     <string name="username">Kullanıcı Adı</string>
     <string name="password">Şifre</string>
@@ -26,7 +24,6 @@
     <string name="catalog_sync_failed">Katalog yenilenemedi. Mevcut içerik korunmaya devam ediyor.</string>
     <string name="delete">Sil</string>
     <string name="edit">Düzenle</string>
-    <string name="home">Ana Sayfa</string>
     <string name="search">Ara</string>
     <string name="catalog_sort_description">Sırala: %1$s</string>
     <string name="catalog_sort_heading">Sıralama</string>
@@ -38,46 +35,24 @@
     <string name="series">Diziler</string>
     <string name="favorites">Favoriler</string>
     <string name="settings">Ayarlar</string>
-    <string name="continue_watching">İzlemeye Devam Et</string>
-    <string name="recently_watched">Son İzlenenler</string>
     <string name="playlists">Oynatma Listeleri</string>
-    <string name="profile">Profil</string>
-    <string name="exit_playlist">Listeden Çık</string>
-    <string name="about">Hakkında</string>
     <string name="no_content">İçerik bulunamadı</string>
     <string name="loading">Yükleniyor…</string>
     <string name="error_occurred">Bir hata oluştu</string>
     <string name="retry">Tekrar Dene</string>
-    <string name="select_playlist">Oynatma Listesi Seç</string>
     <string name="m3u_url">M3U / M3U8 URL</string>
-    <string name="xtream_codes">Xtream Codes</string>
-    <string name="local_file">Yerel Dosya</string>
     <string name="connection_success">Bağlantı başarılı</string>
     <string name="connection_failed">Bağlantı başarısız</string>
-    <string name="playlist_saved">Oynatma listesi kaydedildi</string>
-    <string name="confirm_delete">Bu oynatma listesini silmek istediğinizden emin misiniz?</string>
     <string name="yes">Evet</string>
     <string name="no">Hayır</string>
     <string name="tv_exit_action">Çık</string>
     <string name="tv_exit_confirmation_message">Uygulamadan çıkmak istiyor musunuz?</string>
-    <string name="play">Oynat</string>
     <string name="add_to_favorites">Favorilere Ekle</string>
     <string name="remove_from_favorites">Favorilerden Çıkar</string>
     <string name="episodes">Bölümler</string>
-    <string name="seasons">Sezonlar</string>
     <string name="cast">Oyuncular</string>
     <string name="director">Yönetmen</string>
-    <string name="genre">Tür</string>
-    <string name="duration">Süre</string>
-    <string name="rating">Puan</string>
-    <string name="overview">Özet</string>
-    <string name="similar">Benzer</string>
     <string name="next_episode">Sonraki Bölüm</string>
-    <string name="audio_tracks">Ses Seçenekleri</string>
-    <string name="subtitle_tracks">Altyazılar</string>
-    <string name="playback_speed">Oynatma Hızı</string>
-    <string name="aspect_ratio">Görüntü Oranı</string>
-    <string name="seek_interval">Atlama Süresi</string>
     <string name="tv_seek_controls_hint">%1$s • Sol/Sağ • %2$s</string>
     <string name="player_exit">Çık</string>
     <string name="player_close">Kapat</string>
@@ -147,20 +122,11 @@
     <string name="player_state_ended">Tamamlandı</string>
     <string name="player_state_error">Hata</string>
     <string name="player_state_stopped">Durduruldu</string>
-    <string name="subtitle_language">Varsayılan Altyazı Dili</string>
-    <string name="audio_language">Varsayılan Ses Dili</string>
-    <string name="auto_play_next">Sonraki Bölümü Otomatik Oynat</string>
     <string name="open_last_playlist">Başlangıçta Son Listeyi Aç</string>
     <string name="app_version">Uygulama Sürümü</string>
-    <string name="resume_playback">Kaldığınız yerden devam edilsin mi?</string>
-    <string name="resume">Devam Et</string>
-    <string name="start_over">Baştan Başla</string>
     <string name="no_results">Sonuç bulunamadı</string>
     <string name="search_hint">Film, dizi veya kanal ara…</string>
     <string name="all_categories">Tüm Kategoriler</string>
-    <string name="recent">Son Eklenenler</string>
-    <string name="popular">Popüler</string>
-    <string name="last_synced">Son Senkronizasyon: %1$s</string>
     <string name="refresh">Yenile</string>
     <string name="categories">Kategoriler</string>
     <string name="channels">Kanallar</string>
@@ -168,8 +134,6 @@
     <string name="up_next">Sıradaki</string>
     <string name="epg">Yayın Akışı</string>
     <string name="buffering">Önbelleğe alınıyor…</string>
-    <string name="reconnecting">Yeniden bağlanılıyor…</string>
-    <string name="playback_error">Oynatma hatası. Tekrar deneniyor…</string>
     <string name="retry_no_internet_attempt">İnternet bağlantınızı kontrol edin (%1$d/%2$d)</string>
     <string name="retry_stream_offline_attempt">Yayın şu an kapalı, yeniden deneniyor… (%1$d/%2$d)</string>
     <string name="retry_playback_error_attempt">Oynatma hatası, farklı format deneniyor… (%1$d/%2$d)</string>
@@ -184,7 +148,6 @@
     <string name="language_english">English</string>
     <string name="language_system">Sistem Dili</string>
     <string name="language_off">Kapalı / Yok</string>
-    <string name="language_original">Orijinal Ses</string>
 
     <!-- UI Strings -->
     <string name="nav_home">Ana Sayfa</string>
@@ -277,20 +240,13 @@
     <string name="loading_details">Detaylar yükleniyor…</string>
     <string name="loading_episodes">Bölümler yükleniyor…</string>
     <string name="no_episodes_available">Bölüm bulunamadı</string>
-    <string name="no_data_fallback">Belirtilmemiş</string>
     <string name="season_format">%1$d. Sezon</string>
     <string name="episode_format">%1$d. Bölüm — %2$s</string>
 
     <!-- EPG -->
-    <string name="settings_epg">Program Rehberi (EPG)</string>
-    <string name="epg_url_hint">EPG URL (XMLTV)</string>
-    <string name="settings_epg_auto_sync">EPG Otomatik Güncelle</string>
-    <string name="epg_sync_now">EPG Şimdi Güncelle</string>
-    <string name="epg_last_sync_time">Son EPG Güncellemesi: %1$s</string>
     <string name="epg_no_data">Program bilgisi yok</string>
     <string name="epg_current_program_format">Şu an: %1$s</string>
     <string name="epg_progress_percent_format">%1$s - %2$s • %3$d%% bitti</string>
-    <string name="channel_number_hint">Kanal No</string>
     <string name="category_search_hint">Kategorilerde ara…</string>
     <string name="category_no_matches">“%1$s” aramasıyla eşleşen kategori yok</string>
     <string name="action_clear_filter">Filtreyi Temizle</string>
@@ -302,8 +258,6 @@
     <string name="a2_parental_storage_unavailable">Ebeveyn ayarlarına erişilemiyor. Güvenli ayarlar okunana kadar içerik kilitli.</string>
     <string name="a2_parental_auth_required">Yetki süresi doldu veya ayarlar kaydedilemedi. Bu pencereyi kapatıp mevcut PIN kodunuzu tekrar doğrulayın.</string>
     <string name="a2_verify_pin_admin">Mevcut PIN kodunu doğrulayın</string>
-    <string name="guide_last_success">Son başarılı güncelleme: %1$s</string>
-    <string name="guide_never_synced">Rehber henüz başarıyla güncellenmedi</string>
     <string name="refresh_episodes">Bölümleri yenile</string>
     <plurals name="catalog_item_count">
         <item quantity="one">%1$d içerik</item>
@@ -339,8 +293,14 @@
     <string name="player_expand_fullscreen">Tam ekrana geç</string>
     <string name="detail_kind_movie">FİLM</string>
     <string name="detail_kind_series">DİZİ</string>
-    <string name="detail_episode_count">%1$d bölüm</string>
-    <string name="detail_season_count">%1$d sezon</string>
+    <plurals name="detail_episode_count">
+        <item quantity="one">%1$d bölüm</item>
+        <item quantity="other">%1$d bölüm</item>
+    </plurals>
+    <plurals name="detail_season_count">
+        <item quantity="one">%1$d sezon</item>
+        <item quantity="other">%1$d sezon</item>
+    </plurals>
     <string name="detail_trailer_unavailable">Fragman açılamadı. YouTube uygulaması bulunamadı.</string>
     <string name="parental_recovery_message">Ebeveyn kilidi PIN\'i bu cihazda artık okunamıyor (güvenli anahtar sıfırlanmış olabilir). Korunan içerik kilitli kalır. Sıfırlamak için bu cihazdaki oynatma listeleri de silinir; sonra listeleri yeniden ekleyebilirsiniz.</string>
     <string name="parental_recovery_reset">Ebeveyn kilidini sıfırla</string>
@@ -365,7 +325,10 @@
     <string name="account_expires">Bitiş</string>
     <string name="account_expiry_never">Süresiz</string>
     <string name="account_unknown">Bilinmiyor</string>
-    <string name="account_expiry_days_left">%1$s (%2$d gün kaldı)</string>
+    <plurals name="account_expiry_days_left">
+        <item quantity="one">%1$s (%2$d gün kaldı)</item>
+        <item quantity="other">%1$s (%2$d gün kaldı)</item>
+    </plurals>
     <string name="account_expired">Süresi doldu (%1$s)</string>
     <string name="account_connections">Bağlantı (aktif / izin verilen)</string>
     <string name="account_connections_value">%1$s / %2$s</string>
@@ -373,7 +336,10 @@
     <string name="account_server_timezone">Sunucu saat dilimi</string>
     <string name="account_refresh">Hesap bilgisini yenile</string>
     <string name="account_unavailable">Hesap bilgisi alınamadı. Bağlantıyı kontrol edip yenileyin.</string>
-    <string name="account_expiry_warning">Sağlayıcı aboneliğiniz %1$d gün içinde bitiyor.</string>
+    <plurals name="account_expiry_warning">
+        <item quantity="one">Sağlayıcı aboneliğiniz %1$d gün içinde bitiyor.</item>
+        <item quantity="other">Sağlayıcı aboneliğiniz %1$d gün içinde bitiyor.</item>
+    </plurals>
     <string name="account_expired_warning">Sağlayıcı aboneliğinizin süresi dolmuş görünüyor.</string>
     <string name="setting_catchup_time">Geçmiş yayın (catch-up) saati</string>
     <string name="setting_catchup_time_description">Geçmiş yayınlar yanlış saatten başlıyorsa değiştirin.</string>
@@ -389,7 +355,10 @@
     <string name="category_editor_move_up">%1$s kategorisini yukarı taşı</string>
     <string name="category_editor_move_down">%1$s kategorisini aşağı taşı</string>
     <string name="category_editor_hidden">Gizli</string>
-    <string name="category_editor_count">%1$d içerik</string>
+    <plurals name="category_editor_count">
+        <item quantity="one">%1$d içerik</item>
+        <item quantity="other">%1$d içerik</item>
+    </plurals>
     <string name="category_editor_reset">Varsayılana dön</string>
     <string name="category_editor_empty">Bu türde kategori yok.</string>
     <string name="close">Kapat</string>

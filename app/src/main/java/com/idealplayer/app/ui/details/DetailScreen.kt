@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.idealplayer.app.R
@@ -624,10 +625,10 @@ private fun TvDetailMetaRow(
             TvDetailPill(text = com.idealplayer.app.core.common.StringUtils.formatDurationMinutes(runtimeMinutes))
         }
         if (seasonCount > 1) {
-            TvDetailPill(text = stringResource(R.string.detail_season_count, seasonCount))
+            TvDetailPill(text = pluralStringResource(R.plurals.detail_season_count, seasonCount, seasonCount))
         }
         if (episodeCount > 0) {
-            TvDetailPill(text = stringResource(R.string.detail_episode_count, episodeCount))
+            TvDetailPill(text = pluralStringResource(R.plurals.detail_episode_count, episodeCount, episodeCount))
         }
         if (genres.isNotEmpty()) {
             Text(

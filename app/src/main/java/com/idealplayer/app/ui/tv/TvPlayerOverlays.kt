@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.idealplayer.app.R
+import com.idealplayer.app.ui.components.rememberClockTimeFormat
 import kotlinx.coroutines.flow.StateFlow
 import com.idealplayer.app.core.common.StringUtils
 import com.idealplayer.app.core.designsystem.theme.A2Spacing
@@ -992,7 +993,7 @@ internal fun TvEpgStrip(
     val duration = (currentProgram.endTime - currentProgram.startTime).coerceAtLeast(1L)
     val progress = ((nowMs - currentProgram.startTime).toFloat() / duration.toFloat())
         .coerceIn(0f, 1f)
-    val timeFormatter = remember { java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()) }
+    val timeFormatter = rememberClockTimeFormat()
     val startTime = remember(currentProgram.startTime) {
         timeFormatter.format(java.util.Date(currentProgram.startTime))
     }

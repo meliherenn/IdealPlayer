@@ -59,6 +59,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.idealplayer.app.R
+import com.idealplayer.app.ui.components.rememberClockTimeFormat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.idealplayer.app.core.common.StringUtils
@@ -1918,7 +1919,7 @@ fun EpgMiniStrip(
     val progress = ((nowMs - currentProgram.startTime).toFloat() /
         (currentProgram.endTime - currentProgram.startTime).toFloat())
         .coerceIn(0f, 1f)
-    val timeFmt = remember { java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()) }
+    val timeFmt = rememberClockTimeFormat()
     val startFmt = remember(currentProgram.startTime) { timeFmt.format(java.util.Date(currentProgram.startTime)) }
     val endFmt = remember(currentProgram.endTime) { timeFmt.format(java.util.Date(currentProgram.endTime)) }
 
@@ -1964,7 +1965,7 @@ private fun ChannelSwitchEpgDetails(
         epgProgram != null -> {
             val progress = epgProgram.progressFraction
             val progressPercent = (progress * 100f).roundToInt().coerceIn(0, 100)
-            val timeFormatter = remember { java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()) }
+            val timeFormatter = rememberClockTimeFormat()
             val startTime = remember(epgProgram.startTime) {
                 timeFormatter.format(java.util.Date(epgProgram.startTime))
             }
