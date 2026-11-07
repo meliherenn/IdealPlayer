@@ -141,6 +141,8 @@ class SettingsViewModel @Inject constructor(
         if (!v) contentRepository.clearContinueWatchingHistory()
     }
     fun updateAutoPlayNext(v: Boolean) = viewModelScope.launch { settingsDataStore.updateAutoPlayNext(v) }
+    /** Turning it off removes the cards via WatchNextMaintenance. */
+    fun updateWatchNextEnabled(v: Boolean) = viewModelScope.launch { settingsDataStore.updateWatchNextEnabled(v) }
     fun clearWatchHistory() = viewModelScope.launch { contentRepository.clearWatchHistory() }
 
     // ━━━ Audio & Subtitle ━━━

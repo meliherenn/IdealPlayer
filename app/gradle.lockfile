@@ -164,6 +164,7 @@ androidx.swiperefreshlayout:swiperefreshlayout:1.0.0=releaseRuntimeClasspath
 androidx.tracing:tracing-ktx:1.2.0=releaseRuntimeClasspath
 androidx.tracing:tracing:1.2.0=releaseRuntimeClasspath
 androidx.transition:transition:1.6.0=releaseRuntimeClasspath
+androidx.tvprovider:tvprovider:1.1.0=releaseRuntimeClasspath
 androidx.vectordrawable:vectordrawable-animated:1.1.0=releaseRuntimeClasspath
 androidx.vectordrawable:vectordrawable:1.1.0=releaseRuntimeClasspath
 androidx.versionedparcelable:versionedparcelable:1.1.1=releaseRuntimeClasspath

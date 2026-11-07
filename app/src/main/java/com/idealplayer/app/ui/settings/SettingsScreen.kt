@@ -273,6 +273,14 @@ private fun SettingsContent(
                 isTv = isTv,
                 onCheckedChange = { viewModel.updateContinueWatching(it) }
             )
+            if (isTv && settings.continueWatching) {
+                SettingsSwitch(
+                    label = stringResource(R.string.settings_watch_next),
+                    checked = settings.watchNextEnabled,
+                    isTv = isTv,
+                    onCheckedChange = { viewModel.updateWatchNextEnabled(it) }
+                )
+            }
             SettingsSwitch(
                 label = stringResource(R.string.settings_auto_play_next),
                 checked = settings.autoPlayNextEpisode,

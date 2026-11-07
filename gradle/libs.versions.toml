@@ -26,6 +26,7 @@ work = "2.11.2"
 hilt-work = "1.3.0"
 security-crypto = "1.1.0"
 zxing = "3.5.3"
+tvprovider = "1.1.0"
 
 junit = "4.13.2"
 mockk = "1.13.13"
@@ -64,6 +65,7 @@ hilt-work = { group = "androidx.hilt", name = "hilt-work", version.ref = "hilt-w
 hilt-work-compiler = { group = "androidx.hilt", name = "hilt-compiler", version.ref = "hilt-work" }
 security-crypto = { group = "androidx.security", name = "security-crypto", version.ref = "security-crypto" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
+tvprovider = { group = "androidx.tvprovider", name = "tvprovider", version.ref = "tvprovider" }
 
 # Lifecycle
 lifecycle-runtime = { group = "androidx.lifecycle", name = "lifecycle-runtime-compose", version.ref = "lifecycle" }

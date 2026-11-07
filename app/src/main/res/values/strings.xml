@@ -363,4 +363,5 @@
     <string name="category_editor_reset">Varsayılana dön</string>
     <string name="category_editor_empty">Bu türde kategori yok.</string>
     <string name="close">Kapat</string>
+    <string name="settings_watch_next">Android TV ana ekranında \"İzlemeye devam et\"</string>
 </resources>

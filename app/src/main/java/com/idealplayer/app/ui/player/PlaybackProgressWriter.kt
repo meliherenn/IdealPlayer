@@ -1,6 +1,8 @@
 package com.idealplayer.app.ui.player
 
+import com.idealplayer.app.core.datastore.AppSettings
 import com.idealplayer.app.core.datastore.SettingsDataStore
+import com.idealplayer.app.core.tv.WatchNextPublisher
 import com.idealplayer.app.core.model.ContentType
 import com.idealplayer.app.core.model.WatchHistoryItem
 import com.idealplayer.app.data.repository.ContentRepository
@@ -28,7 +30,8 @@ data class PlaybackProgressSnapshot(
 @Singleton
 class PlaybackProgressWriter @Inject constructor(
     private val content: ContentRepository,
-    private val settings: SettingsDataStore
+    private val settings: SettingsDataStore,
+    private val watchNext: WatchNextPublisher
 ) {
     private data class Write(val snapshot: PlaybackProgressSnapshot, val result: CompletableDeferred<Boolean>)
     private val writes = Channel<Write>(Channel.UNLIMITED)
@@ -74,6 +77,7 @@ class PlaybackProgressWriter @Inject constructor(
                     posterUrl = movie.posterUrl, streamUrl = movie.streamUrl,
                     position = snapshot.position, totalDuration = duration, progress = progress(snapshot.position, duration)
                 ))
+                if (publishesWatchNext(preferences)) watchNext.onMovieProgress(movie, snapshot.position, duration)
             }
             ContentType.SERIES -> {
                 val episode = content.getEpisode(snapshot.contentId) ?: return
@@ -88,10 +92,23 @@ class PlaybackProgressWriter @Inject constructor(
                     position = snapshot.position, totalDuration = duration, progress = progress(snapshot.position, duration),
                     seasonNumber = episode.seasonNumber, episodeNumber = episode.episodeNumber, seriesName = series?.name.orEmpty()
                 ))
+                if (series != null && publishesWatchNext(preferences)) {
+                    watchNext.onEpisodeProgress(
+                        series = series,
+                        episode = episode,
+                        positionMs = snapshot.position,
+                        durationMs = duration,
+                        nextEpisode = content.getNextEpisode(series.id, episode.seasonNumber, episode.episodeNumber)
+                    )
+                }
             }
             ContentType.LIVE -> Unit
         }
     }
+
+    /** Home-screen cards follow the continue-watching setting and never appear under a parental lock. */
+    private suspend fun publishesWatchNext(preferences: AppSettings): Boolean =
+        preferences.continueWatching && preferences.watchNextEnabled && !content.isBrowsingRestricted()
 
     private fun progress(position: Long, duration: Long): Float =
         if (duration > 0L) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f

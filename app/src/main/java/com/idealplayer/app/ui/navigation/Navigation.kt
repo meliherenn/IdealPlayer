@@ -27,6 +27,9 @@ object Routes {
     const val EXIT = "exit"
     const val PLAYER = "player/{contentId}/{contentType}?startPos={startPos}&catchupStart={catchupStart}&catchupEnd={catchupEnd}"
     const val DETAIL = "detail/{contentId}/{contentType}"
+    /** External entry (TV home screen Watch Next cards). */
+    const val DETAIL_DEEP_LINK = "idealplayer://detail/{contentId}/{contentType}"
+    fun detailDeepLink(contentId: Long, contentType: String): String = "idealplayer://detail/$contentId/$contentType"
 
     fun player(destination: PlaybackDestination): String =
         "player/${destination.contentId}/${destination.contentType.name}" +

@@ -29,7 +29,7 @@ class PlaybackProgressWriterTest {
             firstWriteStarted.complete(Unit)
             releaseFirstWrite.await()
         }
-        val writer = PlaybackProgressWriter(content, settings)
+        val writer = PlaybackProgressWriter(content, settings, mockk(relaxed = true))
         val first = writer.enqueue(PlaybackProgressSnapshot(1, ContentType.MOVIE, 12_000, 60_000, true))
         firstWriteStarted.await()
         val final = writer.enqueue(PlaybackProgressSnapshot(1, ContentType.MOVIE, 18_000, 60_000, true))
@@ -46,7 +46,7 @@ class PlaybackProgressWriterTest {
 
     @Test fun `unconfirmed and denied playback never overwrite progress`() = runBlocking {
         coEvery { content.canPlay(any(), any()) } returns false
-        val writer = PlaybackProgressWriter(content, settings)
+        val writer = PlaybackProgressWriter(content, settings, mockk(relaxed = true))
         writer.enqueue(PlaybackProgressSnapshot(1, ContentType.MOVIE, 12_000, 60_000, false)).await()
         writer.enqueue(PlaybackProgressSnapshot(1, ContentType.MOVIE, 12_000, 60_000, true)).await()
         coVerify(exactly = 0) { content.updateMovieProgress(any(), any(), any()) }

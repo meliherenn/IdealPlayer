@@ -18,6 +18,11 @@ class IdealPlayerApp : Application(), Configuration.Provider {
     @Inject lateinit var workerFactory: HiltWorkerFactory
     @Inject lateinit var okHttpClient: OkHttpClient
     @Inject lateinit var parentalControl: ParentalControlManager
+    @Inject lateinit var watchNextMaintenance: com.idealplayer.app.core.tv.WatchNextMaintenance
+
+    private val appScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default
+    )
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
@@ -37,5 +42,7 @@ class IdealPlayerApp : Application(), Configuration.Provider {
         SecretMigrationWorker.enqueue(this)
         // The first catalog query waits on the parental policy; pay the Keystore cost in the background.
         Thread({ parentalControl.prewarm() }, "parental-prewarm").start()
+        // TV home screen cards follow settings/parental state; a no-op on phones.
+        watchNextMaintenance.start(appScope)
     }
 }

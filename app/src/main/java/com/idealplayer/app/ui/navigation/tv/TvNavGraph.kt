@@ -46,6 +46,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.navArgument
+import androidx.navigation.navDeepLink
 import com.idealplayer.app.R
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
 import com.idealplayer.app.ui.navigation.Routes
@@ -276,7 +277,8 @@ fun TvNavGraph(
             arguments = listOf(
                 navArgument("contentId") { type = NavType.LongType },
                 navArgument("contentType") { type = NavType.StringType }
-            )
+            ),
+            deepLinks = listOf(navDeepLink { uriPattern = Routes.DETAIL_DEEP_LINK })
         ) { backStackEntry ->
             TvDetailScreen(
                 contentId = backStackEntry.arguments?.getLong("contentId") ?: 0L,

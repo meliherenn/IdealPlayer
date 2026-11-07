@@ -60,6 +60,8 @@ data class AppSettings(
     val catchupTimeMode: String = "UTC",
     /** Manual offset from UTC in minutes, used when [catchupTimeMode] is MANUAL. */
     val catchupOffsetMinutes: Int = 0,
+    /** Publish unfinished movies/episodes to the Android TV home screen "Watch Next" row. */
+    val watchNextEnabled: Boolean = true,
     val liveReconnectOnFailure: Boolean = true,
     val rememberLastChannel: Boolean = true,
     val startFullscreenLive: Boolean = true,
@@ -125,6 +127,7 @@ class SettingsDataStore @Inject constructor(
         val PREFERRED_LIVE_STREAM_FORMAT = stringPreferencesKey("preferred_live_stream_format")
         val CATCHUP_TIME_MODE = stringPreferencesKey("catchup_time_mode")
         val CATCHUP_OFFSET_MINUTES = intPreferencesKey("catchup_offset_minutes")
+        val WATCH_NEXT_ENABLED = booleanPreferencesKey("watch_next_enabled")
         val LIVE_RECONNECT = booleanPreferencesKey("live_reconnect_on_failure")
         val REMEMBER_LAST_CHANNEL = booleanPreferencesKey("remember_last_channel")
         val START_FULLSCREEN_LIVE = booleanPreferencesKey("start_fullscreen_live")
@@ -188,6 +191,7 @@ class SettingsDataStore @Inject constructor(
             preferredLiveStreamFormat = prefs[Keys.PREFERRED_LIVE_STREAM_FORMAT] ?: "AUTO",
             catchupTimeMode = prefs[Keys.CATCHUP_TIME_MODE] ?: "UTC",
             catchupOffsetMinutes = prefs[Keys.CATCHUP_OFFSET_MINUTES] ?: 0,
+            watchNextEnabled = prefs[Keys.WATCH_NEXT_ENABLED] ?: true,
             liveReconnectOnFailure = prefs[Keys.LIVE_RECONNECT] ?: true,
             rememberLastChannel = prefs[Keys.REMEMBER_LAST_CHANNEL] ?: true,
             startFullscreenLive = prefs[Keys.START_FULLSCREEN_LIVE] ?: true,
@@ -251,6 +255,7 @@ class SettingsDataStore @Inject constructor(
     suspend fun updateLiveLatencyMode(mode: String) { store.edit { it[Keys.LIVE_LATENCY_MODE] = mode } }
     suspend fun updatePreferredLiveStreamFormat(format: String) { store.edit { it[Keys.PREFERRED_LIVE_STREAM_FORMAT] = format } }
     suspend fun updateCatchupTimeMode(mode: String) { store.edit { it[Keys.CATCHUP_TIME_MODE] = mode } }
+    suspend fun updateWatchNextEnabled(enabled: Boolean) { store.edit { it[Keys.WATCH_NEXT_ENABLED] = enabled } }
     suspend fun updateCatchupOffsetMinutes(minutes: Int) {
         store.edit { it[Keys.CATCHUP_OFFSET_MINUTES] = minutes.coerceIn(-12 * 60, 14 * 60) }
     }

@@ -88,6 +88,12 @@
             ayrıca şifrelendiği anlamına gelmez.
           </p>
           <p>
+            Android TV cihazlarında, ayarlardan kapatılabilen “İzlemeye devam et” özelliği yarım kalan film
+            ve bölümlerin adını, kısa açıklamasını, izleme konumunu ve kimlik bilgisi içermeyen afiş adresini
+            sistemin ana ekranına (“Sıradaki” satırı) iletir. Ebeveyn kilidi açıkken bu kartlar kaldırılır;
+            canlı kanallar ve yayın adresleri hiçbir zaman iletilmez.
+          </p>
+          <p>
             Bu bilgiler Android’in uygulamaya özel depolama alanında tutulur. Uygulama
             <strong>Android cloud backup</strong> ve <strong>cihazlar arası aktarımı</strong>
             kapatır. Android uygulama korumaları normal kullanımda diğer uygulamaların erişimini
@@ -228,6 +234,12 @@
             a random salt, and that hash is encrypted with an Android Keystore key before it is
             saved in the app’s private preferences, next to the other parental-control settings.
             This does not mean that the app’s entire local database is separately encrypted.
+          </p>
+          <p>
+            On Android TV, the “Continue watching” feature (can be turned off in settings) shares the title,
+            a short description, the playback position and a credential-free poster address of unfinished
+            movies and episodes with the system home screen (“Watch Next” row). While a parental lock is
+            active these cards are removed; live channels and stream addresses are never shared.
           </p>
           <p>
             This information is kept in Android app-private storage. The app disables

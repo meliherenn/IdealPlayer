@@ -31,6 +31,9 @@ SDK 36, Java 17.
 - Audio/subtitle track selection, playback speed, quality policy, and aspect ratio controls.
 - Mobile gestures, edge-to-edge player UI, orientation handling, and Picture-in-Picture.
 - Android TV launcher, D-pad navigation, explicit focus treatment, and TV player overlays.
+- Android TV home screen "Watch Next" cards for unfinished movies/episodes (deep link to the detail
+  screen; removed when finished, when the feature is off or under a parental lock). Google TV shows
+  the row only for apps Google has approved; classic Android TV launchers show it for every app.
 - PBKDF2-hashed parental PIN (hash wrapped with an Android Keystore AES-GCM key), lockout behavior,
   and a recovery path when the device's secure key is lost.
 - Optional TMDB metadata enrichment when a developer supplies an API key.

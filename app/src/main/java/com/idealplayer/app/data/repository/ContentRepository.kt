@@ -130,6 +130,9 @@ class ContentRepository @Inject constructor(
             .map { it.toModel() }
     }.flowOn(Dispatchers.IO)
 
+    /** True while a parental lock restricts browsing (or its storage is not readable yet). */
+    suspend fun isBrowsingRestricted(): Boolean = access.snapshot().let { !it.ready || it.enabled }
+
     fun observeContentAccess(contentId: Long, type: ContentType): Flow<Boolean> =
         access.changes.map { policy -> access.allows(policy, contentId, type) }.distinctUntilChanged()
 

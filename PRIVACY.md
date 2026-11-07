@@ -32,6 +32,11 @@ Ebeveyn PIN’i açık metin olarak saklanmaz. Rastgele salt ile PBKDF2 özeti o
 Android Keystore anahtarıyla şifrelenerek diğer ebeveyn ayarlarıyla birlikte uygulamaya özel
 tercihlerde tutulur. Bu, uygulamanın tüm yerel veritabanının ayrıca şifrelendiği anlamına gelmez.
 
+Android TV cihazlarında, ayarlardan kapatılabilen "İzlemeye devam et" özelliği yarım kalan film ve
+bölümlerin adını, kısa açıklamasını, izleme konumunu ve kimlik bilgisi içermeyen afiş adresini sistemin
+ana ekranına (Android TV "Sıradaki" satırı) iletir. Ebeveyn kilidi açıkken bu kartlar kaldırılır ve
+yenisi eklenmez; canlı kanallar ve yayın adresleri hiçbir zaman iletilmez.
+
 Ideal Player, Android cloud backup ve cihazlar arası aktarımı kapatır. Android uygulama korumaları
 normal kullanımda diğer uygulamaların erişimini sınırlar; root edilmiş veya güvenliği bozulmuş bir
 cihaz bu korumayı zayıflatabilir.
@@ -113,6 +118,11 @@ The parental PIN is not stored as plain text. It is converted to a PBKDF2 hash w
 and that hash is encrypted with an Android Keystore key before it is saved in the app’s private
 preferences, next to the other parental-control settings. This does not mean that the app’s entire
 local database is separately encrypted.
+
+On Android TV, the "Continue watching" feature (can be turned off in settings) shares the title, a
+short description, the playback position and a credential-free poster address of unfinished movies
+and episodes with the system home screen ("Watch Next" row). While a parental lock is active these
+cards are removed and no new ones are added; live channels and stream addresses are never shared.
 
 Ideal Player disables Android cloud backup and device-to-device transfer. Android’s app sandbox
 limits access by other apps during normal operation, but a rooted or otherwise compromised device

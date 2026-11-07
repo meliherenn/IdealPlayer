@@ -321,6 +321,9 @@ dependencies {
     implementation(libs.security.crypto)
     implementation(libs.zxing.core)
 
+    // Android TV home screen "Watch Next" row
+    implementation(libs.tvprovider)
+
     // Navigation
     implementation(libs.navigation.compose)
 
