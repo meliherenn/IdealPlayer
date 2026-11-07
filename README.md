@@ -74,7 +74,7 @@ Composables only attach the active engine to a surface.
 | Retrofit / OkHttp | 3.0.0 / 5.4.0 |
 | Media3 / FFmpeg audio decoder | 1.9.4 / 1.9.0+1 |
 | LibVLC | 3.7.2 |
-| Coroutines | 1.9.0 |
+| Coroutines | 1.10.2 |
 
 ## Setup
 
