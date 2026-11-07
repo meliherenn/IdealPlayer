@@ -11,7 +11,26 @@ sealed interface PlaybackFailure {
     data object UnsupportedSource : PlaybackFailure { override val category = "unsupported_source" }
     data object Timeout : PlaybackFailure { override val category = "timeout" }
     data object SurfaceLost : PlaybackFailure { override val category = "surface_lost" }
+    /** Provider refused a new session (HTTP 406/429), typically the account's connection limit. */
+    data object ConnectionLimit : PlaybackFailure { override val category = "connection_limit" }
+    /** Provider/server side failure (HTTP 5xx). */
+    data object ServerError : PlaybackFailure { override val category = "server_error" }
+    /** The device cannot decode this format/profile; retrying the same stream will not help. */
+    data object UnsupportedFormat : PlaybackFailure { override val category = "unsupported_format" }
     data object Unknown : PlaybackFailure { override val category = "unknown" }
+
+    /** Retrying the same source cannot succeed on this device. */
+    val isPermanentForDevice: Boolean get() = this == UnsupportedFormat
+}
+
+/** Maps an HTTP status from a media request to a playback failure. */
+internal fun playbackFailureForHttpStatus(status: Int): PlaybackFailure = when (status) {
+    401, 403 -> PlaybackFailure.Authorization
+    404, 410 -> PlaybackFailure.NotFound
+    406, 429 -> PlaybackFailure.ConnectionLimit
+    408 -> PlaybackFailure.Timeout
+    in 500..599 -> PlaybackFailure.ServerError
+    else -> PlaybackFailure.Network
 }
 
 /**
@@ -62,14 +81,20 @@ internal fun classifyPlaybackFailure(
     message: String?,
     state: PlayerState? = null
 ): PlaybackFailure {
-    val normalized = message.orEmpty().lowercase()
+    // Engines that understand their errors (Media3) publish a typed failure; the message
+    // heuristics below remain only for engines that expose free text (LibVLC).
+    state?.failure?.let { return it }
+    state?.httpStatus?.let { return playbackFailureForHttpStatus(it) }
+    val normalized = message.orEmpty().lowercase(java.util.Locale.ROOT)
     return when {
-        normalized.contains("401") || normalized.contains("403") ||
+        normalized.containsHttpStatus(401, 403) ||
             normalized.contains("unauthorized") || normalized.contains("forbidden") ->
             PlaybackFailure.Authorization
 
-        normalized.contains("404") || normalized.contains("not found") ->
+        normalized.containsHttpStatus(404, 410) || normalized.contains("not found") ->
             PlaybackFailure.NotFound
+
+        normalized.containsHttpStatus(406, 429) -> PlaybackFailure.ConnectionLimit
 
         normalized.contains("timeout") || normalized.contains("timed out") ->
             PlaybackFailure.Timeout
@@ -78,11 +103,16 @@ internal fun classifyPlaybackFailure(
             (state?.hasVideoTrack == true && state.isSurfaceReady.not()) ->
             PlaybackFailure.SurfaceLost
 
+        normalized.contains("exceeds_capabilities") ||
+            normalized.contains("not supported on this device") -> PlaybackFailure.UnsupportedFormat
+
         normalized.containsAny(DECODER_FAILURE_TOKENS) -> PlaybackFailure.Decoder
 
         normalized.contains("unsupported") || normalized.contains("format") ||
             normalized.contains("container") || normalized.contains("source") ->
             PlaybackFailure.UnsupportedSource
+
+        normalized.containsHttpStatus(500, 502, 503, 504) -> PlaybackFailure.ServerError
 
         normalized.contains("http") || normalized.contains("network") ||
             normalized.contains("connection") || normalized.contains("dns") ||
@@ -91,6 +121,10 @@ internal fun classifyPlaybackFailure(
         else -> PlaybackFailure.Unknown
     }
 }
+
+/** Matches whole status numbers so stream ids such as 14031 are not read as HTTP 403. */
+private fun String.containsHttpStatus(vararg statuses: Int): Boolean =
+    statuses.any { status -> Regex("(?<![0-9])$status(?![0-9])").containsMatchIn(this) }
 
 private val DECODER_FAILURE_TOKENS = listOf(
     "codec",
@@ -241,5 +275,8 @@ private fun failureFromCategory(category: String): PlaybackFailure = when (categ
     PlaybackFailure.UnsupportedSource.category, "source" -> PlaybackFailure.UnsupportedSource
     PlaybackFailure.Timeout.category -> PlaybackFailure.Timeout
     PlaybackFailure.SurfaceLost.category -> PlaybackFailure.SurfaceLost
+    PlaybackFailure.ConnectionLimit.category -> PlaybackFailure.ConnectionLimit
+    PlaybackFailure.ServerError.category -> PlaybackFailure.ServerError
+    PlaybackFailure.UnsupportedFormat.category -> PlaybackFailure.UnsupportedFormat
     else -> PlaybackFailure.Unknown
 }

@@ -18,6 +18,8 @@ import com.idealplayer.app.core.player.PlaybackLifecycleAction
 import com.idealplayer.app.core.player.playbackLifecycleAction
 import com.idealplayer.app.core.player.playbackRetryPosition
 import com.idealplayer.app.core.player.PlaybackState
+import com.idealplayer.app.core.player.PlaybackFailure
+import com.idealplayer.app.core.player.classifyPlaybackFailure
 import com.idealplayer.app.core.player.PlaybackProfile
 import com.idealplayer.app.core.player.PlaybackDiagnostics
 import com.idealplayer.app.core.player.PlaybackMetricsSnapshot
@@ -89,14 +91,18 @@ data class LiveChannelSwitchState(
     val isSwitching: Boolean = false,
     val targetChannelId: Long? = null,
     val targetTitle: String = "",
-    val errorMessage: String? = null
+    /** Diagnostic error text; non-null marks a failed switch. UI shows [failure] text instead. */
+    val errorMessage: String? = null,
+    val failure: PlaybackFailure? = null
 )
 
 private data class PlaybackRecoverySnapshot(
     val requestId: Long,
     val playbackState: PlaybackState,
     val isPlaybackConfirmed: Boolean,
-    val errorMessage: String?
+    val errorMessage: String?,
+    val failure: PlaybackFailure?,
+    val httpStatus: Int?
 )
 
 private data class AutoPlayNextSnapshot(
@@ -191,6 +197,7 @@ class PlayerViewModel @Inject constructor(
     private val maxHttpRetries = 3
 
     private companion object {
+        val UNAVAILABLE_HTTP_STATUSES = setOf(403, 404, 406, 410, 429, 503)
         private const val LIVE_WARMUP_EXTENSION_MS = 2_500L
         private const val CHANNEL_LIST_EPG_REUSE_MS = 30_000L
         private const val LIVE_WARMUP_MIN_PROGRESS_MS = 2_000L
@@ -279,7 +286,9 @@ class PlayerViewModel @Inject constructor(
                         requestId = playerState.requestId,
                         playbackState = playerState.playbackState,
                         isPlaybackConfirmed = playerState.isPlaybackConfirmed,
-                        errorMessage = playerState.errorMessage
+                        errorMessage = playerState.errorMessage,
+                        failure = playerState.failure,
+                        httpStatus = playerState.httpStatus
                     )
                 }
                 .distinctUntilChanged()
@@ -294,10 +303,12 @@ class PlayerViewModel @Inject constructor(
                         }
 
                         val errorMessage = recovery.errorMessage
-                        val isHttpError = errorMessage?.contains("503") == true ||
+                        val failure = recovery.failure ?: classifyPlaybackFailure(errorMessage)
+                        val isHttpError = recovery.httpStatus != null ||
+                            errorMessage?.contains("503") == true ||
                             errorMessage?.contains("HTTP_STATUS") == true ||
                             errorMessage?.contains("BAD_HTTP") == true
-                        val isNonRetryablePlaybackError = isNonRetryablePlaybackError(errorMessage)
+                        val isNonRetryablePlaybackError = isNonRetryablePlaybackError(errorMessage, failure)
                         
                         if (isHttpError && httpRetryCount < maxHttpRetries) {
                             httpRetryCount++
@@ -307,7 +318,10 @@ class PlayerViewModel @Inject constructor(
                             val failedPosition = retryPosition()
                             httpRetryJob?.cancel()
                             httpRetryJob = viewModelScope.launch {
-                                delay(2000L * httpRetryCount)
+                                // A provider at its connection limit releases the previous
+                                // session only after a few seconds; retrying sooner fails again.
+                                val baseDelayMs = if (failure == PlaybackFailure.ConnectionLimit) 5_000L else 2_000L
+                                delay(baseDelayMs * httpRetryCount)
                                 Timber.d("HTTP error retry $httpRetryCount/$maxHttpRetries")
                                 if (
                                     currentContentId == failedContentId && currentContentType == failedType &&
@@ -333,6 +347,7 @@ class PlayerViewModel @Inject constructor(
                             ) {
                                 retryManager.startRetry(
                                     errorMessage = errorMessage,
+                                    failure = failure,
                                     onRetry = { retryCurrent() },
                                     onExhausted = { Timber.w("Auto-retry exhausted") }
                                 )
@@ -340,9 +355,11 @@ class PlayerViewModel @Inject constructor(
                                 currentContentType == ContentType.LIVE.name && currentCatchup == null
                             ) {
                                 _liveChannelSwitch.value = LiveChannelSwitchState(
+                                    targetTitle = currentTitle,
                                     errorMessage = errorMessage ?: buildPlaybackFailureMessage(
                                         currentTitle.ifBlank { "This channel" }
-                                    )
+                                    ),
+                                    failure = failure
                                 )
                             }
                         }
@@ -410,8 +427,9 @@ class PlayerViewModel @Inject constructor(
         // currently active engine plus retryManager when enabled.
     }
 
-    private fun isNonRetryablePlaybackError(errorMessage: String?): Boolean {
-        val normalized = errorMessage?.lowercase() ?: return false
+    private fun isNonRetryablePlaybackError(errorMessage: String?, failure: PlaybackFailure? = null): Boolean {
+        if (failure?.isPermanentForDevice == true) return true
+        val normalized = errorMessage?.lowercase(java.util.Locale.ROOT) ?: return false
         return normalized.contains("not supported on this device") ||
             normalized.contains("no_exceeds_capabilities") ||
             normalized.contains("video/hevc") ||
@@ -669,6 +687,7 @@ class PlayerViewModel @Inject constructor(
                     channelId = contentId,
                     title = title,
                     errorMessage = state.value.errorMessage,
+                    failure = state.value.failure,
                     allowAutoRetry = playbackSettings.liveReconnectOnFailure
                 )
             }
@@ -836,6 +855,7 @@ class PlayerViewModel @Inject constructor(
                         channelId = currentContentId,
                         title = currentTitle,
                         errorMessage = state.value.errorMessage,
+                        failure = state.value.failure,
                         allowAutoRetry = false
                     )
                 }
@@ -1029,7 +1049,7 @@ class PlayerViewModel @Inject constructor(
         destinationResolutionJob = viewModelScope.launch {
             playerManager.stop(playbackOwner)
             _playerReady.value = true
-            playerManager.reportPlaybackFailure(com.idealplayer.app.core.player.PlaybackFailure.NotFound, playbackOwner)
+            playerManager.reportPlaybackFailure(PlaybackFailure.NotFound, playbackOwner)
         }
     }
 
@@ -1178,6 +1198,7 @@ class PlayerViewModel @Inject constructor(
         )
 
         var switchErrorMessage: String? = null
+        var switchFailure: PlaybackFailure? = null
 
         try {
             currentOriginalUrl = resolvedSource.url
@@ -1236,6 +1257,7 @@ class PlayerViewModel @Inject constructor(
             hasConfirmedCurrentContent = previousPlaybackWasConfirmed
             _session.value = previousSession
             switchErrorMessage = state.value.errorMessage ?: buildPlaybackFailureMessage(channel.name)
+            switchFailure = state.value.failure ?: state.value.errorMessage?.let(::classifyPlaybackFailure)
 
             if (previousPlaybackWasConfirmed && previousUrl.isNotBlank()) {
                 playAuthorized(
@@ -1251,7 +1273,8 @@ class PlayerViewModel @Inject constructor(
                 LiveChannelSwitchState(
                     targetChannelId = channel.id,
                     targetTitle = channel.name,
-                    errorMessage = switchErrorMessage
+                    errorMessage = switchErrorMessage,
+                    failure = switchFailure
                 )
             }
         }
@@ -1325,20 +1348,24 @@ class PlayerViewModel @Inject constructor(
         channelId: Long,
         title: String,
         errorMessage: String?,
+        failure: PlaybackFailure?,
         allowAutoRetry: Boolean
     ) {
         val resolvedTitle = title.ifBlank { "This channel" }
         val resolvedError = errorMessage ?: buildPlaybackFailureMessage(resolvedTitle)
+        val resolvedFailure = failure ?: errorMessage?.let(::classifyPlaybackFailure)
         liveNavigationAnchorChannelId = channelId.takeIf { it > 0L }
         _liveChannelSwitch.value = LiveChannelSwitchState(
             targetChannelId = channelId.takeIf { it > 0L },
             targetTitle = title,
-            errorMessage = resolvedError
+            errorMessage = resolvedError,
+            failure = resolvedFailure
         )
 
-        if (allowAutoRetry && !isNonRetryablePlaybackError(resolvedError)) {
+        if (allowAutoRetry && !isNonRetryablePlaybackError(resolvedError, resolvedFailure)) {
             retryManager.startRetry(
                 errorMessage = resolvedError,
+                failure = resolvedFailure,
                 onRetry = { retryCurrent() },
                 onExhausted = { Timber.w("Auto-retry exhausted") }
             )
@@ -1388,7 +1415,7 @@ class PlayerViewModel @Inject constructor(
             }
 
             Timber.w("LivePlayback candidate failed: %s", SensitiveLog.redactUrl(candidate))
-            if (isUnavailableHttpStatus(state.value.errorMessage)) {
+            if (isUnavailableHttpStatus(state.value.httpStatus, state.value.errorMessage)) {
                 Timber.w("LivePlayback HTTP unavailable, moving to the next candidate")
             } else if (!shouldRetryCurrentLiveCandidate(candidate, state.value)) {
                 Timber.w(
@@ -1722,7 +1749,8 @@ class PlayerViewModel @Inject constructor(
             bufferedAheadMs >= LIVE_WARMUP_MIN_BUFFER_AHEAD_MS
     }
 
-    private fun isUnavailableHttpStatus(errorMessage: String?): Boolean {
+    private fun isUnavailableHttpStatus(httpStatus: Int?, errorMessage: String?): Boolean {
+        if (httpStatus != null) return httpStatus in UNAVAILABLE_HTTP_STATUSES
         val message = errorMessage.orEmpty()
         return listOf(403, 404, 410, 429, 503).any { code ->
             message.contains("Response code: $code") ||
@@ -1831,7 +1859,7 @@ class PlayerViewModel @Inject constructor(
         currentTitle = ""
         _liveChannelSwitch.value = LiveChannelSwitchState()
         playerManager.stop(playbackOwner)
-        playerManager.reportPlaybackFailure(com.idealplayer.app.core.player.PlaybackFailure.Authorization, playbackOwner)
+        playerManager.reportPlaybackFailure(PlaybackFailure.Authorization, playbackOwner)
         _playerReady.value = true
     }
 

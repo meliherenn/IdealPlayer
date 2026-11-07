@@ -121,7 +121,12 @@ data class PlayerState(
     val selectedSubtitleTrack: Int = -1,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
+    /** Diagnostic engine text. May contain technical detail; never shown to users verbatim. */
     val errorMessage: String? = null,
+    /** Typed failure for the current error, when the engine can classify it. */
+    val failure: PlaybackFailure? = null,
+    /** HTTP status of the failed media request, when known. */
+    val httpStatus: Int? = null,
     val aspectRatioMode: AspectRatioMode = AspectRatioMode.FIT,
     // Quality fields
     val availableQualities: List<QualityOption> = emptyList(),

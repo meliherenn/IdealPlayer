@@ -139,6 +139,8 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.idealplayer.app.ui.player.PlayerLifecycleEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.idealplayer.app.R
+import com.idealplayer.app.ui.player.displayFailure
+import com.idealplayer.app.ui.player.playbackFailureText
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.StateFlow
 import com.idealplayer.app.core.common.StringUtils
@@ -1660,9 +1662,11 @@ fun TvPlayerScreen(
 
         if (showPlaybackError) {
             TvErrorState(
-                message = liveChannelSwitch.errorMessage
-                    ?: playerState.errorMessage
-                    ?: stringResource(R.string.playback_error),
+                message = if (!liveChannelSwitch.errorMessage.isNullOrBlank()) {
+                    playbackFailureText(liveChannelSwitch.failure, liveChannelSwitch.targetTitle)
+                } else {
+                    playbackFailureText(playerState.displayFailure())
+                },
                 onRetry = {
                     showOverlay(TvOverlayAction.PLAY_PAUSE)
                     viewModel.clearLiveChannelSwitchError()

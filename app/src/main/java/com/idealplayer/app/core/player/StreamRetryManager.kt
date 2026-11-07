@@ -22,6 +22,7 @@ enum class StreamErrorType {
     NO_INTERNET,       // Device has no network connection at all
     STREAM_OFFLINE,    // Network OK, but the stream itself is unreachable
     PLAYBACK_ERROR,    // Generic playback error (codec, auth, etc.)
+    CONNECTION_LIMIT,  // Provider refused a new session (account connection limit)
     UNKNOWN
 }
 
@@ -61,6 +62,10 @@ class StreamRetryManager @Inject constructor(
 
     private val backoffDelaysMs = listOf(2_000L, 4_000L, 8_000L)
 
+    private companion object {
+        const val CONNECTION_LIMIT_MIN_DELAY_MS = 5_000L
+    }
+
     /**
      * Current network connectivity status.
      */
@@ -75,10 +80,11 @@ class StreamRetryManager @Inject constructor(
     /**
      * Classify the given [PlaybackState] / [errorMessage] into a [StreamErrorType].
      */
-    fun classifyError(errorMessage: String?): StreamErrorType {
+    fun classifyError(errorMessage: String?, failure: PlaybackFailure? = null): StreamErrorType {
         if (!isNetworkAvailable) return StreamErrorType.NO_INTERNET
+        failure?.let { return streamErrorTypeFor(it) }
 
-        val msg = errorMessage?.lowercase() ?: return StreamErrorType.STREAM_OFFLINE
+        val msg = errorMessage?.lowercase(java.util.Locale.ROOT) ?: return StreamErrorType.STREAM_OFFLINE
         return when {
             msg.contains("connection") || msg.contains("network") ||
                 msg.contains("timeout") || msg.contains("unreachable") -> StreamErrorType.STREAM_OFFLINE
@@ -99,16 +105,21 @@ class StreamRetryManager @Inject constructor(
      */
     fun startRetry(
         errorMessage: String?,
+        failure: PlaybackFailure? = null,
         onRetry: suspend () -> Unit,
         onExhausted: (StreamErrorType) -> Unit
     ) {
         retryJob?.cancel()
-        val errorType = classifyError(errorMessage)
+        val errorType = classifyError(errorMessage, failure)
         val maxAttempts = backoffDelaysMs.size
 
         retryJob = scope.launch {
             for (attempt in 1..maxAttempts) {
-                val delayMs = backoffDelaysMs.getOrElse(attempt - 1) { 8_000L }
+                val delayMs = backoffDelaysMs.getOrElse(attempt - 1) { 8_000L }.let { base ->
+                    // A provider releases the previous session only after a few seconds;
+                    // retrying sooner just hits the connection limit again.
+                    if (errorType == StreamErrorType.CONNECTION_LIMIT) maxOf(base, CONNECTION_LIMIT_MIN_DELAY_MS) else base
+                }
 
                 // Countdown display
                 var secondsLeft = (delayMs / 1000).toInt()
@@ -228,16 +239,32 @@ class StreamRetryManager @Inject constructor(
     }
 }
 
+internal fun streamErrorTypeFor(failure: PlaybackFailure): StreamErrorType = when (failure) {
+    PlaybackFailure.ConnectionLimit -> StreamErrorType.CONNECTION_LIMIT
+    PlaybackFailure.Network,
+    PlaybackFailure.Timeout,
+    PlaybackFailure.ServerError,
+    PlaybackFailure.NotFound -> StreamErrorType.STREAM_OFFLINE
+    PlaybackFailure.Decoder,
+    PlaybackFailure.UnsupportedFormat,
+    PlaybackFailure.UnsupportedSource,
+    PlaybackFailure.Authorization,
+    PlaybackFailure.SurfaceLost -> StreamErrorType.PLAYBACK_ERROR
+    PlaybackFailure.Unknown -> StreamErrorType.UNKNOWN
+}
+
 internal fun retryAttemptMessageRes(errorType: StreamErrorType): Int = when (errorType) {
     StreamErrorType.NO_INTERNET -> R.string.retry_no_internet_attempt
     StreamErrorType.STREAM_OFFLINE -> R.string.retry_stream_offline_attempt
     StreamErrorType.PLAYBACK_ERROR -> R.string.retry_playback_error_attempt
+    StreamErrorType.CONNECTION_LIMIT -> R.string.retry_connection_limit_attempt
     StreamErrorType.UNKNOWN -> R.string.retry_unknown_attempt
 }
 
 internal fun retryExhaustedMessageRes(errorType: StreamErrorType): Int = when (errorType) {
     StreamErrorType.NO_INTERNET -> R.string.retry_no_internet_exhausted
     StreamErrorType.STREAM_OFFLINE -> R.string.retry_stream_offline_exhausted
+    StreamErrorType.CONNECTION_LIMIT -> R.string.retry_connection_limit_exhausted
     StreamErrorType.PLAYBACK_ERROR,
     StreamErrorType.UNKNOWN -> R.string.retry_playback_error_exhausted
 }

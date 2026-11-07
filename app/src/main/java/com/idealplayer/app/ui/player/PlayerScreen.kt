@@ -678,11 +678,8 @@ fun PlayerScreen(
                             tint = IdealPlayerColors.Error,
                             modifier = Modifier.size(44.dp)
                         )
-                        val displayError = retryState.userMessage
-                            .ifBlank {
-                                playerState.errorMessage
-                                    ?: stringResource(R.string.player_state_error)
-                            }
+                        val failureText = playbackFailureText(playerState.displayFailure())
+                        val displayError = retryState.userMessage.ifBlank { failureText }
                         Text(
                             text = displayError,
                             color = Color.White,

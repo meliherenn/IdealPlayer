@@ -472,7 +472,7 @@ class ExoPlayerEngine @Inject constructor(
     }
 
     fun setPreferredSubtitleLanguage(langCode: String) {
-        val lower = langCode.lowercase(Locale.getDefault()).trim()
+        val lower = langCode.lowercase(Locale.ROOT).trim()
         if (lower == "off" || lower == "none") {
             preferredSubtitleLanguage = null
             disableSubtitles()
@@ -689,11 +689,14 @@ class ExoPlayerEngine @Inject constructor(
                 pendingPlaybackRequest = null
                 stopProgressTracking()
                 networkThroughputSampler.reset()
+                val classified = classifyMedia3Error(error)
                 _state.value = _state.value.copy(
                     requestId = activeRequestId,
                     playbackState = PlaybackState.ERROR,
                     isPlaying = false,
                     errorMessage = buildPlaybackErrorMessage(error),
+                    failure = classified.failure,
+                    httpStatus = classified.httpStatus,
                     hasRenderedFirstFrame = false,
                     isPlaybackConfirmed = false,
                     networkSpeedKbps = 0L
@@ -826,7 +829,7 @@ class ExoPlayerEngine @Inject constructor(
                 val liveMin = (requestedBufferMs / 2).coerceIn(7_500, 18_000)
                 val liveMax = requestedBufferMs.coerceIn(liveMin + 4_000, 28_000)
                 val (startupBufferMs, rebufferMs) =
-                    when (configuredLatencyMode.uppercase(Locale.getDefault())) {
+                    when (configuredLatencyMode.uppercase(Locale.ROOT)) {
                         LiveLatencyMode.LOW_LATENCY.name -> 400 to 1_200
                         LiveLatencyMode.STABLE.name -> 1_000 to 2_500
                         else -> 700 to 1_800
@@ -931,7 +934,7 @@ class ExoPlayerEngine @Inject constructor(
     }
 
     private fun inferMimeType(url: String): String? {
-        val normalized = url.substringBefore("?").lowercase(Locale.getDefault())
+        val normalized = url.substringBefore("?").lowercase(Locale.ROOT)
         return when {
             normalized.endsWith(".m3u8") -> MimeTypes.APPLICATION_M3U8
             normalized.endsWith(".mpd") -> MimeTypes.APPLICATION_MPD
@@ -945,7 +948,7 @@ class ExoPlayerEngine @Inject constructor(
     }
 
     private fun resolveLiveTargetOffsetMs(): Long {
-        return when (configuredLatencyMode.uppercase(Locale.getDefault())) {
+        return when (configuredLatencyMode.uppercase(Locale.ROOT)) {
             LiveLatencyMode.LOW_LATENCY.name -> 2_500L
             LiveLatencyMode.STABLE.name -> 8_000L
             else -> 5_000L
@@ -1245,6 +1248,7 @@ class ExoPlayerEngine @Inject constructor(
             playbackState = playbackState,
             isPlaying = exoPlayer.isPlaying && playbackState == PlaybackState.PLAYING,
             errorMessage = unsupportedTrackError ?: _state.value.errorMessage,
+            failure = if (unsupportedTrackError != null) PlaybackFailure.UnsupportedFormat else _state.value.failure,
             currentPosition = exoPlayer.currentPosition.coerceAtLeast(0L),
             duration = exoPlayer.duration.takeIf { it > 0L } ?: 0L,
             bufferedPosition = exoPlayer.bufferedPosition.coerceAtLeast(0L),
@@ -1605,7 +1609,7 @@ class ExoPlayerEngine @Inject constructor(
     }.joinToString()
 
     private fun normalizeLanguageCode(code: String): String {
-        return when (code.lowercase(Locale.getDefault()).trim()) {
+        return when (code.lowercase(Locale.ROOT).trim()) {
             "tr", "tur", "turkish" -> "tur"
             "en", "eng", "english" -> "eng"
             "ar", "ara", "arabic" -> "ara"
@@ -1619,7 +1623,7 @@ class ExoPlayerEngine @Inject constructor(
             "ko", "kor", "korean" -> "kor"
             "zh", "zho", "chi", "chinese" -> "zho"
             "system" -> Locale.getDefault().isO3Language
-            else -> code.lowercase(Locale.getDefault()).take(3)
+            else -> code.lowercase(Locale.ROOT).take(3)
         }
     }
 
@@ -1732,7 +1736,7 @@ class ExoPlayerEngine @Inject constructor(
             }
         }
 
-        val normalized = rawMessage.lowercase(Locale.getDefault())
+        val normalized = rawMessage.lowercase(Locale.ROOT)
         return when {
             normalized.contains("video/hevc") ||
                 normalized.contains("hvc1") ||

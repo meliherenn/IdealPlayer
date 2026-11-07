@@ -347,4 +347,17 @@
     <string name="parental_recovery_confirm_title">Remove parental controls and playlists?</string>
     <string name="parental_recovery_confirm_message">This permanently removes the parental settings and every playlist on this device.</string>
     <string name="parental_recovery_failed">Reset could not be completed. Try again.</string>
+    <string name="retry_connection_limit_attempt">Provider connection limit reached, waiting for the previous session to close… (%1$d/%2$d)</string>
+    <string name="retry_connection_limit_exhausted">The provider is not accepting a new connection. If your account is in use on another device, close it and try again.</string>
+    <string name="playback_failure_connection_limit">The provider\'s simultaneous connection limit was reached. If your account is open on another device, close it and try again in a few seconds.</string>
+    <string name="playback_failure_authorization">The provider denied access to this stream. Check that your account is active.</string>
+    <string name="playback_failure_not_found">The stream was not found at the provider. Try refreshing the playlist.</string>
+    <string name="playback_failure_server">The provider\'s server is not responding right now. Try again shortly.</string>
+    <string name="playback_failure_network">Could not connect to the stream. Check your internet connection.</string>
+    <string name="playback_failure_timeout">The stream did not respond in time. Try again.</string>
+    <string name="playback_failure_unsupported_format">This stream\'s video or audio format is not supported on this device.</string>
+    <string name="playback_failure_decoder">The device decoder could not open this stream. Try again or switch the player in settings.</string>
+    <string name="playback_failure_source">The stream format could not be read. Try another channel.</string>
+    <string name="playback_failure_generic">The stream could not be started. Try again.</string>
+    <string name="playback_failure_with_title">%1$s: %2$s</string>
 </resources>

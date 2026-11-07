@@ -214,6 +214,7 @@ class PlayerManager @Inject constructor(
         _playerState.value = PlayerState(
             playbackState = PlaybackState.ERROR,
             errorMessage = "Content is unavailable",
+            failure = failure,
             aspectRatioMode = preferredAspectRatio,
             videoQualityMode = preferredVideoQualityMode,
             playbackSpeed = defaultPlaybackSpeed
@@ -287,7 +288,9 @@ class PlayerManager @Inject constructor(
                     _playerState.value = engineState.copy(
                         playbackState = PlaybackState.BUFFERING,
                         isPlaying = false,
-                        errorMessage = null
+                        errorMessage = null,
+                        failure = null,
+                        httpStatus = null
                     )
                     if (requestId != null) {
                         _sessionState.value = PlaybackSessionState.Recovering(
@@ -349,7 +352,7 @@ class PlayerManager @Inject constructor(
                 ) {
                     _recoveryState.value = _recoveryState.value.copy(
                         isRecovering = false,
-                        lastErrorCategory = classifyPlaybackError(engineState.errorMessage)
+                        lastErrorCategory = classifyPlaybackFailure(engineState.errorMessage, engineState).category
                     )
                 }
                 updateDiagnostics(engine.engineName)
@@ -549,6 +552,7 @@ class PlayerManager @Inject constructor(
                 _playerState.value = PlayerState(
                     playbackState = PlaybackState.ERROR,
                     errorMessage = "Playback engine switch failed",
+                    failure = PlaybackFailure.Unknown,
                     aspectRatioMode = preferredAspectRatio,
                     videoQualityMode = preferredVideoQualityMode,
                     playbackSpeed = defaultPlaybackSpeed
@@ -637,6 +641,7 @@ class PlayerManager @Inject constructor(
                         _playerState.value = PlayerState(
                             playbackState = PlaybackState.ERROR,
                             errorMessage = "Playback engine is not initialized",
+                            failure = PlaybackFailure.Unknown,
                             aspectRatioMode = preferredAspectRatio,
                             videoQualityMode = preferredVideoQualityMode,
                             playbackSpeed = defaultPlaybackSpeed

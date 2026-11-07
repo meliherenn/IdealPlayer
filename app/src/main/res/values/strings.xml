@@ -348,4 +348,17 @@
     <string name="parental_recovery_confirm_title">Ebeveyn kilidi ve listeler silinsin mi?</string>
     <string name="parental_recovery_confirm_message">Bu işlem ebeveyn ayarlarını ve bu cihazdaki tüm oynatma listelerini kalıcı olarak siler.</string>
     <string name="parental_recovery_failed">Sıfırlama tamamlanamadı. Tekrar deneyin.</string>
+    <string name="retry_connection_limit_attempt">Sağlayıcı bağlantı sınırına ulaşıldı, önceki oturumun kapanması bekleniyor… (%1$d/%2$d)</string>
+    <string name="retry_connection_limit_exhausted">Sağlayıcı yeni bağlantıyı kabul etmiyor. Hesabınız başka bir cihazda açıksa kapatıp tekrar deneyin.</string>
+    <string name="playback_failure_connection_limit">Sağlayıcı aynı anda izin verilen bağlantı sayısına ulaştı. Hesabınız başka bir cihazda açıksa kapatın; birkaç saniye sonra tekrar deneyin.</string>
+    <string name="playback_failure_authorization">Sağlayıcı bu yayına erişimi reddetti. Hesabınızın aktif olduğunu kontrol edin.</string>
+    <string name="playback_failure_not_found">Yayın sağlayıcıda bulunamadı. Listeyi yenilemeyi deneyin.</string>
+    <string name="playback_failure_server">Sağlayıcı sunucusu şu an yanıt vermiyor. Biraz sonra tekrar deneyin.</string>
+    <string name="playback_failure_network">Yayına bağlanılamadı. İnternet bağlantınızı kontrol edin.</string>
+    <string name="playback_failure_timeout">Yayın zamanında yanıt vermedi. Tekrar deneyin.</string>
+    <string name="playback_failure_unsupported_format">Bu yayının görüntü/ses formatı bu cihazda desteklenmiyor.</string>
+    <string name="playback_failure_decoder">Cihazın çözücüsü bu yayını açamadı. Tekrar deneyin ya da ayarlardan oynatıcıyı değiştirin.</string>
+    <string name="playback_failure_source">Yayın biçimi okunamadı. Farklı bir kanal deneyin.</string>
+    <string name="playback_failure_generic">Yayın başlatılamadı. Tekrar deneyin.</string>
+    <string name="playback_failure_with_title">%1$s: %2$s</string>
 </resources>
