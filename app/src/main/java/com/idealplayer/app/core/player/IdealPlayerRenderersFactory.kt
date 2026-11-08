@@ -13,14 +13,16 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
+import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 import timber.log.Timber
 
 @OptIn(UnstableApi::class)
-class IdealPlayerRenderersFactory(
+internal class IdealPlayerRenderersFactory(
     context: Context,
     preferHardwareVideoDecoding: Boolean,
-    private val preferFfmpegAudioDecoding: Boolean = false
+    private val preferFfmpegAudioDecoding: Boolean = false,
+    private val surfaceSwapPolicy: SurfaceSwapPolicy? = null
 ) : DefaultRenderersFactory(context) {
 
     private val preferSoftwareVideoDecoding =
@@ -51,16 +53,36 @@ class IdealPlayerRenderersFactory(
     ) {
         // Keep video rendering strictly on platform MediaCodec renderers so extension mode
         // changes never activate experimental software video extensions ahead of hardware codecs.
+        val policy = surfaceSwapPolicy
+        if (policy == null) {
+            super.buildVideoRenderers(
+                context, EXTENSION_RENDERER_MODE_OFF, mediaCodecSelector, enableDecoderFallback,
+                eventHandler, eventListener, allowedVideoJoiningTimeMs, out
+            )
+            return
+        }
+        val defaults = ArrayList<Renderer>()
         super.buildVideoRenderers(
-            context,
-            EXTENSION_RENDERER_MODE_OFF,
-            mediaCodecSelector,
-            enableDecoderFallback,
-            eventHandler,
-            eventListener,
-            allowedVideoJoiningTimeMs,
-            out
+            context, EXTENSION_RENDERER_MODE_OFF, mediaCodecSelector, enableDecoderFallback,
+            eventHandler, eventListener, allowedVideoJoiningTimeMs, defaults
         )
+        defaults.forEach { renderer ->
+            out += if (renderer.javaClass == MediaCodecVideoRenderer::class.java) {
+                SurfaceSwapAwareVideoRenderer(
+                    MediaCodecVideoRenderer.Builder(context)
+                        .setCodecAdapterFactory(codecAdapterFactory)
+                        .setMediaCodecSelector(mediaCodecSelector)
+                        .setAllowedJoiningTimeMs(allowedVideoJoiningTimeMs)
+                        .setEnableDecoderFallback(enableDecoderFallback)
+                        .setEventHandler(eventHandler)
+                        .setEventListener(eventListener)
+                        .setMaxDroppedFramesToNotify(MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY),
+                    policy
+                )
+            } else {
+                renderer
+            }
+        }
     }
 
     override fun buildAudioRenderers(
@@ -133,6 +155,17 @@ class IdealPlayerRenderersFactory(
 
         return isEmulator
     }
+}
+
+/** Media3 asks once per codec instance, so a policy change applies from the next codec. */
+@OptIn(UnstableApi::class)
+private class SurfaceSwapAwareVideoRenderer(
+    builder: MediaCodecVideoRenderer.Builder,
+    private val policy: SurfaceSwapPolicy
+) : MediaCodecVideoRenderer(builder) {
+    override fun codecNeedsSetOutputSurfaceWorkaround(name: String): Boolean =
+        (policy.reinitForCurrentStream && isAmlogicVideoCodec(name)) ||
+            super.codecNeedsSetOutputSurfaceWorkaround(name)
 }
 
 @OptIn(UnstableApi::class)

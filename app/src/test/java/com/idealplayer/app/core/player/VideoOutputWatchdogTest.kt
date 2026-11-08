@@ -64,4 +64,22 @@ class VideoOutputWatchdogTest {
         // New codec counters start at zero; that is not a stall.
         assertThat(watchdog.observe(0, 2_600, true, 2_600, Any())).isFalse()
     }
+
+    @Test
+    fun `freeze right after a surface swap is caught within a second`() {
+        val watchdog = VideoOutputWatchdog()
+        watchdog.onSurfaceSwapped(nowMs = 0)
+        assertThat(watchdog.observe(rendered = 30, positionMs = 50_000, watching = true, nowMs = 0, decoder = decoder)).isFalse()
+        assertThat(watchdog.observe(30, 50_500, true, 500, decoder)).isFalse()
+        assertThat(watchdog.observe(30, 51_000, true, 1_000, decoder)).isTrue()
+    }
+
+    @Test
+    fun `fast detection ends after the post swap window`() {
+        val watchdog = VideoOutputWatchdog()
+        watchdog.onSurfaceSwapped(nowMs = 0)
+        watchdog.observe(30, 60_000, true, 10_000, decoder)
+        assertThat(watchdog.observe(30, 61_000, true, 11_000, decoder)).isFalse()
+        assertThat(watchdog.observe(30, 61_600, true, 11_600, decoder)).isTrue()
+    }
 }

@@ -60,4 +60,13 @@ class PlayerViewHandoverTest {
             )
         ).isFalse()
     }
+
+    @Test
+    fun `only low latency pins the live offset`() {
+        assertThat(liveTargetOffsetMs("LOW_LATENCY")).isEqualTo(2_500L)
+        assertThat(liveTargetOffsetMs("BALANCED")).isEqualTo(androidx.media3.common.C.TIME_UNSET)
+        assertThat(liveTargetOffsetMs("STABLE")).isEqualTo(androidx.media3.common.C.TIME_UNSET)
+        assertThat(liveMinOffsetMs("STABLE")).isEqualTo(12_000L)
+        assertThat(liveMinOffsetMs("BALANCED")).isEqualTo(androidx.media3.common.C.TIME_UNSET)
+    }
 }

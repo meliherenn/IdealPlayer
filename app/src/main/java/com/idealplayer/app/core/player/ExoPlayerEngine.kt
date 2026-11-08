@@ -139,6 +139,7 @@ class ExoPlayerEngine @Inject constructor(
     private var unsupportedTrackError: String? = null
     private val audioOutputReadiness = AudioOutputReadiness()
     private val videoOutputWatchdog = VideoOutputWatchdog()
+    private val surfaceSwapPolicy = SurfaceSwapPolicy()
     private var firstFrameRendered = false
     private var playbackConfirmationBaselinePositionMs = C.TIME_UNSET
     private var playbackProgressConfirmed = false
@@ -208,6 +209,7 @@ class ExoPlayerEngine @Inject constructor(
             val exoPlayer = player ?: return@runOnMain
             activeRequestId = requestId
             lastPlayedUrl = url
+            surfaceSwapPolicy.onStreamStarted(url)
             lastPlayedStartPosition = startPosition
             ffmpegAudioRetryAttempted = false
             behindLiveWindowRecoveryTimestampsMs.clear()
@@ -559,8 +561,14 @@ class ExoPlayerEngine @Inject constructor(
     private fun switchToPlayerView(view: PlayerView) {
         val retiringView = playerView
         playerView = view
-        // A new surface gets its own recovery budget.
-        videoOutputWatchdog.reset()
+        // A new surface gets its own recovery budget. Fast freeze detection only applies when the
+        // codec is moved with setOutputSurface; a re-created codec first shows one frame and then
+        // legitimately waits for the clock to reach the next keyframe.
+        if (surfaceSwapPolicy.reinitForCurrentStream) {
+            videoOutputWatchdog.reset()
+        } else {
+            videoOutputWatchdog.onSurfaceSwapped(android.os.SystemClock.elapsedRealtime())
+        }
         disposeSurfaceBinding()
         surfaceReady = false
         if (hasVideoTrack) {
@@ -678,7 +686,8 @@ class ExoPlayerEngine @Inject constructor(
         val renderersFactory = IdealPlayerRenderersFactory(
             context = context,
             preferHardwareVideoDecoding = configuredPreferHw,
-            preferFfmpegAudioDecoding = preferFfmpegAudioForCurrentStream
+            preferFfmpegAudioDecoding = preferFfmpegAudioForCurrentStream,
+            surfaceSwapPolicy = surfaceSwapPolicy
         )
 
         val exoPlayer = ExoPlayer.Builder(context)
@@ -979,6 +988,7 @@ class ExoPlayerEngine @Inject constructor(
                     setLiveConfiguration(
                         MediaItem.LiveConfiguration.Builder()
                             .setTargetOffsetMs(resolveLiveTargetOffsetMs())
+                            .setMinOffsetMs(resolveLiveMinOffsetMs())
                             .setMinPlaybackSpeed(0.97f)
                             .setMaxPlaybackSpeed(1.03f)
                             .build()
@@ -1049,13 +1059,9 @@ class ExoPlayerEngine @Inject constructor(
         }
     }
 
-    private fun resolveLiveTargetOffsetMs(): Long {
-        return when (configuredLatencyMode.uppercase(Locale.ROOT)) {
-            LiveLatencyMode.LOW_LATENCY.name -> 2_500L
-            LiveLatencyMode.STABLE.name -> 8_000L
-            else -> 5_000L
-        }
-    }
+    private fun resolveLiveTargetOffsetMs(): Long = liveTargetOffsetMs(configuredLatencyMode)
+
+    private fun resolveLiveMinOffsetMs(): Long = liveMinOffsetMs(configuredLatencyMode)
 
     private fun configurePlayerView(view: PlayerView) {
         view.setEnableComposeSurfaceSyncWorkaround(true)
@@ -1769,14 +1775,19 @@ class ExoPlayerEngine @Inject constructor(
         val stillImageTrack = frameRate > 0f && frameRate < MIN_WATCHED_VIDEO_FPS
         val watching = hasVideoTrack && surfaceReady && exoPlayer.isPlaying &&
             exoPlayer.playerError == null && !stillImageTrack
+        val nowMs = android.os.SystemClock.elapsedRealtime()
         val stalled = videoOutputWatchdog.observe(
             rendered = counters?.renderedOutputBufferCount ?: 0,
             positionMs = exoPlayer.currentPosition,
             watching = watching,
-            nowMs = android.os.SystemClock.elapsedRealtime(),
+            nowMs = nowMs,
             decoder = counters
         )
         if (!stalled) return
+        if (videoOutputWatchdog.isWithinPostSwapWindow(nowMs)) {
+            // The codec re-created below, and later swaps of this stream, avoid setOutputSurface.
+            lastPlayedUrl?.let(surfaceSwapPolicy::onFreezeAfterSwap)
+        }
         val format = exoPlayer.videoFormat
         Timber.w(
             "Video output stalled while playing; re-creating video decoder (attempt %d): rendered=%d dropped=%d skipped=%d format=%s %dx%d@%s",
@@ -1887,6 +1898,18 @@ class ExoPlayerEngine @Inject constructor(
         }
     }
 }
+
+/**
+ * Only low-latency mode pins the live offset. Otherwise Media3 keeps the stream's own hold-back
+ * (HLS: three target durations). A fixed 5 s offset sat inside the last 6-10 s segment of IPTV
+ * HLS playlists, so playback caught up with the live edge and rebuffered ~8 s after opening.
+ */
+internal fun liveTargetOffsetMs(latencyMode: String): Long =
+    if (latencyMode.uppercase(Locale.ROOT) == LiveLatencyMode.LOW_LATENCY.name) 2_500L else C.TIME_UNSET
+
+/** Stable mode additionally never lets speed adjustment move closer than 12 s to the edge. */
+internal fun liveMinOffsetMs(latencyMode: String): Long =
+    if (latencyMode.uppercase(Locale.ROOT) == LiveLatencyMode.STABLE.name) 12_000L else C.TIME_UNSET
 
 /**
  * Keeps the current surface until a newly composed SurfaceView has a valid surface, so a
