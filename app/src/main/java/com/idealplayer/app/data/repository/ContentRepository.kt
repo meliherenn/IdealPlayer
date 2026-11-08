@@ -250,16 +250,17 @@ class ContentRepository @Inject constructor(
         offset: Int, query: String = ""
     ): CatalogPage<Channel> = withContext(Dispatchers.IO) {
         val allowed = permittedCategories(CatalogTable.CHANNELS, playlistId)
-        database.withTransaction {
-            val total = channelDao.browseCount(catalogQuery(
-                CatalogTable.CHANNELS, playlistId, groupTitle, allowed, query = query, count = true
-            ))
-            val rows = channelDao.browse(catalogQuery(
-                CatalogTable.CHANNELS, playlistId, groupTitle, allowed, sort = 0,
-                query = query, limit = limit, offset = offset
-            ))
-            CatalogPage(rows.map { it.toCatalogModel() }, total)
-        }
+        // Plain reads on a WAL reader connection: a write transaction (EPG import, catalog
+        // refresh) must never hold the browse list on its loading spinner. A total that is
+        // briefly out of step with the page only affects whether another page is offered.
+        val total = channelDao.browseCount(catalogQuery(
+            CatalogTable.CHANNELS, playlistId, groupTitle, allowed, query = query, count = true
+        ))
+        val rows = channelDao.browse(catalogQuery(
+            CatalogTable.CHANNELS, playlistId, groupTitle, allowed, sort = 0,
+            query = query, limit = limit, offset = offset
+        ))
+        CatalogPage(rows.map { it.toCatalogModel() }, total)
     }
 
     suspend fun getChannelFilteredCount(playlistId: Long, groupTitle: String?): Int = withContext(Dispatchers.IO) {
@@ -329,16 +330,17 @@ class ContentRepository @Inject constructor(
         offset: Int
     ): CatalogPage<Movie> = withContext(Dispatchers.IO) {
         val allowed = permittedCategories(CatalogTable.MOVIES, playlistId)
-        database.withTransaction {
-            val total = movieDao.browseCount(catalogQuery(
-                CatalogTable.MOVIES, playlistId, category, allowed, query = "", count = true
-            ))
-            val rows = movieDao.browse(catalogQuery(
-                CatalogTable.MOVIES, playlistId, category, allowed, sort = sortOption.ordinal,
-                query = "", limit = limit, offset = offset, slim = true
-            ))
-            CatalogPage(rows.map { it.toCatalogModel() }, total)
-        }
+        // Plain reads on a WAL reader connection: a write transaction (EPG import, catalog
+        // refresh) must never hold the browse list on its loading spinner. A total that is
+        // briefly out of step with the page only affects whether another page is offered.
+        val total = movieDao.browseCount(catalogQuery(
+            CatalogTable.MOVIES, playlistId, category, allowed, query = "", count = true
+        ))
+        val rows = movieDao.browse(catalogQuery(
+            CatalogTable.MOVIES, playlistId, category, allowed, sort = sortOption.ordinal,
+            query = "", limit = limit, offset = offset, slim = true
+        ))
+        CatalogPage(rows.map { it.toCatalogModel() }, total)
     }
 
     suspend fun getMovieFilteredCount(playlistId: Long, category: String?): Int = withContext(Dispatchers.IO) {
@@ -504,16 +506,17 @@ class ContentRepository @Inject constructor(
         offset: Int
     ): CatalogPage<Series> = withContext(Dispatchers.IO) {
         val allowed = permittedCategories(CatalogTable.SERIES, playlistId)
-        database.withTransaction {
-            val total = seriesDao.browseCount(catalogQuery(
-                CatalogTable.SERIES, playlistId, category, allowed, query = "", count = true
-            ))
-            val rows = seriesDao.browse(catalogQuery(
-                CatalogTable.SERIES, playlistId, category, allowed, sort = sortOption.ordinal,
-                query = "", limit = limit, offset = offset, slim = true
-            ))
-            CatalogPage(rows.map { it.toModel() }, total)
-        }
+        // Plain reads on a WAL reader connection: a write transaction (EPG import, catalog
+        // refresh) must never hold the browse list on its loading spinner. A total that is
+        // briefly out of step with the page only affects whether another page is offered.
+        val total = seriesDao.browseCount(catalogQuery(
+            CatalogTable.SERIES, playlistId, category, allowed, query = "", count = true
+        ))
+        val rows = seriesDao.browse(catalogQuery(
+            CatalogTable.SERIES, playlistId, category, allowed, sort = sortOption.ordinal,
+            query = "", limit = limit, offset = offset, slim = true
+        ))
+        CatalogPage(rows.map { it.toModel() }, total)
     }
 
     suspend fun getSeriesFilteredCount(playlistId: Long, category: String?): Int = withContext(Dispatchers.IO) {
