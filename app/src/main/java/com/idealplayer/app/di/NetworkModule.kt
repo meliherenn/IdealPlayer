@@ -159,12 +159,27 @@ internal fun buildPlaybackOkHttpClient(
             cookieJar.loadForRequest(request.url)
         )
         if (cookies != null) builder.header("Cookie", cookies)
-        val response = chain.proceed(builder.build())
+        val outgoing = builder.build()
+        val response = try {
+            chain.proceed(outgoing)
+        } catch (error: javax.net.ssl.SSLException) {
+            if (com.idealplayer.app.BuildConfig.DIAGNOSTIC_LOGS) {
+                timber.log.Timber.w("Playback TLS failure at %s: %s", outgoing.url.diagnosticOrigin(), error.message)
+            }
+            throw error
+        }
+        if (com.idealplayer.app.BuildConfig.DIAGNOSTIC_LOGS && response.isRedirect) {
+            val target = response.header("Location")?.let(outgoing.url::resolve)
+            timber.log.Timber.d("Playback redirect %s -> %s", outgoing.url.diagnosticOrigin(), target?.diagnosticOrigin())
+        }
         // A network interceptor sees every redirect response, before the follow-up request.
         cookieJar.saveFromResponse(response.request.url, Cookie.parseAll(response.request.url, response.headers))
         response
     }
     .build()
+
+/** Scheme, host and port only: paths and queries of IPTV URLs carry account credentials. */
+private fun HttpUrl.diagnosticOrigin(): String = "$scheme://$host:$port"
 
 private val PUBLIC_PLAYBACK_HEADERS = setOf(
     "user-agent", "accept", "accept-encoding", "accept-language", "range", "if-range",
