@@ -936,12 +936,20 @@ class PlayerViewModel @Inject constructor(
         val navigationChannels = liveNavigationChannelsFor(channel)
         applyLiveNavigationContext(channel, navigationChannels)
         clearLiveChannelSwitchError()
-        Timber.d("LivePlayback scheduling latest channel switch to local id=%d", channel.id)
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val settleMs = liveZapSettleDelayMs(nowMs - lastLiveChannelRequestAtMs)
+        lastLiveChannelRequestAtMs = nowMs
+        Timber.d("LivePlayback scheduling latest channel switch to local id=%d settle=%dms", channel.id, settleMs)
         launchLatestLivePlayback {
+            // While the user is still zapping, a newer press cancels this job during the delay,
+            // so passed-over channels never open a provider connection.
+            if (settleMs > 0) delay(settleMs)
             applyLiveNavigationContext(channel, navigationChannels)
             switchLiveChannel(channel)
         }
     }
+
+    private var lastLiveChannelRequestAtMs = Long.MIN_VALUE / 2
 
     private var seamlessHandoffPrepared: Boolean = false
 
@@ -2029,3 +2037,15 @@ internal fun seriesPlaybackCandidates(url: String): List<String> {
 
 internal fun playbackStartPosition(requestedPosition: Long, autoResumeEnabled: Boolean): Long =
     if (autoResumeEnabled) requestedPosition.coerceAtLeast(0L) else 0L
+
+/**
+ * IPTV providers usually allow one connection per account and keep a closed one counted for a
+ * few seconds, so every channel opened during fast zapping risks HTTP 406/503 for the channel the
+ * user stops on. The first press starts at once; presses that follow within [ZAP_BURST_WINDOW_MS]
+ * wait [ZAP_SETTLE_DELAY_MS] and are dropped if another press arrives meanwhile.
+ */
+internal fun liveZapSettleDelayMs(sincePreviousRequestMs: Long): Long =
+    if (sincePreviousRequestMs in 0 until ZAP_BURST_WINDOW_MS) ZAP_SETTLE_DELAY_MS else 0L
+
+internal const val ZAP_BURST_WINDOW_MS = 800L
+internal const val ZAP_SETTLE_DELAY_MS = 350L
