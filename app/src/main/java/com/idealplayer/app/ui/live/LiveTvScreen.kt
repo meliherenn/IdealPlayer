@@ -69,7 +69,8 @@ import com.idealplayer.app.ui.components.*
 import com.idealplayer.app.ui.navigation.Routes
 import com.idealplayer.app.ui.player.PlayerLifecycleEffect
 import com.idealplayer.app.ui.player.PlayerShellMode
-import com.idealplayer.app.ui.player.PlayerSurfaceHost
+import com.idealplayer.app.ui.player.SharedVideoSlot
+import com.idealplayer.app.ui.player.SharedVideoSlotPriority
 import com.idealplayer.app.ui.player.PlayerSurfaceHostState
 import com.idealplayer.app.ui.player.PlayerViewModel
 import com.idealplayer.app.ui.player.playbackPresentationStates
@@ -895,8 +896,9 @@ private fun TvChannelPreview(
                 contentAlignment = Alignment.Center
             ) {
                 if (isInlinePlaying) {
-                    PlayerSurfaceHost(
+                    SharedVideoSlot(
                         modifier = Modifier.fillMaxSize(),
+                        priority = SharedVideoSlotPriority.PREVIEW,
                         playerEngine = inlinePlayerViewModel.playerManager.getEngine(),
                         playerState = inlinePlayerState,
                         surfaceState = PlayerSurfaceHostState(

@@ -91,7 +91,8 @@ import com.idealplayer.app.core.player.PlaybackProfile
 import com.idealplayer.app.core.player.resolveRelativeSeekPosition
 
 import com.idealplayer.app.ui.player.PlayerShellMode
-import com.idealplayer.app.ui.player.PlayerSurfaceHost
+import com.idealplayer.app.ui.player.SharedVideoSlot
+import com.idealplayer.app.ui.player.SharedVideoSlotPriority
 import com.idealplayer.app.ui.player.PlayerSurfaceHostState
 import com.idealplayer.app.ui.player.PlayerViewModel
 import com.idealplayer.app.ui.player.playbackPresentationStates
@@ -1096,8 +1097,9 @@ fun TvPlayerScreen(
                 }
             }
     ) {
-        PlayerSurfaceHost(
+        SharedVideoSlot(
             modifier = Modifier.fillMaxSize(),
+            priority = SharedVideoSlotPriority.FULLSCREEN,
             playerEngine = viewModel.playerManager.getEngine(),
             playerState = playerState,
             surfaceState = PlayerSurfaceHostState(

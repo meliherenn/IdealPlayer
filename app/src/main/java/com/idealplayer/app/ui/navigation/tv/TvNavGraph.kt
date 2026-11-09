@@ -28,6 +28,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.idealplayer.app.ui.player.SharedVideoLayerState
+import com.idealplayer.app.ui.player.SharedVideoLayer
+import com.idealplayer.app.ui.player.LocalSharedVideoLayer
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -151,6 +156,12 @@ fun TvNavGraph(
         showExitDialog = true
     }
 
+    // One video surface for every TV screen: preview and full screen only move a slot, so the
+    // decoder never has to switch surfaces (see SharedVideoLayer).
+    val sharedVideoLayer = remember { SharedVideoLayerState() }
+    CompositionLocalProvider(LocalSharedVideoLayer provides sharedVideoLayer) {
+    Box(modifier = Modifier.fillMaxSize()) {
+    SharedVideoLayer(sharedVideoLayer)
     NavHost(
         navController = navController,
         startDestination = TV_STARTUP
@@ -314,6 +325,8 @@ fun TvNavGraph(
                 }
             )
         }
+    }
+    }
     }
 
     if (showExitDialog) {
