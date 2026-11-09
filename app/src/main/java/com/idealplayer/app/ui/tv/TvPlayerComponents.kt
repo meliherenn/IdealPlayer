@@ -41,6 +41,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.DisposableEffect
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -653,8 +659,9 @@ internal fun tvPlaybackSubtitle(
 
 
 // ─── TV D-pad Seek Bar ─────────────────────────────────────────────────────────
-// Intercepts Left / Right D-pad key presses to seek ±10s.
-// Highlights in primary color when TV focus is on it.
+// Left / Right move a scrub target (accelerating while held); playback seeks once, after the
+// presses stop or on OK. Seeking on every press re-opened the IPTV stream each time, and the
+// bar snapped back when a slow seek took longer than its catch-up window.
 @Composable
 @OptIn(ExperimentalComposeUiApi::class)
 internal fun TvSeekBar(
@@ -673,8 +680,42 @@ internal fun TvSeekBar(
     var isFocused by remember { mutableStateOf(false) }
     var scrubPosition by remember { mutableLongStateOf(currentPosition.coerceIn(0L, duration)) }
     var pendingSeekElapsedMs by remember { mutableLongStateOf(0L) }
+    var scrubbing by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var commitJob by remember { mutableStateOf<Job?>(null) }
+    val latestOnSeekTo by rememberUpdatedState(onSeekTo)
+
+    fun commitScrub() {
+        commitJob?.cancel()
+        commitJob = null
+        if (!scrubbing) return
+        scrubbing = false
+        pendingSeekElapsedMs = SystemClock.elapsedRealtime()
+        latestOnSeekTo(scrubPosition)
+    }
+
+    fun scrubBy(deltaMs: Long) {
+        scrubPosition = resolveRelativeSeekPosition(
+            currentPosition = scrubPosition,
+            deltaMs = deltaMs,
+            duration = duration,
+            isSeekable = true
+        ) ?: scrubPosition
+        scrubbing = true
+        commitJob?.cancel()
+        commitJob = scope.launch {
+            delay(TV_SCRUB_COMMIT_DELAY_MS)
+            commitScrub()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        // Closing the panel mid-scrub still applies the chosen position.
+        onDispose { if (scrubbing) latestOnSeekTo(scrubPosition) }
+    }
 
     LaunchedEffect(currentPosition, duration, isFocused) {
+        if (scrubbing) return@LaunchedEffect
         if (!isFocused) {
             scrubPosition = currentPosition.coerceIn(0L, duration)
             pendingSeekElapsedMs = 0L
@@ -688,7 +729,8 @@ internal fun TvSeekBar(
                 enginePosition = currentPosition,
                 localPosition = scrubPosition,
                 duration = duration,
-                pendingAgeMs = pendingAgeMs
+                pendingAgeMs = pendingAgeMs,
+                pendingTimeoutMs = TV_SCRUB_SEEK_SETTLE_TIMEOUT_MS
             )
             if (resolvedPosition == currentPosition.coerceIn(0L, duration)) {
                 pendingSeekElapsedMs = 0L
@@ -721,6 +763,9 @@ internal fun TvSeekBar(
                     onFocused()
                     scrubPosition = currentPosition.coerceIn(0L, duration)
                     pendingSeekElapsedMs = 0L
+                } else {
+                    // Leaving the bar applies the chosen position instead of dropping it.
+                    commitScrub()
                 }
             }
             .onPreviewKeyEvent { event ->
@@ -728,37 +773,15 @@ internal fun TvSeekBar(
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (event.key) {
                     Key.DirectionLeft -> {
-                        val stepMs = tvSeekStepForRepeat(
-                            backwardStepMs,
-                            event.nativeKeyEvent.repeatCount
-                        )
-                        scrubPosition = resolveRelativeSeekPosition(
-                            currentPosition = scrubPosition,
-                            deltaMs = -stepMs,
-                            duration = duration,
-                            isSeekable = true
-                        ) ?: scrubPosition
-                        pendingSeekElapsedMs = SystemClock.elapsedRealtime()
-                        onSeekTo(scrubPosition)
+                        scrubBy(-tvScrubStepMs(backwardStepMs, event.nativeKeyEvent.repeatCount, duration))
                         true
                     }
                     Key.DirectionRight -> {
-                        val stepMs = tvSeekStepForRepeat(
-                            forwardStepMs,
-                            event.nativeKeyEvent.repeatCount
-                        )
-                        scrubPosition = resolveRelativeSeekPosition(
-                            currentPosition = scrubPosition,
-                            deltaMs = stepMs,
-                            duration = duration,
-                            isSeekable = true
-                        ) ?: scrubPosition
-                        pendingSeekElapsedMs = SystemClock.elapsedRealtime()
-                        onSeekTo(scrubPosition)
+                        scrubBy(tvScrubStepMs(forwardStepMs, event.nativeKeyEvent.repeatCount, duration))
                         true
                     }
                     Key.DirectionCenter, Key.Enter -> {
-                        onSeekTo(scrubPosition)
+                        if (scrubbing) commitScrub() else latestOnSeekTo(scrubPosition)
                         true
                     }
                     else -> false

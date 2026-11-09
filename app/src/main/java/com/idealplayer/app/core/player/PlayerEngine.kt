@@ -239,22 +239,41 @@ internal fun buildTrackTitle(
  * entry and make duplicates deterministic using codec, channel count, then ordinal.
  */
 internal fun disambiguateTrackNames(tracks: List<TrackInfo>): List<TrackInfo> {
-    val duplicateNames = tracks
-        .groupingBy { it.name.trim().lowercase() }
-        .eachCount()
-        .filterValues { it > 1 }
-        .keys
-    if (duplicateNames.isEmpty()) return tracks
+    val groups = tracks.groupBy { it.name.trim().lowercase() }.filterValues { it.size > 1 }
+    if (groups.isEmpty()) return tracks
 
-    return tracks.mapIndexed { ordinal, track ->
-        if (track.name.trim().lowercase() !in duplicateNames) {
-            track
-        } else {
-            val details = buildList {
-                track.codec.trim().takeIf { it.isNotBlank() }?.uppercase()?.let(::add)
-                if (track.channelCount > 0) add("${track.channelCount}ch")
-            }.ifEmpty { listOf("#${ordinal + 1}") }
-            track.copy(name = "${track.name} • ${details.joinToString(" • ")}")
-        }
+    fun details(track: TrackInfo): List<String> = buildList {
+        readableCodecName(track.codec)?.let(::add)
+        if (track.channelCount > 0) add("${track.channelCount}ch")
+    }
+
+    return tracks.map { track ->
+        val group = groups[track.name.trim().lowercase()] ?: return@map track
+        val trackDetails = details(track)
+        // Codec details only help when they actually tell the duplicates apart.
+        val detailsDistinguish = trackDetails.isNotEmpty() &&
+            group.map(::details).distinct().size == group.size
+        val suffix = if (detailsDistinguish) trackDetails else listOf("#${group.indexOf(track) + 1}")
+        track.copy(name = "${track.name} • ${suffix.joinToString(" • ")}")
+    }
+}
+
+/** Short codec names for track lists; raw MIME types such as "application/x-subrip" read badly. */
+internal fun readableCodecName(codec: String): String? {
+    val value = codec.trim().lowercase()
+    if (value.isEmpty()) return null
+    return when {
+        "subrip" in value || value == "srt" -> "SRT"
+        "x-ssa" in value || "x-ass" in value -> "ASS"
+        "vtt" in value -> "WebVTT"
+        "ttml" in value -> "TTML"
+        "pgs" in value -> "PGS"
+        "dvbsubs" in value -> "DVB"
+        "vobsub" in value -> "VobSub"
+        "cea-608" in value || "cea608" in value -> "CEA-608"
+        "cea-708" in value || "cea708" in value -> "CEA-708"
+        "tx3g" in value -> "TX3G"
+        "/" in value -> value.substringAfterLast('/').removePrefix("x-").uppercase()
+        else -> value.uppercase()
     }
 }

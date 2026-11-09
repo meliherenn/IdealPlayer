@@ -6,6 +6,7 @@ import android.os.Build
 import android.util.TypedValue
 import android.view.Surface
 import android.view.SurfaceView
+import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
@@ -64,7 +65,8 @@ fun PlayerSurfaceHost(
     playerState: PlayerState,
     surfaceState: PlayerSurfaceHostState,
     onSurfaceBoundsChanged: (Rect) -> Unit = {},
-    placeholder: @Composable (() -> Unit)? = null
+    placeholder: @Composable (() -> Unit)? = null,
+    renderSubtitles: Boolean = true
 ) {
     if (!surfaceState.playerReady || playerEngine == null) {
         placeholder?.invoke()
@@ -88,6 +90,7 @@ fun PlayerSurfaceHost(
                 is ExoPlayerEngine -> {
                     ExoPlayerRenderer(
                         playerEngine = playerEngine,
+                        renderSubtitles = renderSubtitles,
                         playerState = playerState,
                         surfaceState = surfaceState,
                         viewportAspectRatio = viewportAspectRatio
@@ -117,6 +120,7 @@ private fun ComposeRect.toAndroidRect(): Rect = Rect(
 @OptIn(UnstableApi::class)
 private fun ExoPlayerRenderer(
     playerEngine: ExoPlayerEngine,
+    renderSubtitles: Boolean,
     playerState: PlayerState,
     surfaceState: PlayerSurfaceHostState,
     viewportAspectRatio: Float?
@@ -144,6 +148,7 @@ private fun ExoPlayerRenderer(
                     isFocusableInTouchMode = false
                 }
                 playerEngine.attachPlayerView(this)
+                subtitleView?.visibility = if (renderSubtitles) View.VISIBLE else View.GONE
                 applyCaptionStyle(this, surfaceState, systemCaption)
                 applyFrameRatePreference(videoSurfaceView, playerState, surfaceState)
             }
@@ -155,6 +160,7 @@ private fun ExoPlayerRenderer(
                 view.isFocusableInTouchMode = false
             }
             playerEngine.attachPlayerView(view)
+            view.subtitleView?.visibility = if (renderSubtitles) View.VISIBLE else View.GONE
             applyCaptionStyle(view, surfaceState, systemCaption)
             applyFrameRatePreference(view.videoSurfaceView, playerState, surfaceState)
         },
@@ -209,7 +215,11 @@ private fun VlcRenderer(
 
 @OptIn(UnstableApi::class)
 private fun applyCaptionStyle(view: PlayerView, state: PlayerSurfaceHostState, system: SystemCaptionPreferenceSnapshot?) {
-    val subtitleView = view.subtitleView ?: return
+    applyCaptionStyle(view.subtitleView ?: return, state, system)
+}
+
+@OptIn(UnstableApi::class)
+internal fun applyCaptionStyle(subtitleView: SubtitleView, state: PlayerSurfaceHostState, system: SystemCaptionPreferenceSnapshot?) {
     if (system != null) {
         subtitleView.setStyle(CaptionStyleCompat(
             system.foregroundColor, system.backgroundColor, system.windowColor,
@@ -336,5 +346,41 @@ internal fun Modifier.playerViewport(
     } else {
         fillMaxWidth()
             .aspectRatio(targetAspectRatio)
+    }
+}
+
+/**
+ * Subtitles drawn above a [SharedVideoSlot]. The slot clears its area so the shared video layer
+ * shows through, which would also erase the PlayerView's own subtitle view; the layer hides that
+ * view and the slot draws the same cues here instead.
+ */
+@Composable
+@OptIn(UnstableApi::class)
+internal fun ExoSubtitleOverlay(
+    playerEngine: ExoPlayerEngine,
+    playerState: PlayerState,
+    surfaceState: PlayerSurfaceHostState
+) {
+    val context = LocalContext.current
+    val cues by playerEngine.cues.collectAsStateWithLifecycle()
+    val systemCaption = if (surfaceState.useSystemCaptionStyle) {
+        val preferences = remember(context) { SystemCaptionPreferences(context) }
+        val changes = remember(preferences) { preferences.changes() }
+        val snapshot by changes.collectAsStateWithLifecycle(initialValue = preferences.snapshot())
+        snapshot
+    } else null
+    BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val viewportAspectRatio = if (maxHeight > 0.dp) maxWidth.value / maxHeight.value else null
+        AndroidView(
+            factory = { SubtitleView(it) },
+            update = { view ->
+                applyCaptionStyle(view, surfaceState, systemCaption)
+                view.setCues(cues)
+            },
+            modifier = Modifier.playerViewport(
+                targetAspectRatio = playerEngine.getViewportAspectRatio(playerState.aspectRatioMode),
+                viewportAspectRatio = viewportAspectRatio
+            )
+        )
     }
 }

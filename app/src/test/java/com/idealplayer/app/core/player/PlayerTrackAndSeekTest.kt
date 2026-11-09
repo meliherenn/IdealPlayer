@@ -80,6 +80,26 @@ class PlayerTrackAndSeekTest {
     }
 
     @Test
+    fun `duplicate subtitles with the same codec are numbered instead of showing the mime type`() {
+        val tracks = disambiguateTrackNames(
+            listOf(
+                TrackInfo(index = 0, name = "English", codec = "application/x-subrip"),
+                TrackInfo(index = 1, name = "English", codec = "application/x-subrip"),
+                TrackInfo(index = 2, name = "Turkish", codec = "application/x-subrip")
+            )
+        )
+
+        assertThat(tracks.map(TrackInfo::name)).containsExactly(
+            "English • #1",
+            "English • #2",
+            "Turkish"
+        ).inOrder()
+        assertThat(readableCodecName("application/x-subrip")).isEqualTo("SRT")
+        assertThat(readableCodecName("text/vtt")).isEqualTo("WebVTT")
+        assertThat(readableCodecName("ac3")).isEqualTo("AC3")
+    }
+
+    @Test
     fun `duplicate unknown subtitles are retained and numbered`() {
         val tracks = disambiguateTrackNames(
             listOf(

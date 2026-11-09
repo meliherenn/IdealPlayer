@@ -52,6 +52,9 @@ class TvPlayerSeekBarFocusTest {
             keyUp(Key.DirectionRight)
         }
 
+        // The bar only moves its target; playback seeks once the presses stop.
+        composeRule.runOnIdle { assertEquals(-1L, targetPosition) }
+        composeRule.mainClock.advanceTimeBy(TV_SCRUB_COMMIT_DELAY_MS + 100L)
         composeRule.runOnIdle {
             assertEquals(50_000L, targetPosition)
         }

@@ -172,6 +172,27 @@ internal fun tvSeekStepForRepeat(baseStepMs: Long, repeatCount: Int): Long {
     return if (safeBase > Long.MAX_VALUE / multiplier) Long.MAX_VALUE else safeBase * multiplier
 }
 
+/** Idle time after the last Left/Right press before the seek bar actually seeks. */
+internal const val TV_SCRUB_COMMIT_DELAY_MS = 700L
+
+/** How long the bar keeps showing the chosen position while a slow IPTV seek completes. */
+internal const val TV_SCRUB_SEEK_SETTLE_TIMEOUT_MS = 8_000L
+
+/**
+ * Scrub step for the visible seek bar. Holding a direction accelerates from the configured step
+ * to minute-scale jumps, so a two-hour film can be crossed in seconds without a seek per press.
+ */
+internal fun tvScrubStepMs(baseStepMs: Long, repeatCount: Int, durationMs: Long): Long {
+    val base = baseStepMs.coerceAtLeast(1_000L)
+    val length = durationMs.coerceAtLeast(0L)
+    return when {
+        repeatCount < 4 -> base
+        repeatCount < 10 -> base * 3
+        repeatCount < 20 -> maxOf(base * 6, length / 60)
+        else -> maxOf(base * 12, length / 30)
+    }
+}
+
 internal fun tvResolvedScrubPosition(
     enginePosition: Long,
     localPosition: Long,

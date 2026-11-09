@@ -146,6 +146,10 @@ class ExoPlayerEngine @Inject constructor(
     private val networkThroughputSampler = NetworkThroughputSampler()
 
     private val _state = MutableStateFlow(PlayerState())
+    private val _cues = MutableStateFlow<List<androidx.media3.common.text.Cue>>(emptyList())
+
+    /** Current subtitle cues, for a subtitle view that is not the PlayerView's own. */
+    val cues: StateFlow<List<androidx.media3.common.text.Cue>> = _cues
     override val state: StateFlow<PlayerState> = _state.asStateFlow()
 
     private val _playerInstance = MutableStateFlow<ExoPlayer?>(null)
@@ -854,6 +858,11 @@ class ExoPlayerEngine @Inject constructor(
                 firstFrameRendered = true
                 publishPlayerState()
             }
+
+            override fun onCues(cueGroup: androidx.media3.common.text.CueGroup) {
+                if (player !== exoPlayer) return
+                _cues.value = cueGroup.cues
+            }
         }
 
         playerListener = listener
@@ -868,6 +877,7 @@ class ExoPlayerEngine @Inject constructor(
         val retiringPlayer = player
         val retiringListener = playerListener
         player = null
+        _cues.value = emptyList()
         playerListener = null
         trackSelector = null
         currentProfile = null

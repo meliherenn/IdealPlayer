@@ -225,6 +225,16 @@ class TvPlayerFocusSafetyTest {
     }
 
     @Test
+    fun `seek bar scrub accelerates to minute scale jumps on long content`() {
+        val twoHours = 2 * 60 * 60_000L
+        assertThat(tvScrubStepMs(10_000L, repeatCount = 0, durationMs = twoHours)).isEqualTo(10_000L)
+        assertThat(tvScrubStepMs(10_000L, repeatCount = 5, durationMs = twoHours)).isEqualTo(30_000L)
+        assertThat(tvScrubStepMs(10_000L, repeatCount = 12, durationMs = twoHours)).isEqualTo(120_000L)
+        assertThat(tvScrubStepMs(10_000L, repeatCount = 30, durationMs = twoHours)).isEqualTo(240_000L)
+        assertThat(tvScrubStepMs(10_000L, repeatCount = 30, durationMs = 20 * 60_000L)).isEqualTo(120_000L)
+    }
+
+    @Test
     fun `held seek accelerates without changing rapid individual press size`() {
         assertThat(tvSeekStepForRepeat(10_000L, repeatCount = 0)).isEqualTo(10_000L)
         assertThat(tvSeekStepForRepeat(10_000L, repeatCount = 4)).isEqualTo(10_000L)

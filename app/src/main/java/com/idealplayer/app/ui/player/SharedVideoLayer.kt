@@ -25,6 +25,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.unit.Constraints
+import com.idealplayer.app.core.player.ExoPlayerEngine
 import com.idealplayer.app.core.player.PlayerEngine
 import com.idealplayer.app.core.player.PlayerState
 import kotlin.math.roundToInt
@@ -38,6 +39,9 @@ import kotlin.math.roundToInt
  * [PlayerSurfaceHost] underneath its screens, and screens only declare *where* video goes with
  * [SharedVideoSlot]. The slot clears its area so the layer below shows through; enlarging the
  * preview only resizes the same SurfaceView and the decoder never changes surface.
+ *
+ * The clear also erases anything else the layer drew there, so ExoPlayer subtitles are drawn
+ * by the slot itself ([ExoSubtitleOverlay]); VLC burns subtitles into the video frame.
  */
 @Stable
 class SharedVideoLayerState {
@@ -116,7 +120,9 @@ fun SharedVideoLayer(state: SharedVideoLayerState, modifier: Modifier = Modifier
                 .background(Color.Black),
             playerEngine = engine,
             playerState = active.playerState,
-            surfaceState = active.surfaceState.copy(playerReady = true)
+            surfaceState = active.surfaceState.copy(playerReady = true),
+            // Subtitles are drawn by the active slot, above the area it clears.
+            renderSubtitles = false
         )
     }
 }
@@ -181,6 +187,10 @@ fun SharedVideoSlot(
             },
         contentAlignment = Alignment.Center
     ) {
-        if (!surfaceState.playerReady || playerEngine == null) placeholder?.invoke()
+        if (!surfaceState.playerReady || playerEngine == null) {
+            placeholder?.invoke()
+        } else if (showsVideo && playerEngine is ExoPlayerEngine) {
+            ExoSubtitleOverlay(playerEngine, playerState, surfaceState)
+        }
     }
 }
