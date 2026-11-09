@@ -128,6 +128,9 @@ class ExoPlayerEngine @Inject constructor(
     private var preferredAudioLanguage: String? = null
     private var preferredSubtitleLanguage: String? = null
     private var subtitlesDisabled = false
+    /** Language to show automatically when the selected audio is in another language. */
+    private var foreignAudioSubtitleLanguage: String? = null
+    private var foreignAudioSubtitlesShown: Boolean? = null
     private var preferAudioDescription = false
     private var manualAudioSelection = false
     private var preferredVideoQualityMode: VideoQualityMode = VideoQualityMode.AUTO
@@ -360,6 +363,7 @@ class ExoPlayerEngine @Inject constructor(
             val selection = findTrackSelection(C.TRACK_TYPE_TEXT, index) ?: return@runOnMain
             val selector = trackSelector ?: return@runOnMain
             subtitlesDisabled = false
+            foreignAudioSubtitleLanguage = null
             selector.setParameters(
                 selector.buildUponParameters()
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -378,6 +382,7 @@ class ExoPlayerEngine @Inject constructor(
 
     override fun disableSubtitles() {
         subtitlesDisabled = true
+        foreignAudioSubtitleLanguage = null
         runOnMain {
             val selector = trackSelector ?: return@runOnMain
             selector.setParameters(
@@ -496,10 +501,66 @@ class ExoPlayerEngine @Inject constructor(
         }
 
         subtitlesDisabled = false
+        foreignAudioSubtitleLanguage = null
         preferredSubtitleLanguage = normalizeLanguageCode(langCode).takeIf { it.isNotBlank() }
         runOnMain {
             applyPreferredSubtitleLanguage()
         }
+    }
+
+    /**
+     * Shows subtitles in [language] only while the selected audio is in another language, e.g.
+     * Turkish subtitles for an original-language film but none for its Turkish dub. Any manual
+     * subtitle choice, explicit preference or disable call ends this mode.
+     */
+    fun setSubtitlesForForeignAudio(language: String) {
+        val target = normalizeLanguageCode(language).takeIf { it.isNotBlank() }
+        if (target == null) {
+            disableSubtitles()
+            return
+        }
+        subtitlesDisabled = true
+        preferredSubtitleLanguage = null
+        foreignAudioSubtitleLanguage = target
+        foreignAudioSubtitlesShown = null
+        runOnMain {
+            player?.currentTracks?.let(::applyForeignAudioSubtitles) ?: run {
+                val selector = trackSelector ?: return@runOnMain
+                selector.setParameters(
+                    selector.buildUponParameters()
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                )
+            }
+        }
+    }
+
+    private fun applyForeignAudioSubtitles(tracks: Tracks) {
+        val target = foreignAudioSubtitleLanguage ?: return
+        val selector = trackSelector ?: return
+        val audioLanguage = tracks.groups
+            .firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }
+            ?.let { group ->
+                (0 until group.length).firstOrNull(group::isTrackSelected)
+                    ?.let { group.getTrackFormat(it).language }
+            }
+            ?.let(::normalizeLanguageCode)
+        val hasTargetSubtitle = tracks.groups.any { group ->
+            group.type == C.TRACK_TYPE_TEXT && (0 until group.length).any {
+                normalizeLanguageCode(group.getTrackFormat(it).language.orEmpty()) == target
+            }
+        }
+        val show = shouldShowForeignAudioSubtitles(audioLanguage, target, hasTargetSubtitle)
+        if (show == foreignAudioSubtitlesShown) return
+        foreignAudioSubtitlesShown = show
+        subtitlesDisabled = !show
+        selector.setParameters(
+            selector.buildUponParameters()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !show)
+                .setPreferredTextLanguage(if (show) target else null)
+                .setSelectUndeterminedTextLanguage(false)
+        )
     }
 
     fun attachPlayerView(view: PlayerView) {
@@ -821,6 +882,7 @@ class ExoPlayerEngine @Inject constructor(
                 if (player !== exoPlayer || playbackGeneration != generation) return
                 ensureDefaultAudioTrackSelected(tracks)
                 applyAudioDescriptionPreference(tracks)
+                applyForeignAudioSubtitles(tracks)
                 refreshTrackFlags(tracks)
                 updateTrackInfo(tracks)
                 updateQualityInfo(tracks)
@@ -1907,6 +1969,19 @@ class ExoPlayerEngine @Inject constructor(
             )
         }
     }
+}
+
+/**
+ * Automatic subtitles for "follow system" when Android captions are off: show them only when the
+ * audio language is known, differs from the viewer's language and a matching subtitle exists.
+ */
+internal fun shouldShowForeignAudioSubtitles(
+    audioLanguage: String?,
+    targetLanguage: String,
+    hasTargetSubtitle: Boolean
+): Boolean {
+    val audio = audioLanguage?.takeUnless { it.isBlank() || it == "und" } ?: return false
+    return hasTargetSubtitle && audio != targetLanguage
 }
 
 /**

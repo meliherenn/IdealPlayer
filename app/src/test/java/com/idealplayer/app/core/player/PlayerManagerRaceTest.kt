@@ -299,8 +299,9 @@ class PlayerManagerRaceTest {
 
         captions.value = captions.value.copy(enabled = false)
         dispatcher.scheduler.runCurrent()
+        // Media3 keeps subtitles for foreign-language audio in the viewer's language.
         if (type == PlayerEngineType.VLC) verify(exactly = 1) { vlc.disableSubtitles() }
-        else verify(exactly = 1) { exo.disableSubtitles() }
+        else verify(exactly = 1) { exo.setSubtitlesForForeignAudio(java.util.Locale.getDefault().language) }
         verify(exactly = 0) { exo.play(any(), any(), any(), any()); vlc.play(any(), any(), any(), any()) }
         verify(exactly = 0) { exo.initialize(); vlc.initialize(); exo.release(); releaseVlc.invoke() }
         verify(exactly = 0) { exo.setPreferredAudioLanguage(any()); vlc.setPreferredAudioLanguage(any()) }

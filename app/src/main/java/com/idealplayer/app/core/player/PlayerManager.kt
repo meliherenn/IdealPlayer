@@ -968,13 +968,18 @@ class PlayerManager @Inject constructor(
 
     private fun applyPreferredSubtitleTrack(engine: PlayerEngine) {
         val subtitleLanguage = resolvePreferredLanguage(defaultSubtitleLang, systemCaptionPreference.language)
+        val followsSystemWithCaptionsOff = defaultSubtitleLang.equals("system", ignoreCase = true) &&
+            !systemCaptionPreference.enabled
         val subtitlesDisabled = defaultSubtitleLang.isExplicitlyDisabledLanguage() ||
-            (defaultSubtitleLang.equals("system", ignoreCase = true) &&
-                !systemCaptionPreference.enabled)
+            followsSystemWithCaptionsOff
 
         when (engine) {
             is ExoPlayerEngine -> {
                 when {
+                    // Android captions are off on most TVs; still subtitle foreign-language audio
+                    // in the viewer's language, but not a dub in that language.
+                    followsSystemWithCaptionsOff ->
+                        engine.setSubtitlesForForeignAudio(java.util.Locale.getDefault().language)
                     subtitlesDisabled -> engine.disableSubtitles()
                     subtitleLanguage != null -> engine.setPreferredSubtitleLanguage(subtitleLanguage)
                     !autoEnableSubtitles -> engine.disableSubtitles()
