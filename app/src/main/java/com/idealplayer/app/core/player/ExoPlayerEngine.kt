@@ -742,7 +742,7 @@ class ExoPlayerEngine @Inject constructor(
         }
         trackSelector = selector
 
-        val dataSourceFactory = buildDataSourceFactory()
+        val dataSourceFactory = buildDataSourceFactory(profile = profile)
         val renderersFactory = IdealPlayerRenderersFactory(
             context = context,
             preferHardwareVideoDecoding = configuredPreferHw,
@@ -1073,7 +1073,7 @@ class ExoPlayerEngine @Inject constructor(
         source: PlaybackSource,
         profile: PlaybackProfile
     ): MediaSource {
-        val dataSourceFactory = buildDataSourceFactory(source)
+        val dataSourceFactory = buildDataSourceFactory(source, profile)
         val loadErrorPolicy = IptvLoadErrorHandlingPolicy(profile == PlaybackProfile.LIVE)
         val subtitleConfigs = mediaItem.localConfiguration?.subtitleConfigurations.orEmpty()
         if (subtitleConfigs.isEmpty()) {
@@ -1101,11 +1101,22 @@ class ExoPlayerEngine @Inject constructor(
         return MergingMediaSource(primarySource, *subtitleSources.toTypedArray())
     }
 
-    internal fun buildDataSourceFactory(source: PlaybackSource? = null): HttpDataSource.Factory {
+    internal fun buildDataSourceFactory(
+        source: PlaybackSource? = null,
+        profile: PlaybackProfile? = currentProfile
+    ): HttpDataSource.Factory {
         val cookies = sessionCookieJar
         val credentialOrigin = source?.url?.toHttpUrlOrNull()
-        val fallback = OkHttpDataSource.Factory(buildPlaybackOkHttpClient(okHttpClient, cookies, credentialOrigin))
-            .setUserAgent(source?.userAgent ?: userAgent)
+        val timeouts = resolvePlaybackHttpTimeouts(profile)
+        val fallback = OkHttpDataSource.Factory(
+            buildPlaybackOkHttpClient(
+                baseClient = okHttpClient,
+                cookieJar = cookies,
+                credentialOrigin = credentialOrigin,
+                connectTimeoutMs = timeouts.connectTimeoutMs,
+                readTimeoutMs = timeouts.readTimeoutMs
+            )
+        ).setUserAgent(source?.userAgent ?: userAgent)
         // Android 14+ HttpEngine is disabled for playback: SessionHttpDataSourceFactory replays
         // redirected or failing HttpEngine GETs through OkHttp, which opens two concurrent stream
         // connections on 302-redirected IPTV URLs and triggers single-connection 406/429 limits.
@@ -1116,7 +1127,7 @@ class ExoPlayerEngine @Inject constructor(
     internal fun buildSubtitleDataSourceFactory(source: PlaybackSource): DataSource.Factory {
         // The transport enforces the stream origin for initial subtitle URLs AND redirects,
         // including scheme/port and custom headers. It also checks cookie domain/path/secure.
-        return buildDataSourceFactory(source)
+        return buildDataSourceFactory(source, profile = PlaybackProfile.VOD)
     }
 
     private fun inferMimeType(url: String): String? {
@@ -2129,3 +2140,28 @@ internal fun buildSubtitleConfigurations(
                 .build()
         }
 }
+
+internal const val LIVE_CONNECT_TIMEOUT_MS = 8_000L
+internal const val LIVE_READ_TIMEOUT_MS = 10_000L
+
+internal data class PlaybackHttpTimeouts(
+    val connectTimeoutMs: Long?,
+    val readTimeoutMs: Long?
+)
+
+/**
+ * Tighter HTTP timeouts for live playback so half-open/stalled sockets fail in ~10s instead of
+ * waiting 30s on the shared OkHttp read timeout. VOD keeps the base client's longer timeouts.
+ */
+internal fun resolvePlaybackHttpTimeouts(profile: PlaybackProfile?): PlaybackHttpTimeouts =
+    when (profile) {
+        PlaybackProfile.LIVE -> PlaybackHttpTimeouts(
+            connectTimeoutMs = LIVE_CONNECT_TIMEOUT_MS,
+            readTimeoutMs = LIVE_READ_TIMEOUT_MS
+        )
+
+        PlaybackProfile.VOD, null -> PlaybackHttpTimeouts(
+            connectTimeoutMs = null,
+            readTimeoutMs = null
+        )
+    }

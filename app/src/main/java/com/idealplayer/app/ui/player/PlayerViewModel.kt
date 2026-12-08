@@ -56,6 +56,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
@@ -110,6 +111,12 @@ private data class AutoPlayNextSnapshot(
     val playbackState: PlaybackState,
     val currentPosition: Long,
     val duration: Long
+)
+
+private data class LiveBufferingWatchSnapshot(
+    val requestId: Long,
+    val isBuffering: Boolean,
+    val bufferBucket: Long
 )
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -440,6 +447,50 @@ class PlayerViewModel @Inject constructor(
                 }
                 .distinctUntilChanged()
                 .collect(::maybeAutoPlayNextEpisode)
+        }
+
+        viewModelScope.launch {
+            var trackedRequestId = -1L
+            var maxBufferedInBuffering = -1L
+            state
+                .map { playerState ->
+                    val isBuffering = playerState.playbackState == PlaybackState.BUFFERING
+                    if (!isBuffering || playerState.requestId != trackedRequestId) {
+                        trackedRequestId = playerState.requestId
+                        maxBufferedInBuffering = if (isBuffering) playerState.bufferedPosition else -1L
+                    } else if (playerState.bufferedPosition > maxBufferedInBuffering) {
+                        maxBufferedInBuffering = playerState.bufferedPosition
+                    }
+                    LiveBufferingWatchSnapshot(
+                        requestId = playerState.requestId,
+                        isBuffering = isBuffering,
+                        bufferBucket = if (isBuffering) {
+                            maxBufferedInBuffering.coerceAtLeast(0L) / LIVE_BUFFERING_PROGRESS_BUCKET_MS
+                        } else {
+                            -1L
+                        }
+                    )
+                }
+                .distinctUntilChanged()
+                .collectLatest { watch ->
+                    if (!watch.isBuffering) return@collectLatest
+                    if (
+                        accessDenied ||
+                        !playbackAllowed ||
+                        exitRequested ||
+                        !playerManager.isOwner(playbackOwner) ||
+                        watch.requestId != contentRequestId ||
+                        !hasConfirmedCurrentContent ||
+                        !currentContentType.equals(ContentType.LIVE.name, ignoreCase = true) ||
+                        currentCatchup != null ||
+                        retryManager.state.value.isRetrying ||
+                        isManagedLivePlaybackRunning()
+                    ) {
+                        return@collectLatest
+                    }
+                    delay(resolveLiveBufferingStallTimeoutMs(settings.value.liveLatencyMode))
+                    handleConfirmedLiveBufferingStall(watch.requestId)
+                }
         }
     }
 
@@ -1016,6 +1067,73 @@ class PlayerViewModel @Inject constructor(
             }
             Timber.w("LivePlayback silent reconnect triggered (%s)", reason)
             retryCurrentLive(allowAutoRetryOnFailure = settings.value.liveReconnectOnFailure)
+        }
+    }
+
+    private fun handleConfirmedLiveBufferingStall(expectedRequestId: Long) {
+        if (
+            accessDenied ||
+            !playbackAllowed ||
+            exitRequested ||
+            !playerManager.isOwner(playbackOwner) ||
+            expectedRequestId != contentRequestId
+        ) {
+            return
+        }
+        val currentState = state.value
+        if (currentState.requestId != expectedRequestId) return
+        val isLiveStream = currentContentType.equals(ContentType.LIVE.name, ignoreCase = true)
+        val canConsumeBudget = isLiveStream &&
+            currentCatchup == null &&
+            currentState.playbackState == PlaybackState.BUFFERING &&
+            hasConfirmedCurrentContent &&
+            settings.value.liveReconnectOnFailure &&
+            !retryManager.state.value.isRetrying &&
+            !isManagedLivePlaybackRunning()
+        val stallAction = resolveLiveStallAction(
+            isLiveContent = isLiveStream,
+            isCatchup = currentCatchup != null,
+            playbackState = currentState.playbackState,
+            hasConfirmedCurrentContent = hasConfirmedCurrentContent,
+            autoReconnectEnabled = settings.value.liveReconnectOnFailure,
+            isRetryRunning = retryManager.state.value.isRetrying,
+            isManagedLivePlaybackRunning = isManagedLivePlaybackRunning(),
+            hasReconnectBudget = if (canConsumeBudget) {
+                liveReconnectBudget.tryAcquire(android.os.SystemClock.elapsedRealtime())
+            } else {
+                false
+            }
+        )
+        when (stallAction) {
+            LiveStallAction.IGNORE -> Unit
+            LiveStallAction.SILENT_RECONNECT -> {
+                liveReconnectJob?.cancel()
+                liveReconnectJob = null
+                Timber.w("LivePlayback confirmed stream stalled in BUFFERING; reconnecting from live edge")
+                retryCurrentLive(allowAutoRetryOnFailure = settings.value.liveReconnectOnFailure)
+            }
+            LiveStallAction.ESCALATE_TO_RETRY -> {
+                Timber.w("LivePlayback BUFFERING stall reconnect budget exhausted; escalating to retry manager")
+                playerManager.reportPlaybackFailure(PlaybackFailure.Timeout, playbackOwner)
+                publishLivePlaybackFailure(
+                    channelId = currentContentId,
+                    title = currentTitle,
+                    errorMessage = "Live stream stalled while buffering",
+                    failure = PlaybackFailure.Timeout,
+                    allowAutoRetry = true
+                )
+            }
+            LiveStallAction.REPORT_ERROR_ONLY -> {
+                Timber.w("LivePlayback BUFFERING stall with auto-reconnect disabled; reporting timeout")
+                playerManager.reportPlaybackFailure(PlaybackFailure.Timeout, playbackOwner)
+                publishLivePlaybackFailure(
+                    channelId = currentContentId,
+                    title = currentTitle,
+                    errorMessage = "Live stream stalled while buffering",
+                    failure = PlaybackFailure.Timeout,
+                    allowAutoRetry = false
+                )
+            }
         }
     }
 

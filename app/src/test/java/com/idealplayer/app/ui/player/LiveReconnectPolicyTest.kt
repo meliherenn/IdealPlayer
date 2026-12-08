@@ -144,4 +144,67 @@ class LiveReconnectPolicyTest {
             )
         ).isEqualTo(LiveEndedAction.IGNORE)
     }
+
+    @Test
+    fun `buffering stall timeout follows live latency mode with 8s balanced default`() {
+        assertThat(resolveLiveBufferingStallTimeoutMs("BALANCED")).isEqualTo(8_000L)
+        assertThat(resolveLiveBufferingStallTimeoutMs("")).isEqualTo(8_000L)
+        assertThat(resolveLiveBufferingStallTimeoutMs("LOW_LATENCY")).isEqualTo(5_000L)
+        assertThat(resolveLiveBufferingStallTimeoutMs("STABLE")).isEqualTo(12_000L)
+    }
+
+    @Test
+    fun `confirmed live buffering stall reconnects within budget then escalates and ignores VOD`() {
+        assertThat(
+            resolveLiveStallAction(
+                isLiveContent = true,
+                isCatchup = false,
+                playbackState = PlaybackState.BUFFERING,
+                hasConfirmedCurrentContent = true,
+                autoReconnectEnabled = true,
+                isRetryRunning = false,
+                isManagedLivePlaybackRunning = false,
+                hasReconnectBudget = true
+            )
+        ).isEqualTo(LiveStallAction.SILENT_RECONNECT)
+
+        assertThat(
+            resolveLiveStallAction(
+                isLiveContent = true,
+                isCatchup = false,
+                playbackState = PlaybackState.BUFFERING,
+                hasConfirmedCurrentContent = true,
+                autoReconnectEnabled = true,
+                isRetryRunning = false,
+                isManagedLivePlaybackRunning = false,
+                hasReconnectBudget = false
+            )
+        ).isEqualTo(LiveStallAction.ESCALATE_TO_RETRY)
+
+        assertThat(
+            resolveLiveStallAction(
+                isLiveContent = false,
+                isCatchup = false,
+                playbackState = PlaybackState.BUFFERING,
+                hasConfirmedCurrentContent = true,
+                autoReconnectEnabled = true,
+                isRetryRunning = false,
+                isManagedLivePlaybackRunning = false,
+                hasReconnectBudget = true
+            )
+        ).isEqualTo(LiveStallAction.IGNORE)
+
+        assertThat(
+            resolveLiveStallAction(
+                isLiveContent = true,
+                isCatchup = false,
+                playbackState = PlaybackState.PLAYING,
+                hasConfirmedCurrentContent = true,
+                autoReconnectEnabled = true,
+                isRetryRunning = false,
+                isManagedLivePlaybackRunning = false,
+                hasReconnectBudget = true
+            )
+        ).isEqualTo(LiveStallAction.IGNORE)
+    }
 }

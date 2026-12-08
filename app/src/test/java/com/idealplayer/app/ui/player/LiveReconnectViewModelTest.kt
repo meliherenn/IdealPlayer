@@ -215,4 +215,82 @@ class LiveReconnectViewModelTest {
         verify(exactly = 1) { retry.cancel() }
         coVerify(exactly = 1) { player.play("https://example.test/live/u/p/7.ts", 0L, PlaybackProfile.LIVE, any()) }
     }
+
+    @Test
+    fun `confirmed live uninterrupted buffering over 8s triggers reconnect while recovery before 8s does not`() = runTest(dispatcher) {
+        viewModel.init("https://example.test/live/u/p/7.ts", "News HD", 0L, 7L, "LIVE", "")
+        advanceTimeBy(1_000L)
+        runCurrent()
+        viewModel.session.first { it.currentChannel?.id == 7L }
+        advanceTimeBy(1_000L)
+        runCurrent()
+        assertThat(nextRequestId).isEqualTo(1L)
+
+        // Transient buffering for 5s followed by PLAYING must NOT reconnect
+        state.value = PlayerState(
+            requestId = 1L,
+            playbackState = PlaybackState.BUFFERING,
+            isPlaying = false,
+            bufferedPosition = 10_000L,
+            isPlaybackConfirmed = false
+        )
+        runCurrent()
+        advanceTimeBy(5_000L)
+        runCurrent()
+        assertThat(nextRequestId).isEqualTo(1L)
+
+        state.value = PlayerState(
+            requestId = 1L,
+            playbackState = PlaybackState.PLAYING,
+            isPlaying = true,
+            bufferedPosition = 12_000L,
+            isPlaybackConfirmed = true
+        )
+        runCurrent()
+        advanceTimeBy(5_000L)
+        runCurrent()
+        assertThat(nextRequestId).isEqualTo(1L)
+
+        // Uninterrupted buffering with frozen bufferPosition for 8s triggers reconnect
+        state.value = PlayerState(
+            requestId = 1L,
+            playbackState = PlaybackState.BUFFERING,
+            isPlaying = false,
+            bufferedPosition = 12_000L,
+            isPlaybackConfirmed = false
+        )
+        runCurrent()
+        advanceTimeBy(7_999L)
+        runCurrent()
+        assertThat(nextRequestId).isEqualTo(1L)
+
+        advanceTimeBy(500L)
+        runCurrent()
+        assertThat(nextRequestId).isEqualTo(2L)
+    }
+
+    @Test
+    fun `VOD buffering over 8s does not trigger live stall reconnect`() = runTest(dispatcher) {
+        viewModel.init("https://example.test/movie.mp4", "Sample Movie", 0L, 22L, "MOVIE", "")
+        advanceTimeBy(500L)
+        runCurrent()
+        viewModel.session.first { it.movie?.id == 22L }
+        advanceTimeBy(500L)
+        runCurrent()
+        clearMocks(player, answers = false, recordedCalls = true)
+
+        state.value = PlayerState(
+            requestId = 1L,
+            playbackState = PlaybackState.BUFFERING,
+            isPlaying = false,
+            bufferedPosition = 12_000L,
+            isPlaybackConfirmed = false
+        )
+        runCurrent()
+        advanceTimeBy(15_000L)
+        runCurrent()
+
+        coVerify(exactly = 0) { player.play(any(), any(), any(), any()) }
+        verify(exactly = 0) { retry.startRetry(any(), any(), any(), any()) }
+    }
 }
