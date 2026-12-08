@@ -263,6 +263,38 @@ internal fun shouldShowTvChannelNumberOverlay(
     activePanel == TvPlayerPanel.NONE &&
     !showPlaybackError
 
+internal const val TV_CHANNEL_BANNER_DURATION_MS = 3_500L
+
+internal fun isLiveZapFeedbackAction(
+    isLivePlayback: Boolean,
+    action: TvOverlayAction?
+): Boolean = isLivePlayback && (
+    action == TvOverlayAction.MAIN_PREVIOUS ||
+        action == TvOverlayAction.MAIN_NEXT ||
+        action == TvOverlayAction.LAST_CHANNEL
+    )
+
+internal fun tvTransientFeedbackDurationMs(
+    isLiveChannelZap: Boolean,
+    isSeekFeedback: Boolean
+): Long = when {
+    isLiveChannelZap -> TV_CHANNEL_BANNER_DURATION_MS
+    isSeekFeedback -> 1_600L
+    else -> 900L
+}
+
+internal fun shouldShowTvChannelZapBanner(
+    isLivePlayback: Boolean,
+    hasZapChannel: Boolean,
+    overlayVisible: Boolean,
+    activePanel: TvPlayerPanel,
+    showPlaybackError: Boolean
+): Boolean = isLivePlayback &&
+    hasZapChannel &&
+    !overlayVisible &&
+    activePanel == TvPlayerPanel.NONE &&
+    !showPlaybackError
+
 /**
  * Lazy layouts need unique, stable keys. IPTV metadata can contain duplicate labels, so callers
  * provide a semantic id and duplicate ids are disambiguated deterministically.

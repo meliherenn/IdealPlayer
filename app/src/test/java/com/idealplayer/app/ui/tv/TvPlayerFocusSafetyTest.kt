@@ -345,4 +345,57 @@ class TvPlayerFocusSafetyTest {
         assertThat(isTvSearchKeyCode(AndroidKeyEvent.KEYCODE_SEARCH)).isTrue()
         assertThat(isTvSearchKeyCode(AndroidKeyEvent.KEYCODE_LAST_CHANNEL)).isFalse()
     }
+
+    @Test
+    fun `live channel zap banner stays visible for 3_5 seconds and hides behind overlays or panels`() {
+        assertThat(isLiveZapFeedbackAction(isLivePlayback = true, TvOverlayAction.MAIN_NEXT)).isTrue()
+        assertThat(isLiveZapFeedbackAction(isLivePlayback = true, TvOverlayAction.MAIN_PREVIOUS)).isTrue()
+        assertThat(isLiveZapFeedbackAction(isLivePlayback = true, TvOverlayAction.LAST_CHANNEL)).isTrue()
+        assertThat(isLiveZapFeedbackAction(isLivePlayback = true, TvOverlayAction.PLAY_PAUSE)).isFalse()
+        assertThat(isLiveZapFeedbackAction(isLivePlayback = false, TvOverlayAction.MAIN_NEXT)).isFalse()
+
+        assertThat(tvTransientFeedbackDurationMs(isLiveChannelZap = true, isSeekFeedback = false))
+            .isEqualTo(TV_CHANNEL_BANNER_DURATION_MS)
+        assertThat(tvTransientFeedbackDurationMs(isLiveChannelZap = false, isSeekFeedback = true))
+            .isEqualTo(1_600L)
+        assertThat(tvTransientFeedbackDurationMs(isLiveChannelZap = false, isSeekFeedback = false))
+            .isEqualTo(900L)
+
+        assertThat(
+            shouldShowTvChannelZapBanner(
+                isLivePlayback = true,
+                hasZapChannel = true,
+                overlayVisible = false,
+                activePanel = TvPlayerPanel.NONE,
+                showPlaybackError = false
+            )
+        ).isTrue()
+        assertThat(
+            shouldShowTvChannelZapBanner(
+                isLivePlayback = true,
+                hasZapChannel = true,
+                overlayVisible = true,
+                activePanel = TvPlayerPanel.NONE,
+                showPlaybackError = false
+            )
+        ).isFalse()
+        assertThat(
+            shouldShowTvChannelZapBanner(
+                isLivePlayback = true,
+                hasZapChannel = true,
+                overlayVisible = false,
+                activePanel = TvPlayerPanel.CHANNELS,
+                showPlaybackError = false
+            )
+        ).isFalse()
+        assertThat(
+            shouldShowTvChannelZapBanner(
+                isLivePlayback = true,
+                hasZapChannel = true,
+                overlayVisible = false,
+                activePanel = TvPlayerPanel.NONE,
+                showPlaybackError = true
+            )
+        ).isFalse()
+    }
 }

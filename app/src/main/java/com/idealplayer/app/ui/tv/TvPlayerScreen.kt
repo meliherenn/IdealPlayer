@@ -296,6 +296,7 @@ fun TvPlayerScreen(
     var channelNumberInput by remember { mutableStateOf("") }
     var transientZapAction by rememberSaveable { mutableStateOf<TvOverlayAction?>(null) }
     var transientZapTitle by rememberSaveable { mutableStateOf("") }
+    var transientZapChannel by remember { mutableStateOf<Channel?>(null) }
     var transientZapVersion by remember { mutableIntStateOf(0) }
     var transientSeekPosition by remember { mutableStateOf<Long?>(null) }
     var transientPlaybackWillPlay by remember { mutableStateOf<Boolean?>(null) }
@@ -399,9 +400,14 @@ fun TvPlayerScreen(
         }
     }
 
-    fun showTransientZapFeedback(action: TvOverlayAction, title: String) {
+    fun showTransientZapFeedback(
+        action: TvOverlayAction,
+        title: String,
+        channel: Channel? = null
+    ) {
         transientZapAction = action
         transientZapTitle = title
+        transientZapChannel = channel
         transientZapVersion += 1
         Timber.tag(TV_PLAYER_LOG_TAG).d(
             "showTransientZapFeedback action=%s title=%s",
@@ -413,6 +419,7 @@ fun TvPlayerScreen(
     fun clearTransientZapFeedback() {
         transientZapAction = null
         transientZapTitle = ""
+        transientZapChannel = null
         transientSeekPosition = null
         transientPlaybackWillPlay = null
     }
@@ -646,7 +653,14 @@ fun TvPlayerScreen(
     LaunchedEffect(transientZapVersion) {
         if (transientZapAction == null) return@LaunchedEffect
         val version = transientZapVersion
-        kotlinx.coroutines.delay(if (transientSeekPosition != null) 1_600L else 900L)
+        val isLiveChannelZap = isLiveZapFeedbackAction(isLivePlayback, transientZapAction) &&
+            transientZapChannel != null
+        kotlinx.coroutines.delay(
+            tvTransientFeedbackDurationMs(
+                isLiveChannelZap = isLiveChannelZap,
+                isSeekFeedback = transientSeekPosition != null
+            )
+        )
         if (transientZapVersion == version) {
             clearTransientZapFeedback()
         }
@@ -667,7 +681,7 @@ fun TvPlayerScreen(
                     val targetChannel = channels[targetIndex]
                     viewModel.playChannel(targetChannel)
                     hideOverlay()
-                    showTransientZapFeedback(TvOverlayAction.MAIN_NEXT, targetChannel.name)
+                    showTransientZapFeedback(TvOverlayAction.MAIN_NEXT, targetChannel.name, targetChannel)
                 }
             }
         }
@@ -736,7 +750,7 @@ fun TvPlayerScreen(
         if (!isLivePlayback || activePanel != TvPlayerPanel.NONE) return false
         registerInteraction()
         val target = session.lastWatchedChannel ?: return true
-        showTransientZapFeedback(TvOverlayAction.LAST_CHANNEL, target.name)
+        showTransientZapFeedback(TvOverlayAction.LAST_CHANNEL, target.name, target)
         viewModel.playLastChannel()
         return true
     }
@@ -809,7 +823,7 @@ fun TvPlayerScreen(
                 isChannelSwitching
             )
             if (targetChannel != null) {
-                showTransientZapFeedback(TvOverlayAction.MAIN_PREVIOUS, targetChannel.name)
+                showTransientZapFeedback(TvOverlayAction.MAIN_PREVIOUS, targetChannel.name, targetChannel)
                 viewModel.playPreviousChannel()
             } else if (overlayVisible) {
                 clearTransientZapFeedback()
@@ -841,7 +855,7 @@ fun TvPlayerScreen(
                 isChannelSwitching
             )
             if (targetChannel != null) {
-                showTransientZapFeedback(TvOverlayAction.MAIN_NEXT, targetChannel.name)
+                showTransientZapFeedback(TvOverlayAction.MAIN_NEXT, targetChannel.name, targetChannel)
                 viewModel.playNextChannel()
             } else if (overlayVisible) {
                 clearTransientZapFeedback()
@@ -1377,7 +1391,7 @@ fun TvPlayerScreen(
                 onSelectChannel = { channel ->
                     viewModel.playChannel(channel)
                     hideOverlay()
-                    showTransientZapFeedback(TvOverlayAction.MAIN_NEXT, channel.name)
+                    showTransientZapFeedback(TvOverlayAction.MAIN_NEXT, channel.name, channel)
                 },
                 onSelectEpisode = { episode ->
                     viewModel.selectEpisode(episode)
@@ -1518,8 +1532,41 @@ fun TvPlayerScreen(
             }
         }
 
+        val showZapBanner = shouldShowTvChannelZapBanner(
+            isLivePlayback = isLivePlayback,
+            hasZapChannel = transientZapChannel != null && isLiveZapFeedbackAction(isLivePlayback, transientZapAction),
+            overlayVisible = overlayVisible,
+            activePanel = activePanel,
+            showPlaybackError = showPlaybackError
+        )
         AnimatedVisibility(
-            visible = transientZapAction != null && !overlayVisible && activePanel == TvPlayerPanel.NONE,
+            visible = showZapBanner,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 64.dp, vertical = 36.dp)
+        ) {
+            val zapChannel = transientZapChannel
+            if (zapChannel != null) {
+                val isCurrentSessionChannel = session.currentChannel?.id == zapChannel.id
+                val bannerCurrentProgram = if (isCurrentSessionChannel) {
+                    currentEpgProgram ?: channelListEpgPrograms[zapChannel.id]
+                } else {
+                    channelListEpgPrograms[zapChannel.id]
+                }
+                val bannerNextProgram = if (isCurrentSessionChannel) nextEpgProgram else null
+                TvChannelZapBanner(
+                    channel = zapChannel,
+                    channelNumber = null,
+                    currentProgram = bannerCurrentProgram,
+                    nextProgram = bannerNextProgram
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = transientZapAction != null && !showZapBanner && !overlayVisible && activePanel == TvPlayerPanel.NONE,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier

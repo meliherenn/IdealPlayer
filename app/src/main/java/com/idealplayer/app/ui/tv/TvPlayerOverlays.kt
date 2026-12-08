@@ -70,6 +70,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -79,11 +80,14 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.focused
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.idealplayer.app.R
+import com.idealplayer.app.ui.components.ArtworkFallbackStyle
+import com.idealplayer.app.ui.components.PosterImage
 import com.idealplayer.app.ui.components.rememberClockTimeFormat
 import kotlinx.coroutines.flow.StateFlow
 import com.idealplayer.app.core.common.StringUtils
@@ -512,6 +516,128 @@ internal fun TvA2UtilityRow(
                 onFocused = { onActionFocused(action) },
                 onClick = onClick
             )
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalComposeUiApi::class)
+internal fun TvChannelZapBanner(
+    channel: com.idealplayer.app.core.model.Channel,
+    channelNumber: Int?,
+    currentProgram: com.idealplayer.app.data.parser.EpgProgram?,
+    nextProgram: com.idealplayer.app.data.parser.EpgProgram?,
+    modifier: Modifier = Modifier
+) {
+    val clockFormat = rememberClockTimeFormat()
+    Surface(
+        modifier = modifier
+            .widthIn(min = 520.dp, max = 920.dp)
+            .focusProperties { canFocus = false },
+        color = IdealPlayerColors.Surface.copy(alpha = 0.92f),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, IdealPlayerColors.Primary.copy(alpha = 0.55f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PosterImage(
+                url = channel.logoUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                fallbackStyle = ArtworkFallbackStyle.Channel,
+                modifier = Modifier
+                    .size(64.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(IdealPlayerColors.SurfaceElevated)
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (channelNumber != null && channelNumber > 0) {
+                        Surface(
+                            color = IdealPlayerColors.Primary,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = channelNumber.toString(),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = IdealPlayerColors.TextOnPrimary,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = channel.name,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = IdealPlayerColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (channel.groupTitle.isNotBlank()) {
+                        Text(
+                            text = channel.groupTitle,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = IdealPlayerColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (currentProgram != null) {
+                    val start = clockFormat.format(java.util.Date(currentProgram.startTime))
+                    val end = clockFormat.format(java.util.Date(currentProgram.endTime))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = currentProgram.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = IdealPlayerColors.TextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = "$start - $end",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = IdealPlayerColors.TextSecondary
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { currentProgram.progressFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(CircleShape),
+                        color = IdealPlayerColors.Primary,
+                        trackColor = IdealPlayerColors.CardBorder
+                    )
+                }
+                if (nextProgram != null) {
+                    val nextStart = clockFormat.format(java.util.Date(nextProgram.startTime))
+                    Text(
+                        text = "${stringResource(R.string.player_next_program, nextProgram.title)} • $nextStart",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = IdealPlayerColors.TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
     }
 }
