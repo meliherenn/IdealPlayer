@@ -2,6 +2,7 @@ package com.idealplayer.app.core.catchup
 
 import com.google.common.truth.Truth.assertThat
 import com.idealplayer.app.core.model.Channel
+import com.idealplayer.app.core.model.PlaylistType
 import org.junit.Test
 import java.time.Instant
 
@@ -66,5 +67,20 @@ class CatchupUrlResolverTest {
         assertThat(catchupZone(CatchupTimeMode.SERVER, 0, "Mars/Olympus")).isEqualTo(java.time.ZoneOffset.UTC)
         assertThat(CatchupTimeMode.from("server")).isEqualTo(CatchupTimeMode.SERVER)
         assertThat(CatchupTimeMode.from("garbage")).isEqualTo(CatchupTimeMode.UTC)
+    }
+
+    @Test
+    fun `supportsCatchupFor checks catchupSource or Xtream stream id`() {
+        val m3uPlain = channel.copy(streamId = 0, catchupSource = "", supportsCatchup = false)
+        val m3uWithCatchup = channel.copy(streamId = 0, catchupSource = "{utc}", supportsCatchup = true)
+        val xtreamWithId = channel.copy(streamId = 42, catchupSource = "", supportsCatchup = false)
+        val xtreamWithoutId = channel.copy(streamId = 0, catchupSource = "", supportsCatchup = false)
+
+        assertThat(m3uPlain.supportsCatchupFor(PlaylistType.M3U_URL)).isFalse()
+        assertThat(m3uWithCatchup.supportsCatchupFor(PlaylistType.M3U_URL)).isTrue()
+        assertThat(xtreamWithId.supportsCatchupFor(PlaylistType.XTREAM_CODES)).isTrue()
+        assertThat(xtreamWithoutId.supportsCatchupFor(PlaylistType.XTREAM_CODES)).isFalse()
+        assertThat(xtreamWithId.supportsCatchupFor(PlaylistType.M3U_URL)).isFalse()
+        assertThat(xtreamWithId.supportsCatchupFor(null)).isFalse()
     }
 }

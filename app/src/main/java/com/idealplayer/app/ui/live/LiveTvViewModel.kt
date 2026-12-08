@@ -35,6 +35,7 @@ class LiveTvViewModel @Inject constructor(
     private var activeSourceRevision: Long = 0L
     private var sourceScope: kotlinx.coroutines.CoroutineScope? = null
     private var visibleEpgJob: kotlinx.coroutines.Job? = null
+    private var catchupLoadJob: kotlinx.coroutines.Job? = null
     private var visibleEpgChannels: List<Channel> = emptyList()
     private var visibleEpgKeys: List<VisibleEpgKey> = emptyList()
     private var selectionGeneration = 0L
@@ -43,6 +44,7 @@ class LiveTvViewModel @Inject constructor(
         const val VISIBLE_EPG_DEBOUNCE_MS = 200L
         const val VISIBLE_EPG_REFRESH_MS = 30_000L
         const val MAX_VISIBLE_EPG_CHANNELS = 50
+        const val CATCHUP_LOOKBACK_MS = 24L * 60L * 60L * 1000L
     }
 
     init {
@@ -61,13 +63,18 @@ class LiveTvViewModel @Inject constructor(
                     pager.clear()
                     selectionGeneration++
                     visibleEpgJob?.cancel()
+                    catchupLoadJob?.cancel()
                     visibleEpgChannels = emptyList()
                     visibleEpgKeys = emptyList()
                     sourceScope = null
                     activePlaylistId = playlist?.id
                     activeSourceRevision = playlist?.sourceRevision ?: 0L
                     val remembered = playlist?.let { browseMemory.positionFor(it.id, it.sourceRevision) }
-                    _state.value = LiveTvState(isLoading = playlist != null, selectedGroup = remembered?.group)
+                    _state.value = LiveTvState(
+                        isLoading = playlist != null,
+                        selectedGroup = remembered?.group,
+                        playlistType = playlist?.type
+                    )
                     if (playlist == null) return@collectLatest
                     kotlinx.coroutines.coroutineScope {
                         sourceScope = this
@@ -168,6 +175,65 @@ class LiveTvViewModel @Inject constructor(
 
     fun toggleFavorite(channel: Channel) {
         viewModelScope.launch { contentRepository.toggleChannelFavorite(channel.id, !channel.isFavorite) }
+    }
+
+    fun channelActions(channel: Channel): List<ChannelContextAction> =
+        channelContextActions(channel, _state.value.playlistType)
+
+    fun openChannelContextMenu(channel: Channel) {
+        catchupLoadJob?.cancel()
+        _state.update {
+            it.copy(
+                contextMenuChannel = channel,
+                catchupPickerChannel = null,
+                catchupPrograms = emptyList(),
+                isLoadingCatchupPrograms = false
+            )
+        }
+    }
+
+    fun dismissChannelContextMenu() {
+        catchupLoadJob?.cancel()
+        _state.update {
+            it.copy(
+                contextMenuChannel = null,
+                catchupPickerChannel = null,
+                catchupPrograms = emptyList(),
+                isLoadingCatchupPrograms = false
+            )
+        }
+    }
+
+    fun openCatchupPicker(channel: Channel) {
+        catchupLoadJob?.cancel()
+        _state.update {
+            it.copy(
+                contextMenuChannel = null,
+                catchupPickerChannel = channel,
+                catchupPrograms = emptyList(),
+                isLoadingCatchupPrograms = true
+            )
+        }
+        val scope = sourceScope ?: viewModelScope
+        catchupLoadJob = scope.launch {
+            val nowMs = System.currentTimeMillis()
+            val past = try {
+                val map = epgRepository.getGuideProgramsForChannels(
+                    channels = listOf(channel),
+                    windowStart = nowMs - CATCHUP_LOOKBACK_MS,
+                    windowEnd = nowMs
+                )
+                filterPastCatchupPrograms(map[channel.id].orEmpty(), nowMs)
+            } catch (error: Exception) {
+                error.rethrowIfCancellation()
+                timber.log.Timber.w("Catch-up program lookup failed: %s", error.javaClass.simpleName)
+                emptyList()
+            }
+            _state.update { current ->
+                if (current.catchupPickerChannel?.id != channel.id) current
+                else current.copy(catchupPrograms = past, isLoadingCatchupPrograms = false)
+            }
+        }
     }
 
     fun loadEpgForVisibleChannels(channels: List<Channel>) {

@@ -384,4 +384,9 @@
     <string name="home_empty_no_playlist_message">İzlemeye başlamak için kendi M3U veya Xtream oynatma listenizi ekleyin.</string>
     <string name="home_empty_catalog_title">Listenizde içerik bulunamadı</string>
     <string name="home_empty_catalog_message">Liste boş görünüyor veya tüm kategoriler gizli. Oynatma listelerinizi ya da kategori ayarlarını kontrol edin.</string>
+    <string name="channel_context_menu_open">Kanal seçenekleri</string>
+    <string name="channel_action_open_guide">Rehberi aç</string>
+    <string name="channel_action_catchup">Geri izle</string>
+    <string name="catchup_picker_title">Geçmiş yayınlar</string>
+    <string name="catchup_no_past_programs">Bu kanal için kayıtlı geçmiş program bulunamadı.</string>
 </resources>

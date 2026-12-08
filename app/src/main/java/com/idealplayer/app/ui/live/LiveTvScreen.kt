@@ -61,12 +61,25 @@ import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
 import com.idealplayer.app.core.designsystem.theme.LocalIdealPlayerDimens
 import com.idealplayer.app.core.designsystem.theme.A2Motion
 import com.idealplayer.app.core.designsystem.theme.A2Shape
+import com.idealplayer.app.core.designsystem.theme.A2Spacing
+import com.idealplayer.app.core.model.CatchupWindow
 import com.idealplayer.app.core.model.Channel
+import com.idealplayer.app.core.model.ContentType
+import com.idealplayer.app.core.model.PlaylistType
 import com.idealplayer.app.core.player.FrameRateMatchingMode
 import com.idealplayer.app.core.player.PlaybackProfile
 import com.idealplayer.app.core.player.PlaybackState
 import com.idealplayer.app.ui.components.*
+import com.idealplayer.app.ui.components.a2.A2ActionButton
+import com.idealplayer.app.ui.components.a2.A2ActionVariant
+import com.idealplayer.app.ui.components.a2.A2Dialog
+import com.idealplayer.app.ui.components.a2.A2DialogShell
+import com.idealplayer.app.ui.navigation.PlaybackDestination
 import com.idealplayer.app.ui.navigation.Routes
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import com.idealplayer.app.ui.player.PlayerLifecycleEffect
 import com.idealplayer.app.ui.player.PlayerShellMode
 import com.idealplayer.app.ui.player.SharedVideoSlot
@@ -96,7 +109,12 @@ data class LiveTvState(
     val loadFailed: Boolean = false,
     val totalCount: Int = 0,
     val query: String = "",
-    val epgPrograms: Map<Long, com.idealplayer.app.data.parser.EpgProgram> = emptyMap()
+    val epgPrograms: Map<Long, com.idealplayer.app.data.parser.EpgProgram> = emptyMap(),
+    val playlistType: PlaylistType? = null,
+    val contextMenuChannel: Channel? = null,
+    val catchupPickerChannel: Channel? = null,
+    val catchupPrograms: List<com.idealplayer.app.data.parser.EpgProgram> = emptyList(),
+    val isLoadingCatchupPrograms: Boolean = false
 )
 
 /** Inputs of [com.idealplayer.app.data.parser.epgLookupKeysForChannel] plus row identity. */
@@ -117,6 +135,7 @@ fun LiveTvScreen(
     isTv: Boolean,
     onNavigate: (String) -> Unit,
     onPlayChannel: (String, String, Long, String?) -> Unit,
+    onPlayCatchup: (PlaybackDestination) -> Unit = {},
     viewModel: LiveTvViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -130,10 +149,10 @@ fun LiveTvScreen(
             onToggle = { isDrawerExpanded = !isDrawerExpanded },
             onNavigate = onNavigate
         ) {
-            TvLiveTvContent(state, viewModel, onPlayChannel)
+            TvLiveTvContent(state, viewModel, onPlayChannel, onNavigate, onPlayCatchup)
         }
     } else {
-        MobileLiveTvContent(state, viewModel, onPlayChannel, onNavigate)
+        MobileLiveTvContent(state, viewModel, onPlayChannel, onNavigate, onPlayCatchup)
     }
 }
 
@@ -142,7 +161,9 @@ fun LiveTvScreen(
 private fun TvLiveTvContent(
     state: LiveTvState,
     viewModel: LiveTvViewModel,
-    onPlayChannel: (String, String, Long, String?) -> Unit
+    onPlayChannel: (String, String, Long, String?) -> Unit,
+    onNavigate: (String) -> Unit,
+    onPlayCatchup: (PlaybackDestination) -> Unit
 ) {
     val navigationProbeId = if (BuildConfig.COMPOSITION_METRICS_ENABLED) remember {
         LiveNavigationProbe.allocateLive()
@@ -197,6 +218,7 @@ private fun TvLiveTvContent(
     val activity = context as? Activity
     val keyboardController = LocalSoftwareKeyboardController.current
     var activeInlineChannel by remember { mutableStateOf(inlinePlayerViewModel.session.value.currentChannel) }
+    var contextMenuReturnChannelId by remember { mutableStateOf<Long?>(null) }
 
     // After zapping in full screen the player hands its *current* channel back. Adopt it so the
     // preview keeps that playback (switchLiveChannel resumes the handed-off stream) instead of
@@ -257,6 +279,17 @@ private fun TvLiveTvContent(
         val contentState = catalogListUiState(display.size, state.isLoading, state.loadFailed)
         val channelKeys = remember(display) { display.map { it.id } }
         val channelFocus = rememberTvLazyListFocus(listState, channelKeys)
+        LaunchedEffect(state.contextMenuChannel, state.catchupPickerChannel) {
+            if (state.contextMenuChannel == null && state.catchupPickerChannel == null) {
+                val returnId = contextMenuReturnChannelId ?: return@LaunchedEffect
+                contextMenuReturnChannelId = null
+                withFrameNanos { }
+                val focused = runCatching {
+                    channelFocus.requester(returnId)?.requestFocus() == true
+                }.getOrDefault(false)
+                if (!focused) channelFocus.navigator.moveTo(returnId)
+            }
+        }
         if (BuildConfig.COMPOSITION_METRICS_ENABLED) {
             SideEffect {
                 val previewChannel = previewChannelState.value
@@ -426,6 +459,20 @@ private fun TvLiveTvContent(
                                             previewChannelState.value?.id == channel.id
                                     }
                                 }
+                                val confirmKeyTracker = remember(channel.id) { TvRowConfirmKeyTracker() }
+                                val openChannelClick = {
+                                    if (activeInlineChannel?.id == channel.id) {
+                                        inlinePlayerViewModel.prepareSeamlessHandoff()
+                                        onPlayChannel(
+                                            channel.streamUrl,
+                                            channel.name,
+                                            channel.id,
+                                            selectedGroup ?: channel.groupTitle
+                                        )
+                                    } else {
+                                        activeInlineChannel = channel
+                                    }
+                                }
                                 ChannelListItem(
                                     channel = channel,
                                     isTv = true,
@@ -439,7 +486,31 @@ private fun TvLiveTvContent(
                                             if (index == lastChannelIndex && !canLoadMore && !loadFailed) down = FocusRequester.Cancel
                                         }
                                         .onPreviewKeyEvent { keyEvent ->
-                                            if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                            val isKeyDown = keyEvent.type == KeyEventType.KeyDown
+                                            val isKeyUp = keyEvent.type == KeyEventType.KeyUp
+                                            if (isKeyDown || isKeyUp) {
+                                                when (
+                                                    confirmKeyTracker.onKeyEvent(
+                                                        keyCode = keyEvent.nativeKeyEvent.keyCode,
+                                                        isKeyDown = isKeyDown,
+                                                        repeatCount = keyEvent.nativeKeyEvent.repeatCount,
+                                                        isLongPress = keyEvent.nativeKeyEvent.isLongPress
+                                                    )
+                                                ) {
+                                                    TvConfirmKeyResult.CLICK -> {
+                                                        openChannelClick()
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                    TvConfirmKeyResult.LONG_PRESS -> {
+                                                        contextMenuReturnChannelId = channel.id
+                                                        viewModel.openChannelContextMenu(channel)
+                                                        return@onPreviewKeyEvent true
+                                                    }
+                                                    TvConfirmKeyResult.CONSUMED -> return@onPreviewKeyEvent true
+                                                    TvConfirmKeyResult.IGNORED -> Unit
+                                                }
+                                            }
+                                            if (!isKeyDown) return@onPreviewKeyEvent false
                                             when (keyEvent.nativeKeyEvent.keyCode) {
                                                 AndroidKeyEvent.KEYCODE_PROG_YELLOW,
                                                 AndroidKeyEvent.KEYCODE_BOOKMARK -> {
@@ -470,18 +541,11 @@ private fun TvLiveTvContent(
                                         hasRequestedInitialFocus = true
                                         viewModel.rememberFocusedChannel(channel.id, index)
                                     },
-                                    onClick = {
-                                        if (activeInlineChannel?.id == channel.id) {
-                                            inlinePlayerViewModel.prepareSeamlessHandoff()
-                                            onPlayChannel(
-                                                channel.streamUrl,
-                                                channel.name,
-                                                channel.id,
-                                                selectedGroup ?: channel.groupTitle
-                                            )
-                                        } else {
-                                            activeInlineChannel = channel
-                                        }
+                                    onFocusLost = confirmKeyTracker::reset,
+                                    onClick = openChannelClick,
+                                    onLongClick = {
+                                        contextMenuReturnChannelId = channel.id
+                                        viewModel.openChannelContextMenu(channel)
                                     },
                                     onFavoriteToggle = { viewModel.toggleFavorite(channel) }
                                 )
@@ -526,6 +590,56 @@ private fun TvLiveTvContent(
         }
         if (BuildConfig.COMPOSITION_METRICS_ENABLED) CompositionMetrics.endCpu("live.body", bodyCpu)
     }
+    state.contextMenuChannel?.let { menuChannel ->
+        ChannelContextMenuDialog(
+            channel = menuChannel,
+            actions = viewModel.channelActions(menuChannel),
+            onAction = { action ->
+                when (action) {
+                    ChannelContextAction.TOGGLE_FAVORITE -> {
+                        viewModel.toggleFavorite(menuChannel)
+                        viewModel.dismissChannelContextMenu()
+                    }
+                    ChannelContextAction.OPEN_GUIDE -> {
+                        contextMenuReturnChannelId = null
+                        viewModel.dismissChannelContextMenu()
+                        onNavigate(Routes.TV_GUIDE)
+                    }
+                    ChannelContextAction.OPEN_CATCHUP -> {
+                        viewModel.openCatchupPicker(menuChannel)
+                    }
+                }
+            },
+            onDismiss = viewModel::dismissChannelContextMenu
+        )
+    }
+    state.catchupPickerChannel?.let { catchupChannel ->
+        ChannelCatchupPickerDialog(
+            channel = catchupChannel,
+            programs = state.catchupPrograms,
+            isLoading = state.isLoadingCatchupPrograms,
+            onSelectProgram = { program ->
+                val window = runCatching { CatchupWindow(program.startTime, program.endTime) }.getOrNull()
+                if (window != null) {
+                    contextMenuReturnChannelId = null
+                    viewModel.dismissChannelContextMenu()
+                    onPlayCatchup(
+                        PlaybackDestination(
+                            contentId = catchupChannel.id,
+                            contentType = ContentType.LIVE,
+                            catchup = window
+                        )
+                    )
+                }
+            },
+            onOpenGuide = {
+                contextMenuReturnChannelId = null
+                viewModel.dismissChannelContextMenu()
+                onNavigate(Routes.TV_GUIDE)
+            },
+            onDismiss = viewModel::dismissChannelContextMenu
+        )
+    }
     if (BuildConfig.COMPOSITION_METRICS_ENABLED) CompositionMetrics.endCpu("live.root", compositionCpu)
 }
 
@@ -534,7 +648,8 @@ private fun MobileLiveTvContent(
     state: LiveTvState,
     viewModel: LiveTvViewModel,
     onPlayChannel: (String, String, Long, String?) -> Unit,
-    onNavigate: (String) -> Unit
+    onNavigate: (String) -> Unit,
+    onPlayCatchup: (PlaybackDestination) -> Unit
 ) {
     val dimens = LocalIdealPlayerDimens.current
     val configuration = LocalConfiguration.current
@@ -632,8 +747,6 @@ private fun MobileLiveTvContent(
         CatalogScrollResetEffect(state.selectedGroup, query = state.query) {
             listState.requestScrollToItem(0)
         }
-        val channelKeys = remember(display) { display.map { it.id } }
-        val channelFocus = rememberTvLazyListFocus(listState, channelKeys)
         LaunchedEffect(listState, display, state.canLoadMore, state.isLoadingMore, state.loadFailed) {
             snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.index } }
                 .distinctUntilChanged().collect { indices ->
@@ -664,6 +777,7 @@ private fun MobileLiveTvContent(
                         selected = false,
                         epgProgram = state.epgPrograms[channel.id],
                         onClick = { onPlayChannel(channel.streamUrl, channel.name, channel.id, state.selectedGroup) },
+                        onLongClick = { viewModel.openChannelContextMenu(channel) },
                         onFavoriteToggle = { viewModel.toggleFavorite(channel) }
                     )
                 }
@@ -694,6 +808,54 @@ private fun MobileLiveTvContent(
             pinnedGroups = if (g in pinnedGroups) pinnedGroups - g else pinnedGroups + g
         }
     )
+
+    state.contextMenuChannel?.let { menuChannel ->
+        ChannelContextMenuDialog(
+            channel = menuChannel,
+            actions = viewModel.channelActions(menuChannel),
+            onAction = { action ->
+                when (action) {
+                    ChannelContextAction.TOGGLE_FAVORITE -> {
+                        viewModel.toggleFavorite(menuChannel)
+                        viewModel.dismissChannelContextMenu()
+                    }
+                    ChannelContextAction.OPEN_GUIDE -> {
+                        viewModel.dismissChannelContextMenu()
+                        onNavigate(Routes.TV_GUIDE)
+                    }
+                    ChannelContextAction.OPEN_CATCHUP -> {
+                        viewModel.openCatchupPicker(menuChannel)
+                    }
+                }
+            },
+            onDismiss = viewModel::dismissChannelContextMenu
+        )
+    }
+    state.catchupPickerChannel?.let { catchupChannel ->
+        ChannelCatchupPickerDialog(
+            channel = catchupChannel,
+            programs = state.catchupPrograms,
+            isLoading = state.isLoadingCatchupPrograms,
+            onSelectProgram = { program ->
+                val window = runCatching { CatchupWindow(program.startTime, program.endTime) }.getOrNull()
+                if (window != null) {
+                    viewModel.dismissChannelContextMenu()
+                    onPlayCatchup(
+                        PlaybackDestination(
+                            contentId = catchupChannel.id,
+                            contentType = ContentType.LIVE,
+                            catchup = window
+                        )
+                    )
+                }
+            },
+            onOpenGuide = {
+                viewModel.dismissChannelContextMenu()
+                onNavigate(Routes.TV_GUIDE)
+            },
+            onDismiss = viewModel::dismissChannelContextMenu
+        )
+    }
 }
 
 private data class ProcessedLiveTvContent(
@@ -967,7 +1129,7 @@ private fun TvChannelPreview(
 }
 
 @Composable
-@OptIn(ExperimentalComposeUiApi::class)
+@OptIn(ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 private fun ChannelListItem(
     channel: Channel,
     isTv: Boolean,
@@ -975,8 +1137,10 @@ private fun ChannelListItem(
     selected: Boolean = false,
     epgProgram: com.idealplayer.app.data.parser.EpgProgram? = null,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     onFavoriteToggle: () -> Unit,
-    onFocused: () -> Unit = {}
+    onFocused: () -> Unit = {},
+    onFocusLost: () -> Unit = {}
 ) {
     if (BuildConfig.COMPOSITION_METRICS_ENABLED && isTv) SideEffect { CompositionMetrics.count("live.row.${channel.id}.commits") }
     val rowCpu = if (BuildConfig.COMPOSITION_METRICS_ENABLED && isTv) LiveFocusMetrics.beginCpu() else 0L
@@ -1045,6 +1209,7 @@ private fun ChannelListItem(
     val favoriteActionLabel = stringResource(
         if (channel.isFavorite) R.string.remove_from_favorites else R.string.add_to_favorites
     )
+    val contextMenuActionLabel = stringResource(R.string.channel_context_menu_open)
     val borderWidth = when {
         isTv && isFocused -> 4.dp
         isTv && selected -> 2.dp
@@ -1061,6 +1226,7 @@ private fun ChannelListItem(
             .then(if (tvFocusDelivery != null) {
                 Modifier.onFocusChanged {
                     if (BuildConfig.COMPOSITION_METRICS_ENABLED) LiveFocusMetrics.focusChanged(channel.id, it.isFocused)
+                    if (!it.isFocused) onFocusLost()
                     val delivered = tvFocusDelivery.onFocusChanged(it.isFocused, channel.id, onFocused)
                     if (BuildConfig.COMPOSITION_METRICS_ENABLED && delivered) LiveFocusMetrics.delivered(channel.id)
                 }
@@ -1084,10 +1250,21 @@ private fun ChannelListItem(
                 }
             } else Modifier.background(backgroundColor.value, itemShape))
             .border(borderWidth, borderColor, itemShape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = if (isTv) null else androidx.compose.foundation.LocalIndication.current,
-                onClick = onClick
+            .then(
+                if (isTv) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = onClick
+                    )
+                } else {
+                    Modifier.combinedClickable(
+                        interactionSource = interactionSource,
+                        indication = androidx.compose.foundation.LocalIndication.current,
+                        onClick = onClick,
+                        onLongClick = onLongClick
+                    )
+                }
             )
             .then(if (isTv) {
                 // Any enabled accessibility service (TV launchers often run one) makes Compose
@@ -1100,9 +1277,12 @@ private fun ChannelListItem(
                     // `selected`/`onClick` are also parameter names here; target the receiver.
                     this.selected = isSelectedRow
                     this.onClick(label = null) { onClick(); true }
-                    customActions = listOf(
-                        CustomAccessibilityAction(favoriteActionLabel) { onFavoriteToggle(); true }
-                    )
+                    customActions = buildList {
+                        add(CustomAccessibilityAction(favoriteActionLabel) { onFavoriteToggle(); true })
+                        if (onLongClick != null) {
+                            add(CustomAccessibilityAction(contextMenuActionLabel) { onLongClick(); true })
+                        }
+                    }
                 }
             } else Modifier)
             .padding(horizontal = if (isTv) 16.dp else 10.dp, vertical = 10.dp),
@@ -1180,4 +1360,150 @@ private fun FocusRequester.requestFocusSafely() {
 @Composable
 private fun IsolatedRecomposeScope(content: @Composable () -> Unit) {
     content()
+}
+
+@Composable
+private fun ChannelContextMenuDialog(
+    channel: Channel,
+    actions: List<ChannelContextAction>,
+    onAction: (ChannelContextAction) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val firstFocusRequester = remember(channel.id) { FocusRequester() }
+    A2Dialog(onDismissRequest = onDismiss) {
+        LaunchedEffect(channel.id) {
+            withFrameNanos { }
+            runCatching { firstFocusRequester.requestFocus() }
+        }
+        A2DialogShell(
+            title = channel.name,
+            message = channel.groupTitle.takeIf(String::isNotBlank),
+            stateDescription = stringResource(R.string.channel_context_menu_open),
+            modifier = Modifier.padding(A2Spacing.md),
+            actions = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(A2Spacing.sm)
+                ) {
+                    actions.forEachIndexed { index, action ->
+                        val (label, icon) = when (action) {
+                            ChannelContextAction.TOGGLE_FAVORITE -> {
+                                if (channel.isFavorite) {
+                                    stringResource(R.string.remove_from_favorites) to Icons.Filled.Favorite
+                                } else {
+                                    stringResource(R.string.add_to_favorites) to Icons.Filled.FavoriteBorder
+                                }
+                            }
+                            ChannelContextAction.OPEN_GUIDE -> {
+                                stringResource(R.string.channel_action_open_guide) to Icons.Filled.DateRange
+                            }
+                            ChannelContextAction.OPEN_CATCHUP -> {
+                                stringResource(R.string.channel_action_catchup) to Icons.Filled.History
+                            }
+                        }
+                        A2ActionButton(
+                            text = label,
+                            onClick = { onAction(action) },
+                            icon = icon,
+                            variant = if (index == 0) A2ActionVariant.Primary else A2ActionVariant.Secondary,
+                            contentDescription = "$label, ${channel.name}",
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .then(if (index == 0) Modifier.focusRequester(firstFocusRequester) else Modifier)
+                        )
+                    }
+                    A2ActionButton(
+                        text = stringResource(R.string.close),
+                        onClick = onDismiss,
+                        variant = A2ActionVariant.Ghost,
+                        contentDescription = stringResource(R.string.close),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ChannelCatchupPickerDialog(
+    channel: Channel,
+    programs: List<com.idealplayer.app.data.parser.EpgProgram>,
+    isLoading: Boolean,
+    onSelectProgram: (com.idealplayer.app.data.parser.EpgProgram) -> Unit,
+    onOpenGuide: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val firstFocusRequester = remember(channel.id, isLoading, programs.size) { FocusRequester() }
+    val timeFormat = remember { DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()) }
+    A2Dialog(onDismissRequest = onDismiss) {
+        LaunchedEffect(channel.id, isLoading, programs.size) {
+            if (!isLoading) {
+                withFrameNanos { }
+                runCatching { firstFocusRequester.requestFocus() }
+            }
+        }
+        A2DialogShell(
+            title = stringResource(R.string.catchup_picker_title),
+            message = channel.name,
+            stateDescription = stringResource(R.string.catchup_picker_title),
+            modifier = Modifier.padding(A2Spacing.md),
+            content = {
+                if (isLoading) {
+                    Spacer(Modifier.height(A2Spacing.md))
+                    CircularProgressIndicator(color = IdealPlayerColors.Primary)
+                } else if (programs.isEmpty()) {
+                    Spacer(Modifier.height(A2Spacing.sm))
+                    Text(
+                        text = stringResource(R.string.catchup_no_past_programs),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = IdealPlayerColors.TextSecondary
+                    )
+                }
+            },
+            actions = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(A2Spacing.sm)
+                ) {
+                    if (!isLoading && programs.isNotEmpty()) {
+                        programs.forEachIndexed { index, program ->
+                            val zone = ZoneId.systemDefault()
+                            val startLabel = timeFormat.format(Instant.ofEpochMilli(program.startTime).atZone(zone))
+                            val endLabel = timeFormat.format(Instant.ofEpochMilli(program.endTime).atZone(zone))
+                            val rowLabel = "$startLabel-$endLabel · ${program.title}"
+                            A2ActionButton(
+                                text = rowLabel,
+                                onClick = { onSelectProgram(program) },
+                                icon = Icons.Filled.History,
+                                variant = if (index == 0) A2ActionVariant.Primary else A2ActionVariant.Secondary,
+                                contentDescription = "${stringResource(R.string.channel_action_catchup)}: $rowLabel",
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(if (index == 0) Modifier.focusRequester(firstFocusRequester) else Modifier)
+                            )
+                        }
+                    } else if (!isLoading) {
+                        A2ActionButton(
+                            text = stringResource(R.string.channel_action_open_guide),
+                            onClick = onOpenGuide,
+                            icon = Icons.Filled.DateRange,
+                            variant = A2ActionVariant.Primary,
+                            contentDescription = stringResource(R.string.channel_action_open_guide),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(firstFocusRequester)
+                        )
+                    }
+                    A2ActionButton(
+                        text = stringResource(R.string.close),
+                        onClick = onDismiss,
+                        variant = A2ActionVariant.Ghost,
+                        contentDescription = stringResource(R.string.close),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        )
+    }
 }
