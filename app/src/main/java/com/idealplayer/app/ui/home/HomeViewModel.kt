@@ -43,6 +43,7 @@ data class HomeState(
     val continueWatching: List<WatchHistoryItem> = emptyList(),
     val favoriteChannels: List<Channel> = emptyList(),
     val recentChannels: List<Channel> = emptyList(),
+    val previewChannels: List<Channel> = emptyList(),
     val channelGroups: List<ChannelGroupEntry> = emptyList(),
     val nowPlaying: Map<Long, EpgProgram> = emptyMap(),
     val favoriteMovies: List<Movie> = emptyList(),
@@ -130,6 +131,11 @@ class HomeViewModel @Inject constructor(
             }
         }
         launch {
+            contentRepository.getChannelPreview(playlistId, limit = MAX_HOME_CHANNELS_PER_RAIL).collect { channels ->
+                _state.update { it.copy(previewChannels = channels.take(MAX_HOME_CHANNELS_PER_RAIL)) }
+            }
+        }
+        launch {
             contentRepository.getChannelGroupCounts(playlistId).collect { counts ->
                 val entries = counts.entries
                     .filter { (name, count) -> name.isNotBlank() && count > 0 }
@@ -170,7 +176,8 @@ class HomeViewModel @Inject constructor(
         launch {
             state
                 .map { current ->
-                    (current.favoriteChannels + current.recentChannels)
+                    val primary = current.favoriteChannels + current.recentChannels
+                    (primary.ifEmpty { current.previewChannels })
                         .distinctBy(Channel::id)
                         .take(MAX_HOME_EPG_CHANNELS)
                 }

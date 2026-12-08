@@ -63,6 +63,50 @@ class HomeSectionsTest {
     }
 
     @Test
+    fun `live only first open with preview channels renders LiveChannels rail before ChannelGroups`() {
+        val ch1 = channel(id = 1L, name = "News One")
+        val ch2 = channel(id = 2L, name = "Sports Two")
+        val layout = buildHomeLayout(
+            HomeSectionsInput(
+                playlist = summary(name = "Live List", channels = 9, movies = 0, series = 0),
+                previewChannels = listOf(ch1, ch2),
+                channelGroups = listOf(ChannelGroupEntry("News", 4), ChannelGroupEntry("Sports", 5))
+            )
+        )
+
+        assertThat(layout.contentMix).isEqualTo(HomeContentMix.LIVE_ONLY)
+        assertThat(layout.sections.map { it::class }).containsExactly(
+            HomeSection.LiveEntry::class,
+            HomeSection.LiveChannels::class,
+            HomeSection.ChannelGroups::class
+        ).inOrder()
+        assertThat((layout.sections[1] as HomeSection.LiveChannels).channels)
+            .containsExactly(ch1, ch2)
+            .inOrder()
+        assertThat(resolveInitialTvFocusKey(layout)).isEqualTo(HomeFocusKeys.LIVE_ENTRY_PRIMARY)
+    }
+
+    @Test
+    fun `live only omits starter LiveChannels rail once favorites or recent channels exist`() {
+        val preview = channel(id = 1L, name = "Starter")
+        val favorite = channel(id = 2L, name = "Favorite", favorite = true)
+        val layout = buildHomeLayout(
+            HomeSectionsInput(
+                playlist = summary(channels = 9, movies = 0, series = 0),
+                favoriteChannels = listOf(favorite),
+                previewChannels = listOf(preview),
+                channelGroups = listOf(ChannelGroupEntry("News", 9))
+            )
+        )
+
+        assertThat(layout.sections.map { it::class }).containsExactly(
+            HomeSection.LiveEntry::class,
+            HomeSection.FavoriteChannels::class,
+            HomeSection.ChannelGroups::class
+        ).inOrder()
+    }
+
+    @Test
     fun `live only with favorites and recent channels orders live sections cleanly and focuses recent channel hero on TV`() {
         val recent = channel(id = 10L, name = "Channel 10")
         val favorite = channel(id = 20L, name = "Channel 20", favorite = true)

@@ -454,8 +454,12 @@ private fun TvLiveTvContent(
                     } else if (contentState == CatalogListUiState.Failed) {
                         com.idealplayer.app.ui.catalog.CatalogPageRetry(viewModel::retryPage)
                     } else if (contentState == CatalogListUiState.Empty) {
-                        EmptyScreen(
-                            message = stringResource(R.string.no_content),
+                        LiveChannelEmptyState(
+                            query = state.query,
+                            selectedGroup = state.selectedGroup,
+                            isTv = true,
+                            onClearSearch = { viewModel.search("") },
+                            onShowAll = { viewModel.selectGroup(null) },
                             modifier = Modifier.weight(1f)
                         )
                     } else {
@@ -776,7 +780,13 @@ private fun MobileLiveTvContent(
         } else if (state.loadFailed && display.isEmpty()) {
             com.idealplayer.app.ui.catalog.CatalogPageRetry(viewModel::retryPage)
         } else if (display.isEmpty()) {
-            EmptyScreen(message = stringResource(R.string.no_content))
+            LiveChannelEmptyState(
+                query = state.query,
+                selectedGroup = state.selectedGroup,
+                isTv = false,
+                onClearSearch = { viewModel.search("") },
+                onShowAll = { viewModel.selectGroup(null) }
+            )
         } else {
             LazyColumn(
                 state = listState,
@@ -1001,7 +1011,8 @@ private fun TvChannelPreview(
     }
     if (channel == null) {
         EmptyScreen(
-            message = stringResource(R.string.no_content),
+            title = stringResource(R.string.empty_live_preview_title),
+            message = stringResource(R.string.empty_live_preview_message),
             modifier = modifier
         )
         return
@@ -1404,6 +1415,55 @@ private fun FocusRequester.requestFocusSafely() {
 @Composable
 private fun IsolatedRecomposeScope(content: @Composable () -> Unit) {
     content()
+}
+
+@Composable
+private fun LiveChannelEmptyState(
+    query: String,
+    selectedGroup: String?,
+    isTv: Boolean,
+    onClearSearch: () -> Unit,
+    onShowAll: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val reason = resolveLiveEmptyReason(query = query, selectedGroup = selectedGroup)
+    val title = when (reason) {
+        LiveEmptyReason.SEARCH_NO_RESULTS -> stringResource(R.string.empty_live_search_title)
+        LiveEmptyReason.FAVORITES_EMPTY -> stringResource(R.string.empty_live_favorites_title)
+        LiveEmptyReason.RECENT_EMPTY -> stringResource(R.string.empty_live_recent_title)
+        LiveEmptyReason.CATEGORY_EMPTY -> stringResource(R.string.empty_live_category_title)
+        LiveEmptyReason.NO_CHANNELS -> stringResource(R.string.empty_live_catalog_title)
+    }
+    val message = when (reason) {
+        LiveEmptyReason.SEARCH_NO_RESULTS -> stringResource(R.string.empty_live_search_message)
+        LiveEmptyReason.FAVORITES_EMPTY -> stringResource(
+            if (isTv) R.string.empty_live_favorites_message_tv else R.string.empty_live_favorites_message
+        )
+        LiveEmptyReason.RECENT_EMPTY -> stringResource(R.string.empty_live_recent_message)
+        LiveEmptyReason.CATEGORY_EMPTY -> stringResource(R.string.empty_live_category_message)
+        LiveEmptyReason.NO_CHANNELS -> stringResource(R.string.empty_live_catalog_message)
+    }
+    val actionLabel = when (reason) {
+        LiveEmptyReason.SEARCH_NO_RESULTS -> stringResource(R.string.empty_action_clear_search)
+        LiveEmptyReason.FAVORITES_EMPTY,
+        LiveEmptyReason.RECENT_EMPTY,
+        LiveEmptyReason.CATEGORY_EMPTY -> stringResource(R.string.empty_action_show_all)
+        LiveEmptyReason.NO_CHANNELS -> null
+    }
+    val onAction: (() -> Unit)? = when (reason) {
+        LiveEmptyReason.SEARCH_NO_RESULTS -> onClearSearch
+        LiveEmptyReason.FAVORITES_EMPTY,
+        LiveEmptyReason.RECENT_EMPTY,
+        LiveEmptyReason.CATEGORY_EMPTY -> onShowAll
+        LiveEmptyReason.NO_CHANNELS -> null
+    }
+    EmptyScreen(
+        title = title,
+        message = message,
+        actionLabel = actionLabel,
+        onAction = onAction,
+        modifier = modifier
+    )
 }
 
 @Composable

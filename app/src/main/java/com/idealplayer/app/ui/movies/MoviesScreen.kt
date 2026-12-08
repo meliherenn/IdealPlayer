@@ -211,7 +211,13 @@ private fun TvMoviesContent(
             } else if (contentState == CatalogListUiState.Failed) {
                 com.idealplayer.app.ui.catalog.CatalogPageRetry(viewModel::retryPage)
             } else if (contentState == CatalogListUiState.Empty) {
-                EmptyScreen(message = stringResource(R.string.no_content))
+                MoviesEmptyState(
+                    selectedCategory = state.selectedCategory,
+                    onShowAll = {
+                        gridFocus.navigator.cancelMove()
+                        viewModel.selectCategory(null)
+                    }
+                )
             } else {
                 LazyVerticalGrid(
                     state = gridState,
@@ -349,7 +355,10 @@ private fun MobileMoviesContent(
         } else if (contentState == CatalogListUiState.Failed) {
             com.idealplayer.app.ui.catalog.CatalogPageRetry(viewModel::retryPage)
         } else if (contentState == CatalogListUiState.Empty) {
-            EmptyScreen(message = stringResource(R.string.no_content))
+            MoviesEmptyState(
+                selectedCategory = state.selectedCategory,
+                onShowAll = { viewModel.selectCategory(null) }
+            )
         } else {
             LazyVerticalGrid(
                 state = gridState,
@@ -408,6 +417,25 @@ private fun MobileMoviesContent(
             pinnedCategories = if (cat in pinnedCategories) pinnedCategories - cat else pinnedCategories + cat
         }
     )
+}
+
+@Composable
+private fun MoviesEmptyState(
+    selectedCategory: String?,
+    onShowAll: () -> Unit
+) {
+    when (resolveVodEmptyReason(selectedCategory)) {
+        VodEmptyReason.CATEGORY_EMPTY -> EmptyScreen(
+            title = stringResource(R.string.empty_movies_category_title),
+            message = stringResource(R.string.empty_movies_category_message),
+            actionLabel = stringResource(R.string.empty_action_show_all),
+            onAction = onShowAll
+        )
+        VodEmptyReason.NO_ITEMS -> EmptyScreen(
+            title = stringResource(R.string.empty_movies_catalog_title),
+            message = stringResource(R.string.empty_movies_catalog_message)
+        )
+    }
 }
 
 @Composable

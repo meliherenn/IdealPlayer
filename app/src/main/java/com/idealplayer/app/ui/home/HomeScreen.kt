@@ -214,6 +214,7 @@ private fun TvHomeContent(
         state.continueWatching.isNotEmpty() ||
             state.favoriteChannels.isNotEmpty() ||
             state.recentChannels.isNotEmpty() ||
+            state.previewChannels.isNotEmpty() ||
             state.channelGroups.isNotEmpty() ||
             state.latestMovies.isNotEmpty() ||
             state.allMovies.isNotEmpty() ||
@@ -521,6 +522,28 @@ private fun LazyListScope.renderHomeSections(
                     ) {
                         items(section.channels, key = Channel::id) { channel ->
                             val itemKey = HomeFocusKeys.recentChannel(channel)
+                            HomeChannelTile(
+                                channel = channel,
+                                currentProgram = nowPlaying[channel.id],
+                                isTv = isTv,
+                                modifier = focusModifierIfMatches(itemKey, initialFocusKey, initialFocusRequester),
+                                onClick = { onPlayContent(channel.streamUrl, channel.name, channel.id, "LIVE", 0L) },
+                                onFocus = { onFocusChange(channel) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            is HomeSection.LiveChannels -> {
+                item(key = "$prefix-${section.key}") {
+                    ContentRail(
+                        title = stringResource(R.string.section_live_channels),
+                        horizontalPad = horizontalPad,
+                        isTv = isTv
+                    ) {
+                        items(section.channels, key = { "live-${it.id}" }) { channel ->
+                            val itemKey = HomeFocusKeys.liveChannel(channel)
                             HomeChannelTile(
                                 channel = channel,
                                 currentProgram = nowPlaying[channel.id],

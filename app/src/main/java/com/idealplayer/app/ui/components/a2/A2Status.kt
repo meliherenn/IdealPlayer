@@ -138,13 +138,16 @@ fun A2StatusSurface(
             style = MaterialTheme.typography.headlineSmall,
             textAlign = TextAlign.Center
         )
-        Spacer(Modifier.height(A2Spacing.xs))
-        Text(
-            text = message,
-            color = IdealPlayerColors.TextSecondary,
-            style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center
-        )
+        val distinctMessage = com.idealplayer.app.ui.components.deduplicateStatusMessage(title, message)
+        if (distinctMessage.isNotEmpty()) {
+            Spacer(Modifier.height(A2Spacing.xs))
+            Text(
+                text = distinctMessage,
+                color = IdealPlayerColors.TextSecondary,
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center
+            )
+        }
         if (progressContentDescription != null) {
             Spacer(Modifier.height(A2Spacing.md))
             A2ProgressIndicator(

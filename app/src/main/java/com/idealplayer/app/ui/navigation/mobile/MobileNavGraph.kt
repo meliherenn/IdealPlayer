@@ -187,7 +187,8 @@ private fun MobileNavHostContent(
                 },
                 onPlayChannel = { _, _, id, _ ->
                     navController.navigate(Routes.player(id, "LIVE"))
-                }
+                },
+                onBrowseLiveTv = { onNavigate(Routes.LIVE_TV) }
             )
         }
 
