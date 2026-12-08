@@ -1342,6 +1342,9 @@ private fun ChannelListItem(
                     modifier = Modifier.weight(1f, fill = false)
                 )
             }
+            if (!isTv) {
+                Spacer(modifier = Modifier.height(2.dp))
+            }
             Text(
                 text = epgProgram?.title ?: stringResource(R.string.epg_no_data),
                 style = if (isTv) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodySmall,
@@ -1350,9 +1353,13 @@ private fun ChannelListItem(
                 overflow = TextOverflow.Ellipsis
             )
             epgProgram?.let { program ->
+                Spacer(modifier = Modifier.height(6.dp))
                 LinearProgressIndicator(
                     progress = { program.progressFraction },
-                    modifier = Modifier.fillMaxWidth().height(2.dp).padding(top = 2.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (isTv) 4.dp else 3.dp)
+                        .clip(CircleShape),
                     color = IdealPlayerColors.Primary,
                     trackColor = if (isTv && isFocused) IdealPlayerColors.CardBorder else IdealPlayerColors.Surface
                 )
