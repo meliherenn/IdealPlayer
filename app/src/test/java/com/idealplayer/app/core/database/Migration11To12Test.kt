@@ -56,7 +56,10 @@ class Migration11To12Test {
         createVersion11(file)
 
         val db = Room.databaseBuilder(context, IdealPlayerDatabase::class.java, file.absolutePath)
-            .addMigrations(IdealPlayerDatabase.MIGRATION_11_12)
+            .addMigrations(
+                IdealPlayerDatabase.MIGRATION_11_12,
+                IdealPlayerDatabase.MIGRATION_12_13
+            )
             .allowMainThreadQueries()
             .build()
         try {

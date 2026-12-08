@@ -567,4 +567,44 @@ class M3uParserTest {
             .containsExactly("Example Film", "Archive Movie", "Explicit Movie Path")
             .inOrder()
     }
+
+    @Test
+    fun `parse channel numbers from tvg-chno, channel-number and tvg-num`() {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-chno="101" channel-number="999" group-title="News",Primary Chno
+            https://media.example.test/live/1.ts
+            #EXTINF:-1 channel-number="202" tvg-num="888" group-title="News",Fallback Channel Number
+            https://media.example.test/live/2.ts
+            #EXTINF:-1 tvg-num="303" group-title="News",Fallback Tvg Num
+            https://media.example.test/live/3.ts
+            #EXTINF:-1 tvg-chno="0" channel-number="-5" tvg-num="abc" group-title="News",Invalid Numbers
+            https://media.example.test/live/4.ts
+            #EXTINF:-1 group-title="News",No Number
+            https://media.example.test/live/5.ts
+        """.trimIndent()
+
+        val result = parser.parseText(m3u, 1L)
+        assertThat(result.channels.map { it.channelNumber })
+            .containsExactly(101, 202, 303, null, null)
+            .inOrder()
+
+        val streamed = mutableListOf<com.idealplayer.app.core.database.ChannelEntity>()
+        parser.parseStreaming(
+            input = m3u.byteInputStream(),
+            playlistId = 1L,
+            sink = object : M3uStreamingSink {
+                override fun onChannels(channels: List<com.idealplayer.app.core.database.ChannelEntity>) {
+                    streamed.addAll(channels)
+                }
+                override fun onMovies(movies: List<com.idealplayer.app.core.database.MovieEntity>) = Unit
+                override fun onSeries(series: List<com.idealplayer.app.core.database.SeriesEntity>) = Unit
+                override fun onEpisodes(seriesName: String, episodes: List<com.idealplayer.app.core.database.EpisodeEntity>) = Unit
+                override fun onEpgUrls(urls: List<String>) = Unit
+            }
+        )
+        assertThat(streamed.map { it.channelNumber })
+            .containsExactly(101, 202, 303, null, null)
+            .inOrder()
+    }
 }

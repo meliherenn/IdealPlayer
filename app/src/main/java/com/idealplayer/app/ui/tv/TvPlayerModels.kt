@@ -296,6 +296,23 @@ internal fun shouldShowTvChannelZapBanner(
     !showPlaybackError
 
 /**
+ * Resolves a remote-entered channel number against [channels].
+ * Matches explicit provider [Channel.channelNumber] first; falls back to 1-based list index only
+ * when the slot at that position has no explicit channel number.
+ */
+internal fun resolveChannelByRemoteNumber(
+    channels: List<com.idealplayer.app.core.model.Channel>,
+    enteredNumber: Int
+): com.idealplayer.app.core.model.Channel? {
+    if (enteredNumber <= 0 || channels.isEmpty()) return null
+    channels.firstOrNull { it.channelNumber == enteredNumber }?.let { return it }
+    return channels.getOrNull(enteredNumber - 1)?.takeIf { (it.channelNumber ?: 0) <= 0 }
+}
+
+internal fun formatChannelLabelWithNumber(channel: com.idealplayer.app.core.model.Channel): String =
+    channel.channelNumber?.takeIf { it > 0 }?.let { "$it · ${channel.name}" } ?: channel.name
+
+/**
  * Lazy layouts need unique, stable keys. IPTV metadata can contain duplicate labels, so callers
  * provide a semantic id and duplicate ids are disambiguated deterministically.
  */

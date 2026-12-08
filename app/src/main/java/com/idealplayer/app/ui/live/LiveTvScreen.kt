@@ -1298,7 +1298,11 @@ private fun ChannelListItem(
                 // walk the semantics tree after every focus/scroll change. Expose each TV row as
                 // one node instead of logo/texts/progress/icon-button/icon children.
                 Modifier.clearAndSetSemantics {
-                    contentDescription = listOfNotNull(channel.name, epgProgram?.title).joinToString(", ")
+                    contentDescription = listOfNotNull(
+                        channel.channelNumber?.takeIf { it > 0 }?.toString(),
+                        channel.name,
+                        epgProgram?.title
+                    ).joinToString(", ")
                     role = Role.Button
                     focused = isFocused
                     // `selected`/`onClick` are also parameter names here; target the receiver.
@@ -1327,11 +1331,29 @@ private fun ChannelListItem(
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(channel.name, style = if (isTv) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
-                color = animatedContentColor?.value ?: targetContentColor,
-                fontWeight = if (isTv) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                channel.channelNumber?.takeIf { it > 0 }?.let { number ->
+                    Text(
+                        text = number.toString(),
+                        style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelMedium,
+                        color = IdealPlayerColors.Primary,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+                Text(
+                    channel.name,
+                    style = if (isTv) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.titleMedium,
+                    color = animatedContentColor?.value ?: targetContentColor,
+                    fontWeight = if (isTv) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+            }
             Text(
                 text = epgProgram?.title ?: stringResource(R.string.epg_no_data),
                 style = if (isTv) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodySmall,

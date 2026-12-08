@@ -398,4 +398,25 @@ class TvPlayerFocusSafetyTest {
             )
         ).isFalse()
     }
+
+    @Test
+    fun `remote digit input matches explicit channelNumber before positional fallback`() {
+        val numbered = listOf(
+            com.idealplayer.app.core.model.Channel(id = 1L, playlistId = 1L, name = "Alpha", streamUrl = "https://s.example.test/1", channelNumber = 10),
+            com.idealplayer.app.core.model.Channel(id = 2L, playlistId = 1L, name = "Beta", streamUrl = "https://s.example.test/2", channelNumber = 25),
+            com.idealplayer.app.core.model.Channel(id = 3L, playlistId = 1L, name = "Gamma", streamUrl = "https://s.example.test/3", channelNumber = null)
+        )
+        val unnumbered = listOf(
+            com.idealplayer.app.core.model.Channel(id = 11L, playlistId = 1L, name = "One", streamUrl = "https://s.example.test/11"),
+            com.idealplayer.app.core.model.Channel(id = 12L, playlistId = 1L, name = "Two", streamUrl = "https://s.example.test/12")
+        )
+
+        assertThat(resolveChannelByRemoteNumber(numbered, 25)?.id).isEqualTo(2L)
+        assertThat(resolveChannelByRemoteNumber(numbered, 1)).isNull()
+        assertThat(resolveChannelByRemoteNumber(numbered, 3)?.id).isEqualTo(3L)
+        assertThat(resolveChannelByRemoteNumber(unnumbered, 2)?.id).isEqualTo(12L)
+        assertThat(resolveChannelByRemoteNumber(unnumbered, 0)).isNull()
+        assertThat(formatChannelLabelWithNumber(numbered[0])).isEqualTo("10 · Alpha")
+        assertThat(formatChannelLabelWithNumber(numbered[2])).isEqualTo("Gamma")
+    }
 }

@@ -32,7 +32,8 @@ data class M3uEntry(
     val url: String,
     val contentType: ContentType = ContentType.LIVE,
     val tvgLanguage: String = "",
-    val catchupSource: String = ""
+    val catchupSource: String = "",
+    val channelNumber: Int? = null
 )
 
 data class ParsedEpisode(
@@ -320,7 +321,8 @@ class M3uParser @Inject constructor() {
                                                 streamUrl = entry.url,
                                                 epgChannelId = entry.tvgId,
                                                 catchupSource = entry.catchupSource,
-                                                sortOrder = liveIndex++
+                                                sortOrder = liveIndex++,
+                                                channelNumber = entry.channelNumber
                                             )
                                         )
                                         if (channelBatch.size >= batchSize) flushChannels()
@@ -522,6 +524,9 @@ class M3uParser @Inject constructor() {
             val tvgName = attributes["tvg-name"] ?: ""
             val logo = attributes["tvg-logo"] ?: ""
             val catchup = attributes["catchup-source"] ?: ""
+            val channelNumber = parseChannelNumber(attributes["tvg-chno"])
+                ?: parseChannelNumber(attributes["channel-number"])
+                ?: parseChannelNumber(attributes["tvg-num"])
 
             val contentType = detectContentType(url, groupTitle)
 
@@ -533,7 +538,8 @@ class M3uParser @Inject constructor() {
                 tvgName = tvgName,
                 url = url,
                 contentType = contentType,
-                catchupSource = catchup
+                catchupSource = catchup,
+                channelNumber = channelNumber
             )
         } catch (e: Exception) {
             // EXTINF attributes can carry provider-specific request headers. Do not emit the
@@ -667,7 +673,8 @@ class M3uParser @Inject constructor() {
                         streamUrl = entry.url,
                         epgChannelId = entry.tvgId,
                         catchupSource = entry.catchupSource,
-                        sortOrder = index
+                        sortOrder = index,
+                        channelNumber = entry.channelNumber
                     )
                 )
                 ContentType.MOVIE -> movies.add(
@@ -820,3 +827,9 @@ data class M3uParseResult(
     val epgUrl: String
         get() = epgUrls.firstOrNull().orEmpty()
 }
+
+internal fun parseChannelNumber(raw: String?): Int? = raw
+    ?.trim()
+    ?.takeIf(String::isNotEmpty)
+    ?.toIntOrNull()
+    ?.takeIf { it > 0 }

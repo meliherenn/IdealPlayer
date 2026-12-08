@@ -195,7 +195,8 @@ class XtreamClient @Inject constructor(
                             groupTitle = names[stream.categoryId].orEmpty(),
                             streamUrl = buildStreamUrl(serverUrl, "live", username, password, stream.streamId.toString(), extension),
                             epgChannelId = stream.epgChannelId.orEmpty(), catchupSource = if (stream.tvArchive > 0) "xtream" else "",
-                            sortOrder = index
+                            sortOrder = index,
+                            channelNumber = stream.num.takeIf { it > 0 }
                         )
                     },
                     publish = sink::onChannels

@@ -187,7 +187,7 @@ internal fun TvPlayerPanelHost(
                         val isCurrentChannel = channel.id == currentChannelId
                         TvPanelOption(
                             key = "channel:${channel.id}",
-                            title = channel.name,
+                            title = formatChannelLabelWithNumber(channel),
                             subtitle = tvChannelPanelSubtitle(epgProgram, panelClockFormat),
                             progressFraction = epgProgram?.progressFraction,
                             selected = isCurrentChannel,

@@ -675,10 +675,8 @@ fun TvPlayerScreen(
             val targetNumber = channelNumberInput.toIntOrNull()
             channelNumberInput = ""
             if (targetNumber != null && targetNumber > 0) {
-                val channels = session.availableChannels
-                val targetIndex = targetNumber - 1
-                if (targetIndex in channels.indices) {
-                    val targetChannel = channels[targetIndex]
+                val targetChannel = resolveChannelByRemoteNumber(session.availableChannels, targetNumber)
+                if (targetChannel != null) {
                     viewModel.playChannel(targetChannel)
                     hideOverlay()
                     showTransientZapFeedback(TvOverlayAction.MAIN_NEXT, targetChannel.name, targetChannel)
@@ -1522,13 +1520,28 @@ fun TvPlayerScreen(
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(2.dp, IdealPlayerColors.Primary)
             ) {
-                Text(
-                    text = channelNumberInput,
-                    style = MaterialTheme.typography.displayMedium,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 28.dp, vertical = 14.dp)
-                )
+                val previewTarget = channelNumberInput.toIntOrNull()
+                    ?.let { resolveChannelByRemoteNumber(session.availableChannels, it) }
+                Column(
+                    modifier = Modifier.padding(horizontal = 28.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.End
+                ) {
+                    Text(
+                        text = channelNumberInput,
+                        style = MaterialTheme.typography.displayMedium,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (previewTarget != null) {
+                        Text(
+                            text = previewTarget.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = IdealPlayerColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
 
@@ -1558,7 +1571,7 @@ fun TvPlayerScreen(
                 val bannerNextProgram = if (isCurrentSessionChannel) nextEpgProgram else null
                 TvChannelZapBanner(
                     channel = zapChannel,
-                    channelNumber = null,
+                    channelNumber = zapChannel.channelNumber,
                     currentProgram = bannerCurrentProgram,
                     nextProgram = bannerNextProgram
                 )
