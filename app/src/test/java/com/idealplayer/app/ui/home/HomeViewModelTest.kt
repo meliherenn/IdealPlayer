@@ -211,6 +211,31 @@ class HomeViewModelTest {
     }
 
     @Test
+    fun `openLiveGroup with null resets previously selected group back to all channels`() = viewModelTest {
+        activePlaylist.value = PlaylistSummary(
+            id = 9L,
+            name = "Main",
+            type = PlaylistType.M3U_URL,
+            isActive = true,
+            channelCount = 9,
+            movieCount = 0,
+            seriesCount = 0,
+            sourceRevision = 3L
+        )
+        browseMemory.rememberChannel(playlistId = 9L, sourceRevision = 3L, group = "Haber", channelId = 1L, index = 0)
+
+        val viewModel = createViewModel()
+        runCurrent()
+
+        viewModel.openLiveGroup(null)
+
+        val remembered = browseMemory.positionFor(playlistId = 9L, sourceRevision = 3L)
+        assertThat(remembered?.group).isNull()
+        assertThat(remembered?.channelId).isNull()
+        assertThat(remembered?.channelIndex).isEqualTo(-1)
+    }
+
+    @Test
     fun `disabling rememberLastChannel clears recentChannels while keeping favoriteChannels`() = viewModelTest {
         val fav = Channel(id = 1L, playlistId = 1L, name = "Fav 1", streamUrl = "https://example.test/1.ts", isFavorite = true)
         val recent = Channel(id = 2L, playlistId = 1L, name = "Recent 2", streamUrl = "https://example.test/2.ts")

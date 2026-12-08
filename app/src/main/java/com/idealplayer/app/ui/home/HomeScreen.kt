@@ -144,7 +144,7 @@ fun HomeScreen(
         viewModel.consumeExpiryNotice()
     }
 
-    val openLiveGroup: (String) -> Unit = { groupName ->
+    val openLiveGroup: (String?) -> Unit = { groupName ->
         viewModel.openLiveGroup(groupName)
         onOpenLiveTvGroup()
     }
@@ -202,7 +202,7 @@ private fun TvHomeContent(
     state: HomeState,
     isLoading: Boolean,
     onNavigate: (String) -> Unit,
-    onOpenLiveGroup: (String) -> Unit,
+    onOpenLiveGroup: (String?) -> Unit,
     onContentClick: (Long, String) -> Unit,
     onPlayContent: (String, String, Long, String, Long) -> Unit,
     onMoviePosterError: (Long) -> Unit,
@@ -295,9 +295,9 @@ private fun TvHomeContent(
                         horizontalPad = dimens.screenPadding,
                         initialFocusKey = initialContentFocusKey,
                         initialFocusRequester = initialContentFocusRequester,
-                        onOpenLiveTv = { onNavigate(Routes.LIVE_TV) },
+                        onOpenLiveTv = { onOpenLiveGroup(null) },
                         onOpenGuide = { onNavigate(Routes.TV_GUIDE) },
-                        onOpenLiveGroup = onOpenLiveGroup,
+                        onOpenLiveGroup = { group -> onOpenLiveGroup(group) },
                         onContentClick = onContentClick,
                         onPlayContent = onPlayContent,
                         onMoviePosterError = onMoviePosterError,
@@ -355,7 +355,7 @@ private fun TvHomeLoadingState() {
 private fun MobileHomeContent(
     state: HomeState,
     onNavigate: (String) -> Unit,
-    onOpenLiveGroup: (String) -> Unit,
+    onOpenLiveGroup: (String?) -> Unit,
     onContentClick: (Long, String) -> Unit,
     onPlayContent: (String, String, Long, String, Long) -> Unit,
     onMoviePosterError: (Long) -> Unit
@@ -412,9 +412,9 @@ private fun MobileHomeContent(
                 horizontalPad = dimens.screenPadding,
                 initialFocusKey = null,
                 initialFocusRequester = null,
-                onOpenLiveTv = { onNavigate(Routes.LIVE_TV) },
+                onOpenLiveTv = { onOpenLiveGroup(null) },
                 onOpenGuide = { onNavigate(Routes.TV_GUIDE) },
-                onOpenLiveGroup = onOpenLiveGroup,
+                onOpenLiveGroup = { group -> onOpenLiveGroup(group) },
                 onContentClick = onContentClick,
                 onPlayContent = onPlayContent,
                 onMoviePosterError = onMoviePosterError,
