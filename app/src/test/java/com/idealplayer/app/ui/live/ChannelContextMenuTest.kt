@@ -29,7 +29,12 @@ class ChannelContextMenuTest {
 
     @Test
     fun `channelContextActions includes catchup when catchupSource is present`() {
-        val channel = baseChannel.copy(catchupSource = "https://stream.example.test/c/{utc}")
+        // supportsCatchup is a constructor default, so copy() must set it with the source (as the
+        // catalog mappers do) instead of relying on recomputation.
+        val channel = baseChannel.copy(
+            catchupSource = "https://stream.example.test/c/{utc}",
+            supportsCatchup = true
+        )
 
         val actions = channelContextActions(channel, PlaylistType.M3U_URL)
 
