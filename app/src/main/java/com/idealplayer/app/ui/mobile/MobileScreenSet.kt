@@ -20,6 +20,7 @@ import com.idealplayer.app.ui.home.HomeScreen
 import com.idealplayer.app.ui.guide.TvGuideScreen
 import com.idealplayer.app.ui.live.LiveTvScreen
 import com.idealplayer.app.ui.movies.MoviesScreen
+import com.idealplayer.app.ui.navigation.Routes
 import com.idealplayer.app.ui.onboarding.OnboardingScreen
 import com.idealplayer.app.ui.player.PlayerScreen
 import com.idealplayer.app.ui.search.SearchScreen
@@ -40,13 +41,15 @@ fun MobilePlaylistScreen(
 fun MobileHomeScreen(
     onNavigate: (String) -> Unit,
     onContentClick: (Long, String) -> Unit,
-    onPlayContent: (String, String, Long, String, Long) -> Unit
+    onPlayContent: (String, String, Long, String, Long) -> Unit,
+    onOpenLiveTvGroup: () -> Unit = { onNavigate(Routes.LIVE_TV) }
 ) {
     HomeScreen(
         isTv = false,
         onNavigate = onNavigate,
         onContentClick = onContentClick,
-        onPlayContent = onPlayContent
+        onPlayContent = onPlayContent,
+        onOpenLiveTvGroup = onOpenLiveTvGroup
     )
 }
 

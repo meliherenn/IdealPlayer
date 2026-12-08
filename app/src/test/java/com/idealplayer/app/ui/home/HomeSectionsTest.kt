@@ -63,7 +63,7 @@ class HomeSectionsTest {
     }
 
     @Test
-    fun `live only with favorites and recent channels orders live sections cleanly and keeps TV entry focus on live entry`() {
+    fun `live only with favorites and recent channels orders live sections cleanly and focuses recent channel hero on TV`() {
         val recent = channel(id = 10L, name = "Channel 10")
         val favorite = channel(id = 20L, name = "Channel 20", favorite = true)
         val program = EpgProgram(
@@ -90,7 +90,7 @@ class HomeSectionsTest {
             HomeSection.RecentChannels::class,
             HomeSection.ChannelGroups::class
         ).inOrder()
-        assertThat(resolveInitialTvFocusKey(layout)).isEqualTo(HomeFocusKeys.LIVE_ENTRY_PRIMARY)
+        assertThat(resolveInitialTvFocusKey(layout)).isEqualTo(HomeFocusKeys.HERO)
     }
 
     @Test

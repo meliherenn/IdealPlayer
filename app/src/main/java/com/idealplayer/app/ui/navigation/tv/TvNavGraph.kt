@@ -195,6 +195,13 @@ fun TvNavGraph(
                 },
                 onPlayContent = { _, _, id, type, startPos ->
                     navController.navigate(Routes.player(id, type, startPos))
+                },
+                onOpenLiveTvGroup = {
+                    navController.navigate(Routes.LIVE_TV) {
+                        popUpTo(Routes.HOME) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = false
+                    }
                 }
             )
         }

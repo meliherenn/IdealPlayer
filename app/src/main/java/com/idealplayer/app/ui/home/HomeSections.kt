@@ -343,12 +343,12 @@ fun buildHomeLayout(
 
 fun resolveInitialTvFocusKey(layout: HomeLayout): String? {
     if (layout.isEmpty) return HomeFocusKeys.EMPTY_ACTION
+    if (layout.hero != null) return HomeFocusKeys.HERO
     if (layout.contentMix == HomeContentMix.LIVE_ONLY &&
         layout.sections.any { it is HomeSection.LiveEntry }
     ) {
         return HomeFocusKeys.LIVE_ENTRY_PRIMARY
     }
-    if (layout.hero != null) return HomeFocusKeys.HERO
     return layout.sections.firstNotNullOfOrNull { section ->
         when (section) {
             is HomeSection.LiveEntry -> HomeFocusKeys.LIVE_ENTRY_PRIMARY
