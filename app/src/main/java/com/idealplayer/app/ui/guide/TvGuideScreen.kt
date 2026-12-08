@@ -85,6 +85,7 @@ import com.idealplayer.app.core.model.PlaylistSummary
 import com.idealplayer.app.core.model.PlaylistType
 import com.idealplayer.app.data.parser.EpgProgram
 import com.idealplayer.app.ui.components.IdealPlayerDrawer
+import com.idealplayer.app.ui.components.channelMonogram
 import com.idealplayer.app.ui.navigation.PlaybackDestination
 import com.idealplayer.app.ui.navigation.Routes
 import java.time.Instant
@@ -489,11 +490,13 @@ private fun MobileGuideChannelRow(
                     .background(IdealPlayerColors.SurfaceElevated),
                 contentAlignment = Alignment.Center
             ) {
+                val monogram = remember(channel.name) { channelMonogram(channel.name) }
                 Text(
-                    text = channel.name.take(2).uppercase(Locale.ROOT),
+                    text = monogram,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = IdealPlayerColors.Secondary
+                    color = IdealPlayerColors.Secondary,
+                    maxLines = 1
                 )
             }
             Spacer(Modifier.width(12.dp))
@@ -893,11 +896,13 @@ private fun GuideChannelCell(
                     .background(IdealPlayerColors.SurfaceElevated),
                 contentAlignment = Alignment.Center
             ) {
+                val monogram = remember(channel.name) { channelMonogram(channel.name) }
                 Text(
-                    text = channel.name.take(2).uppercase(Locale.ROOT),
+                    text = monogram,
                     color = IdealPlayerColors.Secondary,
                     style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
                 )
             }
             Spacer(Modifier.width(12.dp))
