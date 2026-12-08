@@ -32,6 +32,7 @@ adb_logcat_full.txt
 
 # Local Netlify folder
 .netlify
+node_modules/
 
 # Vendored native Maven artifacts are downloaded by scripts/fetch_native_artifacts.sh
 /third_party/maven/

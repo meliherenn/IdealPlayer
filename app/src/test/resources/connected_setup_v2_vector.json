@@ -1,0 +1,48 @@
+{
+  "description": "Synthetic Connected IdealPlayer v2 cross-language crypto vector (ECDH P-256 + HKDF-SHA256 + gzip + AES-256-GCM)",
+  "pairingCode": "A7K9Q2BC",
+  "hkdfInfo": "idealplayer-connected-v2",
+  "aad": "idealplayer-connected-v2|A7K9Q2BC",
+  "tvPrivateKeyPkcs8": "MEECAQAwEwYHKoZIzj0CAQYIKoZIzj0DAQcEJzAlAgEBBCABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fIA",
+  "tvPrivateKeyJwk": {
+    "kty": "EC",
+    "x": "UVw9brnjlrkE0_7Kf1T9zQzB6Ze_N13KUVrQpsO0A18",
+    "y": "RTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q",
+    "crv": "P-256",
+    "d": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+  },
+  "tvPublicKey": "BFFcPW6545a5BNP-yn9U_c0MwemXvzddylFa0KbDtANfRTa-OlDzGPv5pUdZAqIhUCvvDVfgjFOyzApW8X2fk1Q",
+  "tvFingerprint": "JKW2TF",
+  "webEphemeralPrivateKeyPkcs8": "MEECAQAwEwYHKoZIzj0CAQYIKoZIzj0DAQcEJzAlAgEBBCAgHx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQ",
+  "webEphemeralPrivateKeyJwk": {
+    "kty": "EC",
+    "x": "IeGE1RYtik1Z99mfqBn4TwtrFiM57BhZx493Ni43wo8",
+    "y": "-Sia2_4_KkYuEEPNZhpWvH3tZaRUscnj-IvEfi0ei_E",
+    "crv": "P-256",
+    "d": "IB8eHRwbGhkYFxYVFBMSERAPDg0MCwoJCAcGBQQDAgE"
+  },
+  "webEphemeralPublicKey": "BCHhhNUWLYpNWffZn6gZ-E8LaxYjOewYWcePdzYuN8KP-Sia2_4_KkYuEEPNZhpWvH3tZaRUscnj-IvEfi0ei_E",
+  "sharedSecretHex": "05bb1941beb312e60eb1a8e2372db6fc0e2ea985e71238f521643ae32bbf3c86",
+  "aesKeyHex": "c6ccb94b45c33c908207cf8a4b7df88c2f2e53dace8b1d5d3d05267beea9662e",
+  "iv": "ABEiM0RVZneImaq7",
+  "envelope": {
+    "ephemeralPublicKey": "BCHhhNUWLYpNWffZn6gZ-E8LaxYjOewYWcePdzYuN8KP-Sia2_4_KkYuEEPNZhpWvH3tZaRUscnj-IvEfi0ei_E",
+    "iv": "ABEiM0RVZneImaq7",
+    "ciphertext": "7iw7SClL-n4WzXxA5tcC3cYyvdFn3A-vdPgSY5nk7Q8Q4pIMsX-dPEMOwE2BuQ3VS2IHGKsTcNDJgDrSX7SpnCsm3R3GQVNAeegyri-evI07QD070nMsXsvImeLAGzzrLKhSBZyI_jXxuwSgTbwwz058pG3TWe922QR7KCz4sBwzg1EnywB-LuIah7HdWEl918xWr8TuzIl9tPJYbFjSEDe29Gf_21AmeyPM1CFjzo8n7kH5uAXE6K5xTeFrxoRYQryqI7aA_OFHwZ5IoUVw-XuSbFuW9dqC-H82rOs6zL3sD7DFldnwmNlWy8FxvPQOYWP2HGW9KoL4-ro"
+  },
+  "expectedPayload": {
+    "version": 2,
+    "source": "connected-idealplayer",
+    "pairingCode": "A7K9Q2BC",
+    "playlist": {
+      "name": "Salon Synthetic List",
+      "type": "xtream",
+      "epgUrl": "https://epg.example.test/guide.xml",
+      "rememberOnStart": true,
+      "epgAutoSync": false,
+      "serverUrl": "https://portal.example.test:8443",
+      "username": "synthetic_user",
+      "password": "synthetic-pass-01"
+    }
+  }
+}
