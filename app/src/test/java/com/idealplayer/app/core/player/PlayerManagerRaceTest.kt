@@ -244,6 +244,85 @@ class PlayerManagerRaceTest {
         assertThat(manager.state.value.failure).isEqualTo(PlaybackFailure.ConnectionLimit)
     }
 
+    @Test fun `VLC profile is persisted only for codec or format fallback and cleared when remembered VLC fails`() = runTest(dispatcher) {
+        val decoderUrl = "https://example.test/hevc-channel.ts"
+        val decoderKey = playbackProfileKey(decoderUrl)
+        val profileSaved = CompletableDeferred<Unit>()
+        coEvery { settings.updatePlaybackEngineProfile(decoderKey, PlayerEngineType.VLC.name, PlaybackFailure.Decoder.category) } coAnswers {
+            profileSaved.complete(Unit)
+            Unit
+        }
+        manager.play(decoderUrl, 0L, PlaybackProfile.LIVE, owner)
+        runCurrent()
+        val req1 = exoState.value.requestId
+        exoState.value = PlayerState(
+            requestId = req1,
+            playbackState = PlaybackState.ERROR,
+            failure = PlaybackFailure.Decoder,
+            errorMessage = "decoder failed"
+        )
+        runCurrent()
+        vlcState.value = PlayerState(
+            requestId = req1,
+            playbackState = PlaybackState.PLAYING,
+            isPlaying = true,
+            isPlaybackConfirmed = true
+        )
+        runCurrent()
+        profileSaved.await()
+        coVerify(exactly = 1) {
+            settings.updatePlaybackEngineProfile(decoderKey, PlayerEngineType.VLC.name, PlaybackFailure.Decoder.category)
+        }
+
+        // SurfaceLost fallback succeeds on VLC, but must NOT persist a permanent VLC channel profile
+        clearMocks(settings, answers = false, recordedCalls = true)
+        coEvery { settings.getPlaybackEngineProfile(any()) } returns null
+        every { settings.settings } returns flowOf(AppSettings())
+        val surfaceUrl = "https://example.test/surface-glitch.ts"
+        manager.play(surfaceUrl, 0L, PlaybackProfile.LIVE, owner)
+        runCurrent()
+        val req2 = exoState.value.requestId
+        exoState.value = PlayerState(
+            requestId = req2,
+            playbackState = PlaybackState.ERROR,
+            failure = PlaybackFailure.SurfaceLost,
+            errorMessage = "surface lost"
+        )
+        runCurrent()
+        vlcState.value = PlayerState(
+            requestId = req2,
+            playbackState = PlaybackState.PLAYING,
+            isPlaying = true,
+            isPlaybackConfirmed = true
+        )
+        runCurrent()
+        coVerify(exactly = 0) { settings.updatePlaybackEngineProfile(any(), any()) }
+        coVerify(exactly = 0) { settings.updatePlaybackEngineProfile(any(), any(), any()) }
+
+        // A channel opened via remembered VLC profile that fails before confirmation clears its profile
+        clearMocks(settings, answers = false, recordedCalls = true)
+        val staleUrl = "https://example.test/stale-vlc.ts"
+        val staleKey = playbackProfileKey(staleUrl)
+        val profileRemoved = CompletableDeferred<Unit>()
+        every { settings.settings } returns flowOf(AppSettings())
+        coEvery { settings.getPlaybackEngineProfile(staleKey) } returns PlayerEngineType.VLC.name
+        coEvery { settings.removePlaybackEngineProfile(staleKey) } coAnswers {
+            profileRemoved.complete(Unit)
+            Unit
+        }
+        manager.play(staleUrl, 0L, PlaybackProfile.LIVE, owner)
+        runCurrent()
+        val req3 = vlcState.value.requestId
+        vlcState.value = PlayerState(
+            requestId = req3,
+            playbackState = PlaybackState.ERROR,
+            errorMessage = "VLC playback error"
+        )
+        runCurrent()
+        profileRemoved.await()
+        coVerify(exactly = 1) { settings.removePlaybackEngineProfile(staleKey) }
+    }
+
     @Test fun `VLC release retires views on main and destroys native handles off main`() = runTest(dispatcher) {
         every { settings.settings } returns flowOf(AppSettings(playerEngine = PlayerEngineType.VLC.name))
         manager.play("https://example.test/retire.mkv", owner = owner)

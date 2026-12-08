@@ -252,6 +252,44 @@ class PlayerManagerTest {
     }
 
     @Test
+    fun `only codec format and unsupported source fallbacks persist VLC channel profile`() {
+        listOf(
+            PlaybackFailure.Decoder,
+            PlaybackFailure.UnsupportedFormat,
+            PlaybackFailure.UnsupportedSource
+        ).forEach { failure ->
+            assertThat(failure.shouldPersistVlcProfile()).isTrue()
+            assertThat(
+                shouldPersistPlaybackEngineProfile(
+                    automaticFallbackUsed = true,
+                    activeEngineType = PlayerEngineType.VLC,
+                    fallbackFailure = failure
+                )
+            ).isTrue()
+        }
+
+        listOf(
+            PlaybackFailure.Network,
+            PlaybackFailure.Timeout,
+            PlaybackFailure.Authorization,
+            PlaybackFailure.NotFound,
+            PlaybackFailure.ConnectionLimit,
+            PlaybackFailure.ServerError,
+            PlaybackFailure.SurfaceLost,
+            PlaybackFailure.Unknown
+        ).forEach { failure ->
+            assertThat(failure.shouldPersistVlcProfile()).isFalse()
+            assertThat(
+                shouldPersistPlaybackEngineProfile(
+                    automaticFallbackUsed = true,
+                    activeEngineType = PlayerEngineType.VLC,
+                    fallbackFailure = failure
+                )
+            ).isFalse()
+        }
+    }
+
+    @Test
     fun `player engine contract exposes single profile aware play method`() {
         val engine = object : PlayerEngine {
             override val state = MutableStateFlow(PlayerState())

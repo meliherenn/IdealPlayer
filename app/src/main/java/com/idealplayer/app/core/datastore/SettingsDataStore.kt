@@ -270,30 +270,35 @@ class SettingsDataStore @Inject constructor(
     suspend fun updateRememberQuality(enabled: Boolean) { store.edit { it[Keys.REMEMBER_QUALITY] = enabled } }
 
     suspend fun getPlaybackEngineProfile(profileKey: String): String? {
-        return store.data.first()[Keys.PLAYBACK_ENGINE_PROFILES]
-            .orEmpty()
-            .asSequence()
-            .mapNotNull(::parsePlaybackEngineProfile)
-            .firstOrNull { it.profileKey == profileKey }
-            ?.engine
+        return resolveActivePlaybackEngineProfile(
+            entries = store.data.first()[Keys.PLAYBACK_ENGINE_PROFILES].orEmpty(),
+            profileKey = profileKey,
+            nowMs = System.currentTimeMillis()
+        )
     }
 
     suspend fun updatePlaybackEngineProfile(profileKey: String, engine: String) {
+        updatePlaybackEngineProfile(profileKey = profileKey, engine = engine, reason = null)
+    }
+
+    suspend fun updatePlaybackEngineProfile(profileKey: String, engine: String, reason: String?) {
         if (profileKey.isBlank()) return
+        val nowMs = System.currentTimeMillis()
         store.edit { preferences ->
             val retained = preferences[Keys.PLAYBACK_ENGINE_PROFILES]
                 .orEmpty()
                 .asSequence()
                 .mapNotNull(::parsePlaybackEngineProfile)
-                .filterNot { it.profileKey == profileKey }
+                .filterNot { it.profileKey == profileKey || it.isExpired(nowMs) }
                 .sortedByDescending(StoredPlaybackEngineProfile::updatedAt)
                 .take(MAX_STORED_PLAYBACK_ENGINE_PROFILES - 1)
                 .map(StoredPlaybackEngineProfile::encoded)
                 .toMutableSet()
             retained += StoredPlaybackEngineProfile(
-                updatedAt = System.currentTimeMillis(),
+                updatedAt = nowMs,
                 profileKey = profileKey,
-                engine = engine
+                engine = engine,
+                reason = reason?.takeIf(String::isNotBlank)
             ).encoded()
             preferences[Keys.PLAYBACK_ENGINE_PROFILES] = retained
         }
@@ -307,6 +312,12 @@ class SettingsDataStore @Inject constructor(
                 .filterNot { it.profileKey == profileKey }
                 .map(StoredPlaybackEngineProfile::encoded)
                 .toSet()
+        }
+    }
+
+    suspend fun clearPlaybackEngineProfiles() {
+        store.edit { preferences ->
+            preferences.remove(Keys.PLAYBACK_ENGINE_PROFILES)
         }
     }
 
@@ -361,22 +372,6 @@ class SettingsDataStore @Inject constructor(
 
     suspend fun clearImageCache() {
         // This is a signal — actual clearing is done in the image loader
-    }
-
-    private data class StoredPlaybackEngineProfile(
-        val updatedAt: Long,
-        val profileKey: String,
-        val engine: String
-    ) {
-        fun encoded(): String = "$updatedAt:$profileKey:$engine"
-    }
-
-    private fun parsePlaybackEngineProfile(value: String): StoredPlaybackEngineProfile? {
-        val parts = value.split(':', limit = 3)
-        val updatedAt = parts.getOrNull(0)?.toLongOrNull() ?: return null
-        val profileKey = parts.getOrNull(1)?.takeIf(String::isNotBlank) ?: return null
-        val engine = parts.getOrNull(2)?.takeIf(String::isNotBlank) ?: return null
-        return StoredPlaybackEngineProfile(updatedAt, profileKey, engine)
     }
 
     private companion object {
@@ -453,3 +448,49 @@ internal fun removeEpgDiscoveryNegativeAttempt(
     .filterNot { it.playlistId == playlistId }
     .map(StoredEpgNegativeAttempt::encoded)
     .toSet()
+
+internal const val PLAYBACK_ENGINE_PROFILE_TTL_MS = 7L * 24L * 60L * 60L * 1_000L
+
+internal data class StoredPlaybackEngineProfile(
+    val updatedAt: Long,
+    val profileKey: String,
+    val engine: String,
+    val reason: String? = null
+) {
+    fun encoded(): String = if (reason.isNullOrBlank()) {
+        "$updatedAt:$profileKey:$engine"
+    } else {
+        "$updatedAt:$profileKey:$engine:$reason"
+    }
+
+    fun isExpired(nowMs: Long, ttlMs: Long = PLAYBACK_ENGINE_PROFILE_TTL_MS): Boolean {
+        if (ttlMs <= 0L) return true
+        if (nowMs < updatedAt) return false
+        return nowMs - updatedAt > ttlMs
+    }
+}
+
+/**
+ * Parses both legacy 3-part (`updatedAt:profileKey:engine`) and 4-part
+ * (`updatedAt:profileKey:engine:reason`) stored channel engine profiles.
+ */
+internal fun parsePlaybackEngineProfile(value: String): StoredPlaybackEngineProfile? {
+    val parts = value.split(':', limit = 4)
+    val updatedAt = parts.getOrNull(0)?.toLongOrNull() ?: return null
+    val profileKey = parts.getOrNull(1)?.takeIf(String::isNotBlank) ?: return null
+    val engine = parts.getOrNull(2)?.takeIf(String::isNotBlank) ?: return null
+    val reason = parts.getOrNull(3)?.takeIf(String::isNotBlank)
+    return StoredPlaybackEngineProfile(updatedAt, profileKey, engine, reason)
+}
+
+internal fun resolveActivePlaybackEngineProfile(
+    entries: Set<String>,
+    profileKey: String,
+    nowMs: Long,
+    ttlMs: Long = PLAYBACK_ENGINE_PROFILE_TTL_MS
+): String? = entries
+    .asSequence()
+    .mapNotNull(::parsePlaybackEngineProfile)
+    .filterNot { it.isExpired(nowMs, ttlMs) }
+    .firstOrNull { it.profileKey == profileKey }
+    ?.engine
