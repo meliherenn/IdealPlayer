@@ -23,6 +23,7 @@ import com.idealplayer.app.data.parser.EpgProgram
 import com.idealplayer.app.data.parser.XmltvDocumentException
 import com.idealplayer.app.data.parser.XmltvParseLimitExceededException
 import com.idealplayer.app.data.parser.XmltvParser
+import com.idealplayer.app.data.parser.XmltvTimeWindow
 import com.idealplayer.app.data.parser.MAX_XMLTV_COMPRESSED_BYTES
 import com.idealplayer.app.data.parser.asXmltvInputStream
 import com.idealplayer.app.data.parser.buildEpgChannelIdMap
@@ -145,9 +146,11 @@ class EpgRepository @Inject constructor(
                     if (body.contentLength() > MAX_XMLTV_COMPRESSED_BYTES) {
                         throw InputSizeLimitExceededException(MAX_XMLTV_COMPRESSED_BYTES)
                     }
+                    val syncWindow = XmltvTimeWindow.around(System.currentTimeMillis())
                     xmltvParser.parseDocumentStreaming(
                         inputStream = body.byteStream().asXmltvInputStream(url, body.contentType()?.toString()),
                         channelIdMap = channelIdMap,
+                        timeWindow = syncWindow,
                         batchSize = 250
                     ) { batch ->
                         currentCoroutineContext().ensureActive()

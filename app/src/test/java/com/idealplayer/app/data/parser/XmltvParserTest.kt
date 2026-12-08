@@ -289,6 +289,92 @@ class XmltvParserTest {
         assertThat(result.programs).hasSize(1)
     }
 
+    // ─── Pre-limit filtering (VP-02) ─────────────────────────────────────────
+
+    @Test
+    fun `unmatched channels are dropped before programme and channel limits are counted`() = runTest {
+        val xml = buildString {
+            appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
+            appendLine("<tv>")
+            repeat(10) { i ->
+                appendLine("""<channel id="unmatched-$i"><display-name>Other $i</display-name><icon src="https://images.example/other-$i.png"/></channel>""")
+            }
+            appendLine("""<channel id="wanted.xml"><display-name>TRT 1 HD</display-name><icon src="https://images.example/trt1.png"/></channel>""")
+            repeat(10) { i ->
+                appendLine("""<programme start="20260419090000 +0000" stop="20260419100000 +0000" channel="unmatched-$i"><title>Noise $i A</title></programme>""")
+                appendLine("""<programme start="20260419100000 +0000" stop="20260419110000 +0000" channel="unmatched-$i"><title>Noise $i B</title></programme>""")
+            }
+            appendLine("""<programme start="20260419090000 +0000" stop="20260419100000 +0000" channel="wanted.xml"><title>Kept One</title></programme>""")
+            appendLine("""<programme start="20260419100000 +0000" stop="20260419110000 +0000" channel="wanted.xml"><title>Kept Two</title></programme>""")
+            appendLine("</tv>")
+        }
+
+        val result = parser.parseDocument(
+            inputStream = xmlStream(xml),
+            channelIdMap = mapOf("trt-1" to "trt-1"),
+            limits = XmltvParserLimits(maxPrograms = 2, maxChannels = 1)
+        )
+
+        assertThat(result.programs.map { it.title }).containsExactly("Kept One", "Kept Two").inOrder()
+        assertThat(result.programs.map { it.channelId }).containsExactly("trt-1", "trt-1")
+        assertThat(result.channelIcons).containsExactly("trt-1", "https://images.example/trt1.png")
+    }
+
+    @Test
+    fun `programmes outside time window are dropped before limit is counted`() = runTest {
+        val windowStart = parseXmltvTimeToEpochMillis("20260419080000 +0000")
+        val windowEnd = parseXmltvTimeToEpochMillis("20260419120000 +0000")
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <tv>
+                <programme start="20260410080000 +0000" stop="20260410090000 +0000" channel="ch1"><title>Too Old 1</title></programme>
+                <programme start="20260411080000 +0000" stop="20260411090000 +0000" channel="ch1"><title>Too Old 2</title></programme>
+                <programme start="20260419073000 +0000" stop="20260419083000 +0000" channel="ch1"><title>Overlaps Start</title></programme>
+                <programme start="20260419113000 +0000" stop="20260419123000 +0000" channel="ch1"><title>Overlaps End</title></programme>
+                <programme start="20260501080000 +0000" stop="20260501090000 +0000" channel="ch1"><title>Too Far 1</title></programme>
+                <programme start="20260502080000 +0000" stop="20260502090000 +0000" channel="ch1"><title>Too Far 2</title></programme>
+            </tv>
+        """.trimIndent()
+
+        val streamed = mutableListOf<String>()
+        parser.parseDocumentStreaming(
+            inputStream = xmlStream(xml),
+            channelIdMap = mapOf("ch1" to "ch1"),
+            limits = XmltvParserLimits(maxPrograms = 2),
+            timeWindow = XmltvTimeWindow(windowStart, windowEnd),
+            batchSize = 1
+        ) { batch ->
+            streamed.addAll(batch.map { it.title })
+        }
+
+        assertThat(streamed).containsExactly("Overlaps Start", "Overlaps End").inOrder()
+    }
+
+    @Test
+    fun `kept programmes exceeding limit still fail closed`() {
+        val windowStart = parseXmltvTimeToEpochMillis("20260419080000 +0000")
+        val windowEnd = parseXmltvTimeToEpochMillis("20260419120000 +0000")
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <tv>
+                <programme start="20260419090000 +0000" stop="20260419100000 +0000" channel="ch1"><title>One</title></programme>
+                <programme start="20260419100000 +0000" stop="20260419110000 +0000" channel="ch1"><title>Two</title></programme>
+                <programme start="20260419110000 +0000" stop="20260419120000 +0000" channel="ch1"><title>Three</title></programme>
+            </tv>
+        """.trimIndent()
+
+        assertThrows(XmltvParseLimitExceededException::class.java) {
+            runBlocking {
+                parser.parseDocument(
+                    inputStream = xmlStream(xml),
+                    channelIdMap = mapOf("ch1" to "ch1"),
+                    limits = XmltvParserLimits(maxPrograms = 2),
+                    timeWindow = XmltvTimeWindow(windowStart, windowEnd)
+                )
+            }
+        }
+    }
+
     // ─── EpgProgram UI model ─────────────────────────────────────────────────
 
     @Test

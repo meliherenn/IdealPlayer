@@ -91,7 +91,7 @@ class CatalogStressBenchmarkTest {
 
     @Test fun `benchmark 100k unique XMLTV programmes uses production network transaction`() = runBlocking<Unit> {
         db.playlistDao().insert(PlaylistEntity(id = 1, name = "Synthetic", type = "M3U_URL", isActive = true))
-        val channels = (0 until 100).map { ChannelEntity(
+        val channels = (0 until 400).map { ChannelEntity(
             playlistId = 1, name = "Synthetic $it", epgChannelId = "synthetic-$it", streamUrl = ""
         ) }
         db.channelDao().insertAll(channels)
@@ -101,8 +101,8 @@ class CatalogStressBenchmarkTest {
         file.bufferedWriter().use { out ->
             out.appendLine("<tv>")
             repeat(100_000) { index ->
-                val time = start + index / 100 * 3_600_000L
-                out.appendLine("<programme channel=\"synthetic-${index % 100}\" start=\"${format.format(Instant.ofEpochMilli(time))}\" stop=\"${format.format(Instant.ofEpochMilli(time + 3_600_000))}\"><title>Program $index</title></programme>")
+                val time = start + (index / 400) * 3_600_000L
+                out.appendLine("<programme channel=\"synthetic-${index % 400}\" start=\"${format.format(Instant.ofEpochMilli(time))}\" stop=\"${format.format(Instant.ofEpochMilli(time + 3_600_000))}\"><title>Program $index</title></programme>")
             }
             out.appendLine("</tv>")
         }
