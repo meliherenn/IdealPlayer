@@ -294,6 +294,12 @@ tasks.cyclonedxDirectBom {
 }
 
 dependencies {
+    constraints {
+        implementation(libs.guava) {
+            because("Media3 brings Guava transitively; versions <= 33.7.1 match GHSA-xxph-c9ww-hj94")
+        }
+    }
+
     // Compose BOM
     val composeBom = platform(libs.compose.bom)
     implementation(composeBom)
