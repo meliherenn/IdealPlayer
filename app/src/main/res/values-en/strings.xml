@@ -366,4 +366,22 @@
     <string name="category_editor_empty">There are no categories of this type.</string>
     <string name="close">Close</string>
     <string name="settings_watch_next">Show unfinished titles on the Android TV home screen</string>
+    <string name="home_hero_continue_badge">CONTINUE WATCHING</string>
+    <string name="home_hero_new_badge">NEWLY ADDED</string>
+    <string name="home_hero_last_channel_badge">LAST WATCHED</string>
+    <string name="section_favorite_channels">Favorite Channels</string>
+    <string name="section_channel_groups">Channel Groups</string>
+    <string name="section_favorite_vod">Favorite Movies &amp; Series</string>
+    <plurals name="home_live_tv_channels">
+        <item quantity="one">Live TV · %1$d channel</item>
+        <item quantity="other">Live TV · %1$d channels</item>
+    </plurals>
+    <plurals name="home_minutes_left">
+        <item quantity="one">%1$d min left</item>
+        <item quantity="other">%1$d min left</item>
+    </plurals>
+    <string name="home_empty_no_playlist_title">No playlist active</string>
+    <string name="home_empty_no_playlist_message">Add your own M3U or Xtream playlist to start watching.</string>
+    <string name="home_empty_catalog_title">No content in this playlist</string>
+    <string name="home_empty_catalog_message">This playlist appears empty or all categories are hidden. Check your playlists or category settings.</string>
 </resources>

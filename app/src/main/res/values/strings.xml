@@ -367,4 +367,22 @@
     <string name="category_editor_empty">Bu türde kategori yok.</string>
     <string name="close">Kapat</string>
     <string name="settings_watch_next">Android TV ana ekranında \"İzlemeye devam et\"</string>
+    <string name="home_hero_continue_badge">KALDIĞIN YERDEN</string>
+    <string name="home_hero_new_badge">YENİ EKLENDİ</string>
+    <string name="home_hero_last_channel_badge">SON İZLEDİĞİN</string>
+    <string name="section_favorite_channels">Favori Kanallar</string>
+    <string name="section_channel_groups">Kanal Grupları</string>
+    <string name="section_favorite_vod">Favori Film ve Diziler</string>
+    <plurals name="home_live_tv_channels">
+        <item quantity="one">Canlı TV · %1$d kanal</item>
+        <item quantity="other">Canlı TV · %1$d kanal</item>
+    </plurals>
+    <plurals name="home_minutes_left">
+        <item quantity="one">%1$d dk kaldı</item>
+        <item quantity="other">%1$d dk kaldı</item>
+    </plurals>
+    <string name="home_empty_no_playlist_title">Henüz oynatma listesi yok</string>
+    <string name="home_empty_no_playlist_message">İzlemeye başlamak için kendi M3U veya Xtream oynatma listenizi ekleyin.</string>
+    <string name="home_empty_catalog_title">Listenizde içerik bulunamadı</string>
+    <string name="home_empty_catalog_message">Liste boş görünüyor veya tüm kategoriler gizli. Oynatma listelerinizi ya da kategori ayarlarını kontrol edin.</string>
 </resources>
