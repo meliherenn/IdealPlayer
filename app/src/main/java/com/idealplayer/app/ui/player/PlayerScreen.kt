@@ -927,6 +927,8 @@ fun PlayerScreen(
                 onOpenAspectRatio = { openSheet(PlayerModalSheet.SETTINGS, "aspect") },
                 onOpenSpeed = { openSheet(PlayerModalSheet.SETTINGS, "speed") },
                 onOpenOptions = { openSheet(PlayerModalSheet.SETTINGS, null) },
+                hasAvailableChannels = session.availableChannels.isNotEmpty(),
+                onOpenChannels = { openSheet(PlayerModalSheet.CHANNELS, null) },
                 hasSeasonEpisodes = session.seasonEpisodes.isNotEmpty(),
                 onOpenEpisodes = { openSheet(PlayerModalSheet.EPISODES, null) },
                 hasLastChannel = isLivePlayback && session.lastWatchedChannel != null,
@@ -1517,6 +1519,8 @@ private fun A2TouchPlaybackOverlay(
     onOpenAspectRatio: () -> Unit,
     onOpenSpeed: () -> Unit,
     onOpenOptions: () -> Unit,
+    hasAvailableChannels: Boolean = false,
+    onOpenChannels: () -> Unit = {},
     hasSeasonEpisodes: Boolean = false,
     onOpenEpisodes: () -> Unit = {},
     hasLastChannel: Boolean = false,
@@ -1545,6 +1549,15 @@ private fun A2TouchPlaybackOverlay(
         val isTablet = maxWidth >= 600.dp
         val useExpandedTransportLayout = MobilePlayerLayoutPolicy.usesExpandedTransport(
             maxWidth.value
+        )
+        val showTopBarChannelList = MobilePlayerLayoutPolicy.showsTopBarChannelListAction(
+            widthDp = maxWidth.value,
+            isLandscape = isLandscape,
+            isLivePlayback = isLivePlayback,
+            hasAvailableChannels = hasAvailableChannels
+        )
+        val showTopBarOptions = MobilePlayerLayoutPolicy.showsTopBarOptionsAction(
+            widthDp = maxWidth.value
         )
         val edgePadding = if (isTablet) 32.dp else 16.dp
 
@@ -1594,6 +1607,16 @@ private fun A2TouchPlaybackOverlay(
                     iconSize = if (isTablet) 28.dp else 24.dp
                 )
             }
+            if (showTopBarChannelList) {
+                A2IconButton(
+                    icon = Icons.AutoMirrored.Filled.List,
+                    contentDescription = stringResource(R.string.channel_list),
+                    onClick = onOpenChannels,
+                    variant = A2ActionVariant.Ghost,
+                    size = 48.dp,
+                    iconSize = if (isTablet) 28.dp else 24.dp
+                )
+            }
             if (showOrientationToggle) {
                 A2IconButton(
                     icon = Icons.Filled.ScreenRotation,
@@ -1604,6 +1627,16 @@ private fun A2TouchPlaybackOverlay(
                     variant = A2ActionVariant.Ghost,
                     size = 48.dp,
                     iconSize = 24.dp
+                )
+            }
+            if (showTopBarOptions) {
+                A2IconButton(
+                    icon = Icons.Filled.Tune,
+                    contentDescription = stringResource(R.string.player_options),
+                    onClick = onOpenOptions,
+                    variant = A2ActionVariant.Ghost,
+                    size = 48.dp,
+                    iconSize = if (isTablet) 28.dp else 24.dp
                 )
             }
         }
