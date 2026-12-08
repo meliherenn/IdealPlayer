@@ -707,6 +707,7 @@ fun TvPlayerScreen(
 
     fun openLiveCategoryPanel(): Boolean {
         if (!isLivePlayback || session.liveGroups.isEmpty()) return false
+        viewModel.refreshLiveGroups()
         return openRemotePanel(TvPlayerPanel.CATEGORIES, TvOverlayAction.CHANNELS)
     }
 

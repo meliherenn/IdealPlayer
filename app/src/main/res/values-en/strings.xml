@@ -389,4 +389,6 @@
     <string name="channel_action_catchup">Watch catch-up</string>
     <string name="catchup_picker_title">Past programmes</string>
     <string name="catchup_no_past_programs">No past programmes found for this channel.</string>
+    <string name="live_group_favorites">Favorites</string>
+    <string name="live_group_recent">Recently watched</string>
 </resources>

@@ -167,8 +167,14 @@ internal fun TvPlayerPanelHost(
             }
 
             TvPlayerPanel.CHANNELS -> {
-                val panelTitle = selectedChannelGroup
-                    ?.takeIf { it.isNotBlank() }
+                val favoritesLabel = stringResource(R.string.live_group_favorites)
+                val recentLabel = stringResource(R.string.live_group_recent)
+                val groupTitleLabel = when (selectedChannelGroup) {
+                    com.idealplayer.app.core.model.VirtualLiveGroups.FAVORITES -> favoritesLabel
+                    com.idealplayer.app.core.model.VirtualLiveGroups.RECENT -> recentLabel
+                    else -> selectedChannelGroup?.takeIf { it.isNotBlank() }
+                }
+                val panelTitle = groupTitleLabel
                     ?.let { group -> "${stringResource(R.string.channels)} • $group" }
                     ?: stringResource(R.string.channel_list)
                 val latestOnDismiss by rememberUpdatedState(onDismiss)
@@ -203,7 +209,26 @@ internal fun TvPlayerPanelHost(
             }
 
             TvPlayerPanel.CATEGORIES -> {
+                val favoritesLabel = stringResource(R.string.live_group_favorites)
+                val recentLabel = stringResource(R.string.live_group_recent)
+                val virtualGroups = channelGroups.filter(com.idealplayer.app.core.model.VirtualLiveGroups::isVirtual)
+                val providerGroups = channelGroups.filterNot(com.idealplayer.app.core.model.VirtualLiveGroups::isVirtual)
                 val categoryItems = buildList {
+                    virtualGroups.forEach { group ->
+                        val title = when (group) {
+                            com.idealplayer.app.core.model.VirtualLiveGroups.FAVORITES -> favoritesLabel
+                            com.idealplayer.app.core.model.VirtualLiveGroups.RECENT -> recentLabel
+                            else -> group
+                        }
+                        add(
+                            TvPanelOption(
+                                key = "channel-group:$group",
+                                title = title,
+                                selected = group == selectedChannelGroup,
+                                onClick = { onSelectChannelGroup(group) }
+                            )
+                        )
+                    }
                     add(
                         TvPanelOption(
                             key = "channel-group:all",
@@ -213,7 +238,7 @@ internal fun TvPlayerPanelHost(
                         )
                     )
                     addAll(
-                        channelGroups.map { group ->
+                        providerGroups.map { group ->
                             TvPanelOption(
                                 key = "channel-group:$group",
                                 title = group,

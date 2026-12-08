@@ -61,9 +61,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
@@ -625,15 +627,37 @@ class PlayerViewModel @Inject constructor(
             }
 
             val normalizedGroup = group?.takeIf { it.isNotBlank() }
-            val channels = if (normalizedGroup == null) {
-                contentRepository.getChannels(playlist.id).first()
-            } else {
-                contentRepository.getChannelsByGroup(playlist.id, normalizedGroup).first()
+            val channels = when (normalizedGroup) {
+                null -> contentRepository.getChannels(playlist.id).firstOrNull().orEmpty()
+                com.idealplayer.app.core.model.VirtualLiveGroups.FAVORITES ->
+                    contentRepository.getFavoriteChannels(playlist.id).firstOrNull().orEmpty()
+                com.idealplayer.app.core.model.VirtualLiveGroups.RECENT ->
+                    contentRepository.getRecentlyWatchedChannels(playlist.id).firstOrNull().orEmpty()
+                else -> contentRepository.getChannelsByGroup(playlist.id, normalizedGroup).firstOrNull().orEmpty()
             }
 
             _channelBrowserChannels.value = channels
             withContext(Dispatchers.Main.immediate) { loadEpgForChannels(channels) }
         }
+    }
+
+    fun refreshLiveGroups() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val playlist = playlistRepository.getActivePlaylistSummary().firstOrNull() ?: return@launch
+            val liveGroups = loadLiveGroupsWithVirtual(playlist.id)
+            _session.update { it.copy(liveGroups = liveGroups) }
+        }
+    }
+
+    private suspend fun loadLiveGroupsWithVirtual(playlistId: Long): List<String> {
+        val providerGroups = contentRepository.getChannelGroups(playlistId).firstOrNull().orEmpty()
+        val favoriteCount = contentRepository.getFavoriteChannels(playlistId).firstOrNull().orEmpty().size
+        val recentCount = contentRepository.getRecentlyWatchedChannels(playlistId).firstOrNull().orEmpty().size
+        return com.idealplayer.app.core.model.VirtualLiveGroups.prependVirtualGroups(
+            providerGroups = providerGroups,
+            favoriteCount = favoriteCount,
+            recentCount = recentCount
+        )
     }
 
     private fun ensureLiveEpgSynced() {
@@ -1770,12 +1794,15 @@ class PlayerViewModel @Inject constructor(
                     val currentChannel = contentRepository.getChannel(contentId)
                     val playlist = playlistRepository.getActivePlaylistSummary().first()
                     val liveGroups = playlist?.let {
-                        contentRepository.getChannelGroups(it.id).first()
+                        loadLiveGroupsWithVirtual(it.id)
                     } ?: emptyList()
-                    val scopedChannels = if (playlist != null && groupContext.isNotBlank()) {
-                        contentRepository.getChannelsByGroup(playlist.id, groupContext).first()
-                    } else {
-                        emptyList()
+                    val scopedChannels = when {
+                        playlist == null || groupContext.isBlank() -> emptyList()
+                        groupContext == com.idealplayer.app.core.model.VirtualLiveGroups.FAVORITES ->
+                            contentRepository.getFavoriteChannels(playlist.id).firstOrNull().orEmpty()
+                        groupContext == com.idealplayer.app.core.model.VirtualLiveGroups.RECENT ->
+                            contentRepository.getRecentlyWatchedChannels(playlist.id).firstOrNull().orEmpty()
+                        else -> contentRepository.getChannelsByGroup(playlist.id, groupContext).firstOrNull().orEmpty()
                     }
                     val primaryChannels = when {
                         scopedChannels.isNotEmpty() -> scopedChannels

@@ -390,4 +390,6 @@
     <string name="channel_action_catchup">Geri izle</string>
     <string name="catchup_picker_title">Geçmiş yayınlar</string>
     <string name="catchup_no_past_programs">Bu kanal için kayıtlı geçmiş program bulunamadı.</string>
+    <string name="live_group_favorites">Favoriler</string>
+    <string name="live_group_recent">Son izlenenler</string>
 </resources>

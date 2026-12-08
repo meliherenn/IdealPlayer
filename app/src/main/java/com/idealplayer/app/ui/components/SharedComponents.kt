@@ -48,6 +48,7 @@ import androidx.compose.ui.res.stringResource
 import com.idealplayer.app.core.common.orderCategoryNames
 import com.idealplayer.app.core.common.isUsableArtworkUrl
 import com.idealplayer.app.core.common.ArtworkMetrics
+import com.idealplayer.app.core.model.VirtualLiveGroups
 import com.idealplayer.app.core.designsystem.theme.A2Motion
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
 import com.idealplayer.app.core.designsystem.theme.LocalIdealPlayerDimens
@@ -726,7 +727,8 @@ fun QuickCategoryBar(
     recentCategories: List<String>,
     onCategorySelected: (String?) -> Unit,
     onBrowseAll: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    labelForCategory: (String) -> String = { it }
 ) {
     val dimens = LocalIdealPlayerDimens.current
     val allLabel = stringResource(R.string.category_all)
@@ -745,7 +747,7 @@ fun QuickCategoryBar(
                 modifier = Modifier.heightIn(min = dimens.touchTargetMin),
                 selected = isSelected,
                 onClick = { onCategorySelected(cat) },
-                label = { Text(cat ?: allLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                label = { Text(cat?.let(labelForCategory) ?: allLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = IdealPlayerColors.SurfaceSelected,
                     selectedLabelColor = IdealPlayerColors.Secondary,
@@ -798,19 +800,25 @@ fun CategoryBottomSheet(
     pinnedCategories: List<String>,
     onCategorySelected: (String?) -> Unit,
     onDismiss: () -> Unit,
-    onTogglePin: (String) -> Unit
+    onTogglePin: (String) -> Unit,
+    labelForCategory: (String) -> String = { it }
 ) {
     if (!isVisible) return
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var searchQuery by remember { mutableStateOf("") }
 
+    val providerCategories = remember(categories) {
+        categories.filterNot(VirtualLiveGroups::isVirtual)
+    }
     val filteredCategories = remember(categories, searchQuery) {
-        val orderedCategories = orderCategoryNames(categories)
+        val virtual = categories.filter(VirtualLiveGroups::isVirtual)
+        val orderedProvider = orderCategoryNames(categories.filterNot(VirtualLiveGroups::isVirtual))
+        val orderedCategories = virtual + orderedProvider
         if (searchQuery.isBlank()) {
             orderedCategories
         } else {
-            orderedCategories.filter { it.contains(searchQuery, ignoreCase = true) }
+            orderedCategories.filter { labelForCategory(it).contains(searchQuery, ignoreCase = true) }
         }
     }
 
@@ -844,7 +852,7 @@ fun CategoryBottomSheet(
             ) {
                 Text(stringResource(R.string.action_browse_all), style = MaterialTheme.typography.headlineSmall, color = IdealPlayerColors.TextPrimary)
                 Text(
-                    pluralStringResource(R.plurals.category_count, categories.size, categories.size),
+                    pluralStringResource(R.plurals.category_count, providerCategories.size, providerCategories.size),
                     style = MaterialTheme.typography.bodySmall,
                     color = IdealPlayerColors.TextTertiary
                 )
@@ -886,7 +894,7 @@ fun CategoryBottomSheet(
             // "All" option
             CategorySheetItem(
                 name = stringResource(R.string.all_categories),
-                count = categories.sumOf { categoryCounts[it] ?: 0 },
+                count = providerCategories.sumOf { categoryCounts[it] ?: 0 },
                 isSelected = selectedCategory == null,
                 isPinned = false,
                 onClick = { onCategorySelected(null); onDismiss() },
@@ -902,7 +910,7 @@ fun CategoryBottomSheet(
             ) {
                 items(filteredCategories, key = { it }) { cat ->
                     CategorySheetItem(
-                        name = cat,
+                        name = labelForCategory(cat),
                         count = categoryCounts[cat] ?: 0,
                         isSelected = selectedCategory == cat,
                         isPinned = false,

@@ -66,6 +66,7 @@ import com.idealplayer.app.core.model.CatchupWindow
 import com.idealplayer.app.core.model.Channel
 import com.idealplayer.app.core.model.ContentType
 import com.idealplayer.app.core.model.PlaylistType
+import com.idealplayer.app.core.model.VirtualLiveGroups
 import com.idealplayer.app.core.player.FrameRateMatchingMode
 import com.idealplayer.app.core.player.PlaybackProfile
 import com.idealplayer.app.core.player.PlaybackState
@@ -178,14 +179,27 @@ private fun TvLiveTvContent(
     if (BuildConfig.COMPOSITION_METRICS_ENABLED) SideEffect { CompositionMetrics.count("live.root.commits") }
     val dimens = LocalIdealPlayerDimens.current
     val allCategoryLabel = stringResource(R.string.category_all)
-    val displayCategories = remember(state.groups, allCategoryLabel) {
-        listOf(
+    val favoritesCategoryLabel = stringResource(R.string.live_group_favorites)
+    val recentCategoryLabel = stringResource(R.string.live_group_recent)
+    val displayCategories = remember(state.groups, allCategoryLabel, favoritesCategoryLabel, recentCategoryLabel) {
+        val virtual = state.groups.filter(VirtualLiveGroups::isVirtual)
+        val provider = state.groups.filterNot(VirtualLiveGroups::isVirtual)
+        virtual.map { group ->
+            val label = when (group) {
+                VirtualLiveGroups.FAVORITES -> favoritesCategoryLabel
+                VirtualLiveGroups.RECENT -> recentCategoryLabel
+                else -> group
+            }
             TvCategoryRailItem(
-                id = tvCategoryLazyKey("live", null),
-                title = allCategoryLabel,
-                group = null
+                id = tvCategoryLazyKey("live", group),
+                title = label,
+                group = group
             )
-        ) + state.groups.map { group ->
+        } + TvCategoryRailItem(
+            id = tvCategoryLazyKey("live", null),
+            title = allCategoryLabel,
+            group = null
+        ) + provider.map { group ->
             TvCategoryRailItem(
                 id = tvCategoryLazyKey("live", group),
                 title = group,
@@ -659,6 +673,17 @@ private fun MobileLiveTvContent(
     var pinnedGroups by remember { mutableStateOf(listOf<String>()) }
     val query = state.query
     val mobileGroups = state.mobileGroups
+    val favoritesCategoryLabel = stringResource(R.string.live_group_favorites)
+    val recentCategoryLabel = stringResource(R.string.live_group_recent)
+    val labelForCategory: (String) -> String = remember(favoritesCategoryLabel, recentCategoryLabel) {
+        { group ->
+            when (group) {
+                VirtualLiveGroups.FAVORITES -> favoritesCategoryLabel
+                VirtualLiveGroups.RECENT -> recentCategoryLabel
+                else -> group
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -732,11 +757,12 @@ private fun MobileLiveTvContent(
             recentCategories = recentGroups,
             onCategorySelected = { group ->
                 viewModel.selectGroup(group)
-                if (group != null && group !in recentGroups) {
+                if (group != null && !VirtualLiveGroups.isVirtual(group) && group !in recentGroups) {
                     recentGroups = (listOf(group) + recentGroups).take(10)
                 }
             },
-            onBrowseAll = { showCategorySheet = true }
+            onBrowseAll = { showCategorySheet = true },
+            labelForCategory = labelForCategory
         )
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -799,14 +825,15 @@ private fun MobileLiveTvContent(
         pinnedCategories = pinnedGroups,
         onCategorySelected = { group ->
             viewModel.selectGroup(group)
-            if (group != null && group !in recentGroups) {
+            if (group != null && !VirtualLiveGroups.isVirtual(group) && group !in recentGroups) {
                 recentGroups = (listOf(group) + recentGroups).take(10)
             }
         },
         onDismiss = { showCategorySheet = false },
         onTogglePin = { g ->
             pinnedGroups = if (g in pinnedGroups) pinnedGroups - g else pinnedGroups + g
-        }
+        },
+        labelForCategory = labelForCategory
     )
 
     state.contextMenuChannel?.let { menuChannel ->

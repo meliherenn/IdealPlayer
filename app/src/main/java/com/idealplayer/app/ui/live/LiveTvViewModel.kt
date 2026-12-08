@@ -4,7 +4,9 @@ import androidx.compose.foundation.lazy.items
 import com.idealplayer.app.ui.catalog.CatalogPager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.idealplayer.app.core.model.CatalogPage
 import com.idealplayer.app.core.model.Channel
+import com.idealplayer.app.core.model.VirtualLiveGroups
 import com.idealplayer.app.data.repository.ContentRepository
 import com.idealplayer.app.data.repository.PlaylistRepository
 import com.idealplayer.app.ui.components.*
@@ -80,17 +82,34 @@ class LiveTvViewModel @Inject constructor(
                         sourceScope = this
                         pager.observeItems(this) { size ->
                             val selection = _state.value
-                            contentRepository.observeChannelsWindow(playlist.id, selection.selectedGroup, selection.query, size)
+                            when (selection.selectedGroup) {
+                                VirtualLiveGroups.FAVORITES ->
+                                    contentRepository.getFavoriteChannels(playlist.id)
+                                        .map { VirtualLiveGroups.filterChannels(it, selection.query).take(size) }
+                                VirtualLiveGroups.RECENT ->
+                                    contentRepository.getRecentlyWatchedChannels(playlist.id)
+                                        .map { VirtualLiveGroups.filterChannels(it, selection.query).take(size) }
+                                else ->
+                                    contentRepository.observeChannelsWindow(playlist.id, selection.selectedGroup, selection.query, size)
+                            }
                         }
                         launch { playlistRepository.ensureEpgSynced(playlist.id) }
                         combine(
                             contentRepository.getChannelGroupCounts(playlist.id).map { it.toList() },
                             contentRepository.catalogAccessPolicy,
-                            contentRepository.observeCatalogRevision(playlist.id)
-                        ) { counts, policy, revision -> Triple(counts, policy, revision) }.distinctUntilChanged().collect { (entries, policy, _) ->
-                            val counts = entries.toMap()
+                            contentRepository.observeCatalogRevision(playlist.id),
+                            contentRepository.getFavoriteChannels(playlist.id).map { it.size }.onStart { emit(0) },
+                            contentRepository.getRecentlyWatchedChannels(playlist.id).map { it.size }.onStart { emit(0) }
+                        ) { entries, policy, revision, favCount, recentCount ->
+                            LiveGroupSnapshot(entries, policy, revision, favCount, recentCount)
+                        }.distinctUntilChanged().collect { snapshot ->
+                            val counts = VirtualLiveGroups.prependVirtualGroupCounts(
+                                providerCounts = snapshot.entries.toMap(),
+                                favoriteCount = snapshot.favoriteCount,
+                                recentCount = snapshot.recentCount
+                            )
                             val groups = counts.keys.toList()
-                            val retained = _state.value.channels.filter { policy.allows(it.groupTitle) }
+                            val retained = _state.value.channels.filter { snapshot.policy.allows(it.groupTitle) }
                             _state.update { it.copy(
                                 groups = groups, mobileGroups = groups, groupCounts = counts,
                                 selectedGroup = it.selectedGroup?.takeIf(counts::containsKey),
@@ -120,7 +139,25 @@ class LiveTvViewModel @Inject constructor(
         val visible = visibleEpgChannels.mapNotNull { retainedById[it.id] }
         _state.update { it.copy(epgPrograms = it.epgPrograms.filterKeys(retainedById::containsKey)) }
         pager.reset(scope, retained) { offset, limit ->
-            contentRepository.getChannelsPage(playlistId, selection.selectedGroup, limit, offset, selection.query)
+            when (selection.selectedGroup) {
+                VirtualLiveGroups.FAVORITES -> {
+                    val all = VirtualLiveGroups.filterChannels(
+                        contentRepository.getFavoriteChannels(playlistId).firstOrNull().orEmpty(),
+                        selection.query
+                    )
+                    CatalogPage(all.drop(offset).take(limit), all.size)
+                }
+                VirtualLiveGroups.RECENT -> {
+                    val all = VirtualLiveGroups.filterChannels(
+                        contentRepository.getRecentlyWatchedChannels(playlistId).firstOrNull().orEmpty(),
+                        selection.query
+                    )
+                    CatalogPage(all.drop(offset).take(limit), all.size)
+                }
+                else -> {
+                    contentRepository.getChannelsPage(playlistId, selection.selectedGroup, limit, offset, selection.query)
+                }
+            }
         }
         // An unchanged viewport may not restart the UI effect after a publication refresh.
         // Retain permitted EPG entries and resume the bounded polling window explicitly.
@@ -274,5 +311,13 @@ class LiveTvViewModel @Inject constructor(
             }
         }
     }
+
+    private data class LiveGroupSnapshot(
+        val entries: List<Pair<String, Int>>,
+        val policy: com.idealplayer.app.core.security.ParentalAccessState,
+        val revision: Long,
+        val favoriteCount: Int,
+        val recentCount: Int
+    )
 
 }
