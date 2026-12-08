@@ -223,6 +223,27 @@ class PlayerManagerRaceTest {
         assertThat(manager.state.value.isPlaybackConfirmed).isFalse()
     }
 
+    @Test fun `network and HTTP rejection errors do not switch from ExoPlayer to VLC`() = runTest(dispatcher) {
+        manager.play("https://example.test/live.ts", 0L, PlaybackProfile.LIVE, owner)
+        runCurrent()
+        val request = exoState.value.requestId
+        clearMocks(vlc, answers = false, recordedCalls = true)
+
+        exoState.value = PlayerState(
+            requestId = request,
+            playbackState = PlaybackState.ERROR,
+            errorMessage = "HTTP 406",
+            failure = PlaybackFailure.ConnectionLimit,
+            httpStatus = 406
+        )
+        runCurrent()
+
+        verify(exactly = 0) { vlc.initialize(); vlc.play(any(), any(), any(), any()) }
+        assertThat(manager.getActiveEngineType()).isEqualTo(PlayerEngineType.EXOPLAYER)
+        assertThat(manager.state.value.playbackState).isEqualTo(PlaybackState.ERROR)
+        assertThat(manager.state.value.failure).isEqualTo(PlaybackFailure.ConnectionLimit)
+    }
+
     @Test fun `VLC release retires views on main and destroys native handles off main`() = runTest(dispatcher) {
         every { settings.settings } returns flowOf(AppSettings(playerEngine = PlayerEngineType.VLC.name))
         manager.play("https://example.test/retire.mkv", owner = owner)

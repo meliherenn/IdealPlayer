@@ -1043,6 +1043,21 @@ internal fun shouldPreparePlaybackEngine(
     engineSwitchAttempted: Boolean
 ): Boolean = !engineSwitchAttempted && activeEngineType != preferredEngineType
 
+internal fun PlaybackFailure.allowsEngineFallback(): Boolean = when (this) {
+    PlaybackFailure.Decoder,
+    PlaybackFailure.UnsupportedFormat,
+    PlaybackFailure.UnsupportedSource,
+    PlaybackFailure.SurfaceLost,
+    PlaybackFailure.Unknown -> true
+
+    PlaybackFailure.Network,
+    PlaybackFailure.Timeout,
+    PlaybackFailure.Authorization,
+    PlaybackFailure.NotFound,
+    PlaybackFailure.ConnectionLimit,
+    PlaybackFailure.ServerError -> false
+}
+
 internal fun shouldAttemptAutomaticFallback(
     enabled: Boolean,
     activeEngineType: PlayerEngineType?,
@@ -1056,7 +1071,8 @@ internal fun shouldAttemptAutomaticFallback(
     !state.isPlaybackConfirmed &&
     !hasPreviouslyConfirmed &&
     !alreadyAttempted &&
-    hasPlaybackRequest
+    hasPlaybackRequest &&
+    classifyPlaybackFailure(state.errorMessage, state).allowsEngineFallback()
 
 internal fun classifyPlaybackError(message: String?): String {
     return classifyPlaybackFailure(message).category
