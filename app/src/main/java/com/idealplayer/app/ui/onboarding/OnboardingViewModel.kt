@@ -1,14 +1,10 @@
 package com.idealplayer.app.ui.onboarding
 
-import androidx.compose.foundation.layout.size
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.input.key.type
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.idealplayer.app.R
 import com.idealplayer.app.core.common.Resource
 import com.idealplayer.app.core.common.rethrowIfCancellation
-import com.idealplayer.app.R
 import com.idealplayer.app.core.model.CatalogSyncProgress
 import com.idealplayer.app.core.model.CatalogSyncStage
 import com.idealplayer.app.core.model.Playlist
@@ -17,31 +13,53 @@ import com.idealplayer.app.core.model.PlaylistType
 import com.idealplayer.app.core.model.catalogSyncFailure
 import com.idealplayer.app.core.model.classifyCatalogSyncFailure
 import com.idealplayer.app.core.model.toSummary
-import com.idealplayer.app.ui.catalog.catalogSyncErrorRes
+import com.idealplayer.app.data.repository.ConnectedPairingPollResult
+import com.idealplayer.app.data.repository.ConnectedPairingSession
+import com.idealplayer.app.data.repository.ConnectedPlaylistDraft
 import com.idealplayer.app.data.repository.ConnectedSetupRepository
 import com.idealplayer.app.data.repository.ConnectedSetupRepository.Companion.PAIRING_POLL_INTERVAL_MS
-import com.idealplayer.app.data.repository.ConnectedSetupRepository.Companion.PAIRING_STATUS_COMPLETED
+import com.idealplayer.app.data.repository.ConnectedSetupRepository.Companion.PAIRING_STATUS_CONFIRMING
 import com.idealplayer.app.data.repository.ConnectedSetupRepository.Companion.PAIRING_STATUS_ERROR
 import com.idealplayer.app.data.repository.ConnectedSetupRepository.Companion.PAIRING_STATUS_EXPIRED
+import com.idealplayer.app.data.repository.ConnectedSetupRepository.Companion.PAIRING_STATUS_IDLE
+import com.idealplayer.app.data.repository.ConnectedSetupRepository.Companion.PAIRING_STATUS_OPENING
 import com.idealplayer.app.data.repository.ConnectedSetupRepository.Companion.PAIRING_STATUS_PENDING
+import com.idealplayer.app.data.repository.ConnectedSetupRepository.Companion.PAIRING_STATUS_SAVING
 import com.idealplayer.app.data.repository.PlaylistRepository
+import com.idealplayer.app.ui.catalog.catalogSyncErrorRes
 import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import timber.log.Timber
-import javax.inject.Inject
 
 @HiltViewModel
-class OnboardingViewModel @Inject constructor(
+class OnboardingViewModel internal constructor(
     private val playlistRepository: PlaylistRepository,
-    private val connectedSetupRepository: ConnectedSetupRepository
+    private val connectedSetupRepository: ConnectedSetupRepository,
+    private val pollIntervalMs: Long,
+    private val clockMs: () -> Long
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        playlistRepository: PlaylistRepository,
+        connectedSetupRepository: ConnectedSetupRepository
+    ) : this(
+        playlistRepository = playlistRepository,
+        connectedSetupRepository = connectedSetupRepository,
+        pollIntervalMs = PAIRING_POLL_INTERVAL_MS,
+        clockMs = System::currentTimeMillis
+    )
+
     private val _state = MutableStateFlow(
         OnboardingState(isRemoteSetupAvailable = connectedSetupRepository.isEnabled)
     )
@@ -49,6 +67,12 @@ class OnboardingViewModel @Inject constructor(
 
     private var pairingJob: Job? = null
     private var syncJob: Job? = null
+
+    // Ephemeral secrets (P-256 private key, claim secret, decrypted playlist draft) live only
+    // in ViewModel memory and are never placed into Compose UI state or saved state.
+    private var activePairingSession: ConnectedPairingSession? = null
+    private var pendingPairingDraft: ConnectedPlaylistDraft? = null
+    private var pendingOnPlaylistSelected: (() -> Unit)? = null
 
     init {
         viewModelScope.launch {
@@ -64,7 +88,8 @@ class OnboardingViewModel @Inject constructor(
                         )
                     }
                 }
-            } catch(e: Exception) {
+            } catch (e: Exception) {
+                e.rethrowIfCancellation()
                 Timber.e("Error collecting playlists: %s", e.javaClass.simpleName)
                 _state.update { it.copy(isLoading = false) }
             }
@@ -74,103 +99,120 @@ class OnboardingViewModel @Inject constructor(
     fun startQrPairing(onPlaylistSelected: () -> Unit) {
         if (!connectedSetupRepository.isEnabled) {
             _state.update {
-                it.copy(pairingErrorMessage = "Connected IdealPlayer bu build için yapılandırılmamış.")
+                it.copy(
+                    pairingStatus = PAIRING_STATUS_ERROR,
+                    pairingErrorRes = R.string.a2_pairing_error_disabled
+                )
             }
             return
         }
-        pairingJob?.cancel()
 
-        val session = runCatching { connectedSetupRepository.createPairingSession() }
-            .getOrElse { error ->
-                error.rethrowIfCancellation()
-                Timber.w("Connected IdealPlayer pairing session could not be created: %s", error.javaClass.simpleName)
-                _state.update {
-                    it.copy(
-                        pairingStatus = PAIRING_STATUS_ERROR,
-                        pairingErrorMessage = "Connected IdealPlayer bağlantı adresleri doğrulanamadı."
-                    )
+        pairingJob?.cancel()
+        val previousSession = activePairingSession
+        activePairingSession = null
+        pendingPairingDraft = null
+        pendingOnPlaylistSelected = onPlaylistSelected
+
+        if (previousSession != null) {
+            viewModelScope.launch {
+                withContext(NonCancellable) {
+                    connectedSetupRepository.deletePairing(previousSession)
                 }
-                return
             }
+        }
 
         _state.update {
             it.copy(
-                pairingCode = session.code,
-                pairingUrl = session.url,
-                pairingWebBaseUrl = session.webBaseUrl,
-                pairingExpiresAtMs = session.expiresAtMs,
-                pairingStatus = PAIRING_STATUS_PENDING,
-                pairingErrorMessage = null
+                pairingCode = null,
+                pairingFingerprint = null,
+                pairingUrl = null,
+                pairingWebBaseUrl = null,
+                pairingExpiresAtMs = 0L,
+                pairingStatus = PAIRING_STATUS_OPENING,
+                pairingErrorRes = null,
+                pendingConnectedPlaylist = null
             )
         }
 
         pairingJob = viewModelScope.launch {
-            if (!connectedSetupRepository.openPairing(session.code)) {
+            val session = runCatching { connectedSetupRepository.openNewPairingSession() }
+                .getOrElse { error ->
+                    error.rethrowIfCancellation()
+                    Timber.w("Connected setup v2 session open failed: %s", error.javaClass.simpleName)
+                    null
+                }
+
+            if (session == null) {
                 _state.update {
                     it.copy(
                         pairingStatus = PAIRING_STATUS_ERROR,
-                        pairingErrorMessage = "Connected IdealPlayer sunucusuna bağlanılamadı."
+                        pairingErrorRes = R.string.a2_pairing_error_connect
                     )
                 }
                 return@launch
             }
 
-            var isCompleted = false
-            while (System.currentTimeMillis() < session.expiresAtMs) {
-                delay(PAIRING_POLL_INTERVAL_MS)
-                val response = connectedSetupRepository.pollPairing(session.code) ?: continue
+            activePairingSession = session
+            _state.update {
+                it.copy(
+                    pairingCode = session.code,
+                    pairingFingerprint = session.fingerprint,
+                    pairingUrl = session.url,
+                    pairingWebBaseUrl = session.webBaseUrl,
+                    pairingExpiresAtMs = session.expiresAtMs,
+                    pairingStatus = PAIRING_STATUS_PENDING,
+                    pairingErrorRes = null,
+                    pendingConnectedPlaylist = null
+                )
+            }
 
-                when (response.status) {
-                    PAIRING_STATUS_COMPLETED -> {
-                        isCompleted = true
-                        val payload = response.payload
-                        if (payload == null) {
+            var handledTerminalState = false
+            while (clockMs() < session.expiresAtMs) {
+                delay(pollIntervalMs)
+                when (val pollResult = connectedSetupRepository.pollPairing(session)) {
+                    ConnectedPairingPollResult.Pending,
+                    ConnectedPairingPollResult.TransientError -> continue
+
+                    ConnectedPairingPollResult.NotFoundOrExpired -> {
+                        handledTerminalState = true
+                        if (activePairingSession === session) activePairingSession = null
+                        _state.update {
+                            it.copy(
+                                pairingStatus = PAIRING_STATUS_EXPIRED,
+                                pairingErrorRes = null,
+                                pendingConnectedPlaylist = null
+                            )
+                        }
+                        break
+                    }
+
+                    is ConnectedPairingPollResult.Ready -> {
+                        handledTerminalState = true
+                        val draft = runCatching {
+                            connectedSetupRepository.decryptAndPrepareDraft(session, pollResult.envelope)
+                        }.getOrElse { error ->
+                            error.rethrowIfCancellation()
+                            Timber.w("Connected setup v2 decrypt/validate failed: %s", error.javaClass.simpleName)
+                            if (activePairingSession === session) activePairingSession = null
+                            withContext(NonCancellable) {
+                                connectedSetupRepository.deletePairing(session)
+                            }
                             _state.update {
                                 it.copy(
                                     pairingStatus = PAIRING_STATUS_ERROR,
-                                    pairingErrorMessage = "Sunucudan boş Connected IdealPlayer paketi döndü."
+                                    pairingErrorRes = R.string.a2_pairing_error_invalid_payload,
+                                    pendingConnectedPlaylist = null
                                 )
                             }
                             break
                         }
 
-                        _state.update { it.copy(pairingStatus = PAIRING_STATUS_COMPLETED) }
-                        try {
-                            val playlist = connectedSetupRepository.saveConnectedPlaylist(session.code, payload)
-                            _state.update {
-                                it.copy(
-                                    pairingCode = null,
-                                    pairingUrl = null,
-                                    pairingWebBaseUrl = null,
-                                    pairingExpiresAtMs = 0L,
-                                    pairingStatus = PAIRING_STATUS_COMPLETED,
-                                    pairingErrorMessage = null
-                                )
-                            }
-                            selectPlaylist(playlist.toSummary(), onPlaylistSelected)
-                        } catch (error: Exception) {
-                            error.rethrowIfCancellation()
-                            Timber.e("Failed to save Connected IdealPlayer playlist: %s", error.javaClass.simpleName)
-                            _state.update {
-                                it.copy(
-                                    pairingStatus = PAIRING_STATUS_ERROR,
-                                    pairingErrorMessage = "Playlist kaydedilemedi: Geçersiz paket."
-                                )
-                            }
-                        }
-                        break
-                    }
-
-                    PAIRING_STATUS_ERROR, PAIRING_STATUS_EXPIRED -> {
-                        isCompleted = true
+                        pendingPairingDraft = draft
                         _state.update {
                             it.copy(
-                                pairingStatus = PAIRING_STATUS_ERROR,
-                                pairingErrorMessage = if (response.status == PAIRING_STATUS_EXPIRED) {
-                                    "Eşleşme süresi doldu."
-                                } else {
-                                    "Connected IdealPlayer oturumu hata döndürdü."
-                                }
+                                pairingStatus = PAIRING_STATUS_CONFIRMING,
+                                pairingErrorRes = null,
+                                pendingConnectedPlaylist = draft.toConfirmation()
                             )
                         }
                         break
@@ -178,30 +220,96 @@ class OnboardingViewModel @Inject constructor(
                 }
             }
 
-            if (!isCompleted && _state.value.pairingStatus == PAIRING_STATUS_PENDING) {
+            if (!handledTerminalState && _state.value.pairingStatus == PAIRING_STATUS_PENDING) {
+                if (activePairingSession === session) activePairingSession = null
+                withContext(NonCancellable) {
+                    connectedSetupRepository.deletePairing(session)
+                }
                 _state.update {
                     it.copy(
-                        pairingStatus = PAIRING_STATUS_ERROR,
-                        pairingErrorMessage = "Eşleşme süresi doldu."
+                        pairingStatus = PAIRING_STATUS_EXPIRED,
+                        pairingErrorRes = null,
+                        pendingConnectedPlaylist = null
                     )
                 }
             }
         }
     }
 
+    fun confirmConnectedPlaylist() {
+        val session = activePairingSession ?: return
+        val draft = pendingPairingDraft ?: return
+        val onPlaylistSelected = pendingOnPlaylistSelected
+
+        pairingJob?.cancel()
+        pairingJob = null
+        activePairingSession = null
+        pendingPairingDraft = null
+        pendingOnPlaylistSelected = null
+
+        _state.update {
+            it.copy(
+                pairingStatus = PAIRING_STATUS_SAVING,
+                pairingErrorRes = null,
+                pendingConnectedPlaylist = null
+            )
+        }
+
+        viewModelScope.launch {
+            try {
+                val savedPlaylist = connectedSetupRepository.saveConnectedPlaylist(draft)
+                _state.update { it.clearPairingState() }
+                if (onPlaylistSelected != null) {
+                    selectPlaylist(savedPlaylist.toSummary(), onPlaylistSelected)
+                }
+            } catch (error: Exception) {
+                error.rethrowIfCancellation()
+                Timber.e("Failed to save Connected IdealPlayer playlist: %s", error.javaClass.simpleName)
+                _state.update {
+                    it.copy(
+                        pairingStatus = PAIRING_STATUS_ERROR,
+                        pairingErrorRes = R.string.a2_pairing_error_save,
+                        pendingConnectedPlaylist = null
+                    )
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    connectedSetupRepository.deletePairing(session)
+                }
+            }
+        }
+    }
+
+    fun regeneratePairing(onPlaylistSelected: () -> Unit) {
+        startQrPairing(onPlaylistSelected)
+    }
+
     fun cancelPairing() {
         pairingJob?.cancel()
         pairingJob = null
-        _state.update {
-            it.copy(
-                pairingCode = null,
-                pairingUrl = null,
-                pairingWebBaseUrl = null,
-                pairingExpiresAtMs = 0L,
-                pairingStatus = "idle",
-                pairingErrorMessage = null
-            )
+        val session = activePairingSession
+        activePairingSession = null
+        pendingPairingDraft = null
+        pendingOnPlaylistSelected = null
+
+        _state.update { it.clearPairingState() }
+
+        if (session != null) {
+            viewModelScope.launch {
+                withContext(NonCancellable) {
+                    connectedSetupRepository.deletePairing(session)
+                }
+            }
         }
+    }
+
+    override fun onCleared() {
+        pairingJob?.cancel()
+        pairingJob = null
+        activePairingSession = null
+        pendingPairingDraft = null
+        pendingOnPlaylistSelected = null
+        super.onCleared()
     }
 
     fun showAddDialog() = _state.update { it.copy(showAddDialog = true, syncError = null) }
@@ -416,4 +524,15 @@ class OnboardingViewModel @Inject constructor(
             onResult(result.isSuccess)
         }
     }
+
+    private fun OnboardingState.clearPairingState(): OnboardingState = copy(
+        pairingCode = null,
+        pairingFingerprint = null,
+        pairingUrl = null,
+        pairingWebBaseUrl = null,
+        pairingExpiresAtMs = 0L,
+        pairingStatus = PAIRING_STATUS_IDLE,
+        pairingErrorRes = null,
+        pendingConnectedPlaylist = null
+    )
 }

@@ -1,6 +1,5 @@
 package com.idealplayer.app.data.repository
 
-import android.content.Context
 import com.idealplayer.app.BuildConfig
 import com.idealplayer.app.core.common.rethrowIfCancellation
 import com.idealplayer.app.core.connected.CONNECTED_IDEALPLAYER_PAYLOAD_SOURCE
@@ -8,24 +7,25 @@ import com.idealplayer.app.core.connected.CONNECTED_IDEALPLAYER_PAYLOAD_VERSION
 import com.idealplayer.app.core.connected.CONNECTED_PAIRING_ALPHABET
 import com.idealplayer.app.core.connected.CONNECTED_PAIRING_CODE_LENGTH
 import com.idealplayer.app.core.connected.CONNECTED_SETUP_MAX_PLAYLIST_BYTES
-import com.idealplayer.app.core.connected.ConnectedPairingResponse
+import com.idealplayer.app.core.connected.ConnectedPairingEnvelope
+import com.idealplayer.app.core.connected.ConnectedPairingOpenRequest
+import com.idealplayer.app.core.connected.ConnectedPairingPollResponse
+import com.idealplayer.app.core.connected.ConnectedPlaylistConfirmation
+import com.idealplayer.app.core.connected.ConnectedSetupCrypto
 import com.idealplayer.app.core.connected.ConnectedSetupPayload
 import com.idealplayer.app.core.datastore.SettingsDataStore
 import com.idealplayer.app.core.model.Playlist
 import com.idealplayer.app.core.model.PlaylistType
-import dagger.hilt.android.qualifiers.ApplicationContext
 import java.net.URLEncoder
 import java.security.SecureRandom
+import java.security.interfaces.ECPrivateKey
+import java.security.interfaces.ECPublicKey
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -33,12 +33,24 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import timber.log.Timber
 
-data class ConnectedPairingSession(
+/**
+ * In-memory pairing session holding the ephemeral P-256 private key and 32-byte claim secret.
+ * Never serialize, persist, or log this object.
+ */
+class ConnectedPairingSession(
     val code: String,
     val url: String,
     val webBaseUrl: String,
-    val expiresAtMs: Long
-)
+    val fingerprint: String,
+    val expiresAtMs: Long,
+    internal val publicKeyBase64Url: String,
+    internal val claimSecretBase64Url: String,
+    internal val claimHashBase64Url: String,
+    internal val privateKey: ECPrivateKey
+) {
+    override fun toString(): String =
+        "ConnectedPairingSession(fingerprint=$fingerprint, expiresAtMs=$expiresAtMs)"
+}
 
 data class ConnectedPlaylistDraft(
     val playlist: Playlist,
@@ -46,18 +58,67 @@ data class ConnectedPlaylistDraft(
     val epgAutoSync: Boolean,
     val fileName: String = "",
     val fileContent: String = ""
-)
+) {
+    fun toConfirmation(): ConnectedPlaylistConfirmation {
+        val host = when (playlist.type) {
+            PlaylistType.XTREAM_CODES -> playlist.serverUrl.trim().toHttpUrlOrNull()?.host
+            PlaylistType.M3U_URL -> playlist.url.trim().toHttpUrlOrNull()?.host
+            PlaylistType.M3U_FILE -> null
+        }
+        return ConnectedPlaylistConfirmation(
+            name = playlist.name,
+            type = playlist.type,
+            sourceHost = host?.takeIf { it.isNotBlank() }
+        )
+    }
+}
+
+sealed interface ConnectedPairingOpenResult {
+    data object Opened : ConnectedPairingOpenResult
+    data object CodeConflict : ConnectedPairingOpenResult
+    data object Error : ConnectedPairingOpenResult
+}
+
+sealed interface ConnectedPairingPollResult {
+    data object Pending : ConnectedPairingPollResult
+    data class Ready(val envelope: ConnectedPairingEnvelope) : ConnectedPairingPollResult
+    data object NotFoundOrExpired : ConnectedPairingPollResult
+    data object TransientError : ConnectedPairingPollResult
+}
 
 @Singleton
-class ConnectedSetupRepository @Inject constructor(
-    @ApplicationContext private val context: Context,
+class ConnectedSetupRepository internal constructor(
     private val okHttpClient: OkHttpClient,
     private val playlistRepository: PlaylistRepository,
     private val settingsDataStore: SettingsDataStore,
     private val ownedFiles: OwnedPlaylistFileStore,
-    private val m3uParser: com.idealplayer.app.data.parser.M3uParser
+    private val m3uParser: com.idealplayer.app.data.parser.M3uParser,
+    private val remoteSetupEnabled: Boolean,
+    private val configuredApiBaseUrl: String,
+    private val configuredWebBaseUrl: String,
+    private val secureRandom: SecureRandom,
+    private val clockMs: () -> Long
 ) {
-    private val secureRandom = SecureRandom()
+    @Inject
+    constructor(
+        okHttpClient: OkHttpClient,
+        playlistRepository: PlaylistRepository,
+        settingsDataStore: SettingsDataStore,
+        ownedFiles: OwnedPlaylistFileStore,
+        m3uParser: com.idealplayer.app.data.parser.M3uParser
+    ) : this(
+        okHttpClient = okHttpClient,
+        playlistRepository = playlistRepository,
+        settingsDataStore = settingsDataStore,
+        ownedFiles = ownedFiles,
+        m3uParser = m3uParser,
+        remoteSetupEnabled = BuildConfig.REMOTE_SETUP_ENABLED,
+        configuredApiBaseUrl = BuildConfig.REMOTE_SETUP_API_BASE_URL,
+        configuredWebBaseUrl = BuildConfig.REMOTE_SETUP_WEB_BASE_URL,
+        secureRandom = SecureRandom(),
+        clockMs = System::currentTimeMillis
+    )
+
     private val json = Json {
         ignoreUnknownKeys = true
         coerceInputValues = true
@@ -66,120 +127,232 @@ class ConnectedSetupRepository @Inject constructor(
     }
 
     val isEnabled: Boolean
-        get() = BuildConfig.REMOTE_SETUP_ENABLED &&
-            normalizeConnectedSetupBaseUrl(BuildConfig.REMOTE_SETUP_API_BASE_URL, allowLocalhost = false).isNotBlank() &&
-            normalizeConnectedSetupBaseUrl(BuildConfig.REMOTE_SETUP_WEB_BASE_URL, allowLocalhost = false).isNotBlank()
+        get() = remoteSetupEnabled &&
+            normalizeConnectedSetupBaseUrl(configuredApiBaseUrl, allowLocalhost = false).isNotBlank() &&
+            normalizeConnectedSetupBaseUrl(configuredWebBaseUrl, allowLocalhost = false).isNotBlank()
 
-    fun createPairingSession(nowMs: Long = System.currentTimeMillis()): ConnectedPairingSession {
+    fun createPairingSession(nowMs: Long = clockMs()): ConnectedPairingSession {
         check(isEnabled) { "Remote setup is currently unavailable" }
         val code = buildConnectedPairingCode(secureRandom)
+        val keyPair = ConnectedSetupCrypto.generateP256KeyPair(secureRandom)
+        val rawPublicKey = ConnectedSetupCrypto.encodeUncompressedPoint(keyPair.public as ECPublicKey)
+        val publicKeyBase64Url = ConnectedSetupCrypto.base64UrlEncode(rawPublicKey)
+        val fingerprint = ConnectedSetupCrypto.computePublicKeyFingerprint(rawPublicKey)
+        val claimSecretBytes = ConnectedSetupCrypto.generateClaimSecret(secureRandom)
+        val claimSecretBase64Url = ConnectedSetupCrypto.base64UrlEncode(claimSecretBytes)
+        val claimHashBase64Url = ConnectedSetupCrypto.hashClaimSecret(claimSecretBytes)
+        claimSecretBytes.fill(0)
+
         val webBaseUrl = requireWebBaseUrl()
+        val apiBaseUrl = requireApiBaseUrl()
         return ConnectedPairingSession(
             code = code,
             url = buildConnectedPairingUrl(
                 webBaseUrl = webBaseUrl,
-                apiBaseUrl = requireApiBaseUrl(),
-                pairingCode = code
+                apiBaseUrl = apiBaseUrl,
+                pairingCode = code,
+                publicKeyBase64Url = publicKeyBase64Url
             ),
             webBaseUrl = webBaseUrl,
-            expiresAtMs = nowMs + PAIRING_TIMEOUT_MS
+            fingerprint = fingerprint,
+            expiresAtMs = nowMs + PAIRING_TIMEOUT_MS,
+            publicKeyBase64Url = publicKeyBase64Url,
+            claimSecretBase64Url = claimSecretBase64Url,
+            claimHashBase64Url = claimHashBase64Url,
+            privateKey = keyPair.private as ECPrivateKey
         )
     }
 
-    suspend fun openPairing(code: String): Boolean = withContext(Dispatchers.IO) {
-        if (!isEnabled) return@withContext false
-        runCatching {
-            val normalizedCode = requireConnectedPairingCode(code)
-            val apiBaseUrl = requireApiBaseUrl()
-            val requestBody = buildJsonObject {
-                put("pairingCode", normalizedCode)
-                put("status", PAIRING_STATUS_PENDING)
-                put("payload", buildJsonObject { })
-            }.toString().toRequestBody(JSON_MEDIA_TYPE)
+    suspend fun openPairing(session: ConnectedPairingSession): ConnectedPairingOpenResult =
+        withContext(Dispatchers.IO) {
+            if (!isEnabled) return@withContext ConnectedPairingOpenResult.Error
+            runCatching {
+                val normalizedCode = requireConnectedPairingCode(session.code)
+                val apiBaseUrl = requireApiBaseUrl()
+                val body = json.encodeToString(
+                    ConnectedPairingOpenRequest.serializer(),
+                    ConnectedPairingOpenRequest(
+                        code = normalizedCode,
+                        publicKey = session.publicKeyBase64Url,
+                        claimHash = session.claimHashBase64Url
+                    )
+                ).toRequestBody(JSON_MEDIA_TYPE)
 
-            val request = Request.Builder()
-                .url("$apiBaseUrl/api/pairings")
-                .post(requestBody)
-                .addHeader("Content-Type", "application/json")
-                .build()
+                val request = Request.Builder()
+                    .url("$apiBaseUrl/api/v2/pairings")
+                    .post(body)
+                    .header("Content-Type", "application/json")
+                    .header("Cache-Control", "no-store")
+                    .build()
 
-            okHttpClient.newCall(request).execute().use { response -> response.isSuccessful }
-        }.getOrElse { error ->
-            error.rethrowIfCancellation()
-            Timber.w("Connected setup pairing open failed: %s", error.javaClass.simpleName)
-            false
-        }
-    }
-
-    suspend fun pollPairing(code: String): ConnectedPairingResponse? = withContext(Dispatchers.IO) {
-        if (!isEnabled) return@withContext null
-        runCatching {
-            val normalizedCode = requireConnectedPairingCode(code)
-            val apiBaseUrl = requireApiBaseUrl()
-            val request = Request.Builder()
-                .url("$apiBaseUrl/api/pairings/$normalizedCode")
-                .get()
-                .build()
-
-            okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use null
-                val body = response.body?.string() ?: return@use null
-                json.decodeFromString<ConnectedPairingResponse>(body)
+                okHttpClient.newCall(request).execute().use { response ->
+                    when {
+                        response.code == 201 || response.isSuccessful -> ConnectedPairingOpenResult.Opened
+                        response.code == 409 -> ConnectedPairingOpenResult.CodeConflict
+                        else -> ConnectedPairingOpenResult.Error
+                    }
+                }
+            }.getOrElse { error ->
+                error.rethrowIfCancellation()
+                Timber.w("Connected setup v2 pairing open failed: %s", error.javaClass.simpleName)
+                ConnectedPairingOpenResult.Error
             }
-        }.getOrElse { error ->
-            error.rethrowIfCancellation()
-            Timber.w("Connected setup pairing poll failed: %s", error.javaClass.simpleName)
-            null
         }
+
+    suspend fun openNewPairingSession(
+        maxAttempts: Int = MAX_OPEN_COLLISION_RETRIES
+    ): ConnectedPairingSession? = withContext(Dispatchers.IO) {
+        if (!isEnabled) return@withContext null
+        repeat(maxAttempts.coerceAtLeast(1)) {
+            val session = createPairingSession()
+            when (openPairing(session)) {
+                ConnectedPairingOpenResult.Opened -> return@withContext session
+                ConnectedPairingOpenResult.CodeConflict -> Unit
+                ConnectedPairingOpenResult.Error -> return@withContext null
+            }
+        }
+        null
     }
 
-    suspend fun saveConnectedPlaylist(
-        expectedPairingCode: String,
-        payloadJson: JsonObject
-    ): Playlist = withContext(Dispatchers.IO) {
+    suspend fun pollPairing(session: ConnectedPairingSession): ConnectedPairingPollResult =
+        withContext(Dispatchers.IO) {
+            if (!isEnabled) return@withContext ConnectedPairingPollResult.NotFoundOrExpired
+            runCatching {
+                val normalizedCode = requireConnectedPairingCode(session.code)
+                val apiBaseUrl = requireApiBaseUrl()
+                val request = Request.Builder()
+                    .url("$apiBaseUrl/api/v2/pairings/$normalizedCode")
+                    .get()
+                    .header("Authorization", "Bearer ${session.claimSecretBase64Url}")
+                    .header("Cache-Control", "no-store")
+                    .build()
+
+                okHttpClient.newCall(request).execute().use { response ->
+                    when {
+                        response.code == 404 || response.code == 410 ->
+                            ConnectedPairingPollResult.NotFoundOrExpired
+                        !response.isSuccessful ->
+                            ConnectedPairingPollResult.TransientError
+                        else -> {
+                            val body = response.body.string()
+                            val parsed = json.decodeFromString(
+                                ConnectedPairingPollResponse.serializer(),
+                                body
+                            )
+                            when (parsed.status) {
+                                PAIRING_STATUS_READY -> {
+                                    val envelope = parsed.envelope
+                                        ?: return@use ConnectedPairingPollResult.TransientError
+                                    ConnectedPairingPollResult.Ready(envelope)
+                                }
+                                PAIRING_STATUS_PENDING -> ConnectedPairingPollResult.Pending
+                                else -> ConnectedPairingPollResult.TransientError
+                            }
+                        }
+                    }
+                }
+            }.getOrElse { error ->
+                error.rethrowIfCancellation()
+                Timber.w("Connected setup v2 pairing poll failed: %s", error.javaClass.simpleName)
+                ConnectedPairingPollResult.TransientError
+            }
+        }
+
+    suspend fun deletePairing(session: ConnectedPairingSession): Boolean =
+        withContext(Dispatchers.IO) {
+            if (!isEnabled) return@withContext false
+            runCatching {
+                val normalizedCode = requireConnectedPairingCode(session.code)
+                val apiBaseUrl = requireApiBaseUrl()
+                val request = Request.Builder()
+                    .url("$apiBaseUrl/api/v2/pairings/$normalizedCode")
+                    .delete()
+                    .header("Authorization", "Bearer ${session.claimSecretBase64Url}")
+                    .header("Cache-Control", "no-store")
+                    .build()
+
+                okHttpClient.newCall(request).execute().use { response ->
+                    response.isSuccessful || response.code == 404
+                }
+            }.getOrElse { error ->
+                error.rethrowIfCancellation()
+                Timber.w("Connected setup v2 pairing ACK delete failed: %s", error.javaClass.simpleName)
+                false
+            }
+        }
+
+    suspend fun decryptAndPrepareDraft(
+        session: ConnectedPairingSession,
+        envelope: ConnectedPairingEnvelope
+    ): ConnectedPlaylistDraft = withContext(Dispatchers.IO) {
         check(isEnabled) { "Remote setup is currently unavailable" }
-        val payload = json.decodeFromJsonElement<ConnectedSetupPayload>(payloadJson)
-        val draft = validateConnectedSetupPayload(expectedPairingCode, payload)
-        val filePath = if (draft.playlist.type == PlaylistType.M3U_FILE) {
+        val decryptedJsonBytes = ConnectedSetupCrypto.decryptEnvelope(
+            tvPrivateKey = session.privateKey,
+            pairingCode = session.code,
+            envelope = envelope
+        )
+        val payload = json.decodeFromString(
+            ConnectedSetupPayload.serializer(),
+            decryptedJsonBytes.toString(Charsets.UTF_8)
+        )
+        val draft = validateConnectedSetupPayload(session.code, payload)
+        if (draft.playlist.type == PlaylistType.M3U_FILE) {
             val parsed = m3uParser.parseText(draft.fileContent, 0L)
             require(parsed.channels.isNotEmpty() || parsed.movies.isNotEmpty() || parsed.series.isNotEmpty()) {
                 "Playlist contains no playable content"
             }
-            ownedFiles.create(draft.fileContent)
-        } else {
-            ""
         }
-        val playlist = draft.playlist.copy(filePath = filePath)
-        val id = try {
-            playlistRepository.savePlaylist(playlist)
-        } catch (error: Exception) {
-            ownedFiles.delete(filePath)
-            throw error
-        }
-        settingsDataStore.updateOpenLastPlaylist(draft.rememberOnStart)
-        settingsDataStore.updateEpgAutoSync(draft.epgAutoSync)
-        // EPG source ownership is app-global and follows the active playlist. The onboarding
-        // flow saves a connected playlist before activating it, so defer this assignment to
-        // PlaylistRepository after activation rather than replacing another playlist's source.
-        playlist.copy(id = id)
+        draft
     }
 
+    suspend fun saveConnectedPlaylist(draft: ConnectedPlaylistDraft): Playlist =
+        withContext(Dispatchers.IO) {
+            check(isEnabled) { "Remote setup is currently unavailable" }
+            val filePath = if (draft.playlist.type == PlaylistType.M3U_FILE) {
+                val parsed = m3uParser.parseText(draft.fileContent, 0L)
+                require(parsed.channels.isNotEmpty() || parsed.movies.isNotEmpty() || parsed.series.isNotEmpty()) {
+                    "Playlist contains no playable content"
+                }
+                ownedFiles.create(draft.fileContent)
+            } else {
+                ""
+            }
+            val playlist = draft.playlist.copy(filePath = filePath)
+            val id = try {
+                playlistRepository.savePlaylist(playlist)
+            } catch (error: Exception) {
+                ownedFiles.delete(filePath)
+                throw error
+            }
+            settingsDataStore.updateOpenLastPlaylist(draft.rememberOnStart)
+            settingsDataStore.updateEpgAutoSync(draft.epgAutoSync)
+            // EPG source ownership is app-global and follows the active playlist. The onboarding
+            // flow saves a connected playlist before activating it, so defer this assignment to
+            // PlaylistRepository after activation rather than replacing another playlist's source.
+            playlist.copy(id = id)
+        }
+
     private fun requireApiBaseUrl(): String =
-        normalizeConnectedSetupBaseUrl(BuildConfig.REMOTE_SETUP_API_BASE_URL, allowLocalhost = false)
+        normalizeConnectedSetupBaseUrl(configuredApiBaseUrl, allowLocalhost = false)
             .ifBlank { error("Connected IdealPlayer API URL must be HTTPS.") }
 
     private fun requireWebBaseUrl(): String =
-        normalizeConnectedSetupBaseUrl(BuildConfig.REMOTE_SETUP_WEB_BASE_URL, allowLocalhost = false)
+        normalizeConnectedSetupBaseUrl(configuredWebBaseUrl, allowLocalhost = false)
             .ifBlank { error("Connected IdealPlayer web URL must be HTTPS.") }
 
     companion object {
+        const val PAIRING_STATUS_IDLE = "idle"
+        const val PAIRING_STATUS_OPENING = "opening"
         const val PAIRING_STATUS_PENDING = "pending"
-        const val PAIRING_STATUS_COMPLETED = "completed"
+        const val PAIRING_STATUS_READY = "ready"
+        const val PAIRING_STATUS_CONFIRMING = "confirming"
+        const val PAIRING_STATUS_SAVING = "saving"
         const val PAIRING_STATUS_ERROR = "error"
         const val PAIRING_STATUS_EXPIRED = "expired"
         const val PAIRING_TIMEOUT_MS = 10 * 60 * 1000L
         const val PAIRING_POLL_INTERVAL_MS = 2_000L
-        private val JSON_MEDIA_TYPE = "application/json".toMediaType()
+        const val MAX_OPEN_COLLISION_RETRIES = 5
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }
 
@@ -195,16 +368,19 @@ internal fun buildConnectedPairingCode(
 internal fun buildConnectedPairingUrl(
     webBaseUrl: String,
     apiBaseUrl: String,
-    pairingCode: String
+    pairingCode: String,
+    publicKeyBase64Url: String
 ): String {
     val web = normalizeConnectedSetupBaseUrl(webBaseUrl, allowLocalhost = false)
         .ifBlank { error("Connected IdealPlayer web URL must be HTTPS.") }
     normalizeConnectedSetupBaseUrl(apiBaseUrl, allowLocalhost = false)
         .ifBlank { error("Connected IdealPlayer API URL must be HTTPS.") }
     val normalizedCode = requireConnectedPairingCode(pairingCode)
+    val decodedKey = ConnectedSetupCrypto.base64UrlDecodeStrict(publicKeyBase64Url)
+    ConnectedSetupCrypto.decodeUncompressedPoint(decodedKey)
     val encodedCode = URLEncoder.encode(normalizedCode, "UTF-8")
-    // Endpoint ownership belongs to the deployed companion, never to a QR/query parameter.
-    return "$web/?code=$encodedCode"
+    // Key is carried exclusively in the URL fragment (#k=), so it is never transmitted to any server.
+    return "$web/?code=$encodedCode#k=$publicKeyBase64Url"
 }
 
 internal fun normalizeConnectedSetupBaseUrl(value: String, allowLocalhost: Boolean): String {

@@ -22,6 +22,8 @@
     <string name="a2_action_choose_playlist_file">Oynatma listesi dosyası seç</string>
     <string name="a2_action_change_playlist_file">Oynatma listesi dosyasını değiştir</string>
     <string name="a2_action_remote_add">QR ile Uzaktan Ekle</string>
+    <string name="a2_action_add">Ekle</string>
+    <string name="a2_action_regenerate_code">Yeni Kod Oluştur</string>
     <string name="a2_action_cancel_close">İptal Et / Kapat</string>
     <string name="a2_hint_ok_open">OK ile aç</string>
     <string name="a2_hint_ok_add">OK ile ekle</string>
@@ -99,10 +101,21 @@
     <string name="a2_connected_idealplayer_description">Kumandayla uzun liste bilgilerini yazmadan telefonunuzdan güvenli bir eşleştirme oturumu açın.</string>
     <string name="a2_connected_idealplayer_qr_description">Connected IdealPlayer eşleştirme QR kodu</string>
     <string name="a2_tv_pairing_code">TV Eşleştirme Kodu</string>
+    <string name="a2_tv_pairing_fingerprint">Güvenlik Parmak İzi</string>
     <string name="a2_address">Bağlantı URL’si</string>
+    <string name="a2_pairing_opening">Güvenli eşleştirme oturumu açılıyor…</string>
+    <string name="a2_pairing_saving">Oynatma listesi kaydediliyor…</string>
     <string name="a2_pairing_completed">Eşleşme başarılı! Listeniz TV’ye aktarılıyor…</string>
+    <string name="a2_pairing_expired">Eşleşme süresi doldu. Yeni kod oluşturarak tekrar deneyin.</string>
     <string name="a2_pairing_error">Eşleşme sırasında bir hata oluştu.</string>
+    <string name="a2_pairing_error_disabled">Connected IdealPlayer bu sürümde etkin değil.</string>
+    <string name="a2_pairing_error_connect">Connected IdealPlayer sunucusuna bağlanılamadı.</string>
+    <string name="a2_pairing_error_invalid_payload">Alınan şifreli kurulum paketi doğrulanamadı.</string>
+    <string name="a2_pairing_error_save">Oynatma listesi kaydedilemedi.</string>
     <string name="a2_pairing_pending">Oturum açık. Connected IdealPlayer formundan listeyi TV’ye gönderin.</string>
+    <string name="a2_pairing_confirm_title">Gelen listeyi ekle</string>
+    <string name="a2_pairing_confirm_message_with_host">Liste adı: %1$s\nTür: %2$s\nSunucu: %3$s\n\nBu oynatma listesini TV’ye eklemek istiyor musunuz?</string>
+    <string name="a2_pairing_confirm_message_without_host">Liste adı: %1$s\nTür: %2$s\n\nBu oynatma listesini TV’ye eklemek istiyor musunuz?</string>
 
     <!-- Parental control -->
     <string name="a2_child_lock">Çocuk Kilidi</string>

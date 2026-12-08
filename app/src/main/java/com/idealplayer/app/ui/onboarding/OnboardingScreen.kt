@@ -98,6 +98,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.idealplayer.app.R
+import com.idealplayer.app.core.connected.ConnectedPlaylistConfirmation
 import com.idealplayer.app.core.designsystem.theme.A2Shape
 import com.idealplayer.app.core.designsystem.theme.A2Spacing
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
@@ -106,6 +107,7 @@ import com.idealplayer.app.core.model.CatalogSyncProgress
 import com.idealplayer.app.core.model.Playlist
 import com.idealplayer.app.core.model.PlaylistSummary
 import com.idealplayer.app.core.model.PlaylistType
+import com.idealplayer.app.data.repository.ConnectedSetupRepository
 import com.idealplayer.app.ui.components.CatalogSyncDialog
 import com.idealplayer.app.ui.components.CatalogSyncStatusSurface
 import com.idealplayer.app.ui.components.rememberTvFocusVisualState
@@ -140,13 +142,18 @@ data class OnboardingState(
     val syncProgress: CatalogSyncProgress? = null,
     val syncError: Int? = null,
     val pairingCode: String? = null,
+    val pairingFingerprint: String? = null,
     val pairingUrl: String? = null,
     val pairingWebBaseUrl: String? = null,
     val pairingExpiresAtMs: Long = 0L,
     val pairingStatus: String? = null,
-    val pairingErrorMessage: String? = null,
+    val pairingErrorRes: Int? = null,
+    val pendingConnectedPlaylist: ConnectedPlaylistConfirmation? = null,
     val isRemoteSetupAvailable: Boolean = false
-)
+) {
+    val isPairingDialogVisible: Boolean
+        get() = pairingStatus != null && pairingStatus != ConnectedSetupRepository.PAIRING_STATUS_IDLE
+}
 
 @Composable
 fun OnboardingScreen(
@@ -476,7 +483,8 @@ private fun TvOnboardingContent(
         pendingDeletePlaylist?.id,
         state.isSyncing,
         state.isLoading,
-        state.pairingCode,
+        state.isPairingDialogVisible,
+        state.pendingConnectedPlaylist,
         playlistIds,
         waitingToRestoreFocus,
         restorePlaylistFocusId
@@ -486,7 +494,8 @@ private fun TvOnboardingContent(
                 editingPlaylist != null ||
                 pendingDeletePlaylist != null ||
                 state.isSyncing ||
-                state.pairingCode != null
+                state.isPairingDialogVisible ||
+                state.pendingConnectedPlaylist != null
 
         if (modalOrBlockingState) {
             waitingToRestoreFocus = true
@@ -662,13 +671,48 @@ private fun TvOnboardingContent(
             )
         }
 
-        if (state.pairingCode != null && state.pairingUrl != null && state.pairingWebBaseUrl != null) {
+        if (state.isPairingDialogVisible && state.pendingConnectedPlaylist == null) {
             TvQrPairingDialog(
                 pairingCode = state.pairingCode,
+                pairingFingerprint = state.pairingFingerprint,
                 pairingUrl = state.pairingUrl,
                 pairingWebBaseUrl = state.pairingWebBaseUrl,
-                pairingStatus = state.pairingStatus ?: "pending",
-                errorMessage = state.pairingErrorMessage,
+                pairingStatus = state.pairingStatus ?: ConnectedSetupRepository.PAIRING_STATUS_OPENING,
+                errorMessageRes = state.pairingErrorRes,
+                onRegenerate = { viewModel.regeneratePairing(onPlaylistSelected) },
+                onDismiss = { viewModel.cancelPairing() }
+            )
+        }
+
+        state.pendingConnectedPlaylist?.let { confirmation ->
+            val typeLabel = playlistTypeLabel(confirmation.type)
+            val confirmMessage = if (!confirmation.sourceHost.isNullOrBlank()) {
+                stringResource(
+                    R.string.a2_pairing_confirm_message_with_host,
+                    confirmation.name,
+                    typeLabel,
+                    confirmation.sourceHost
+                )
+            } else {
+                stringResource(
+                    R.string.a2_pairing_confirm_message_without_host,
+                    confirmation.name,
+                    typeLabel
+                )
+            }
+            A2ConfirmationDialog(
+                visible = true,
+                title = stringResource(R.string.a2_pairing_confirm_title),
+                message = confirmMessage,
+                confirmLabel = stringResource(R.string.a2_action_add),
+                dismissLabel = stringResource(R.string.cancel),
+                destructive = false,
+                icon = Icons.AutoMirrored.Filled.PlaylistAdd,
+                dismissOnBackPress = true,
+                dismissOnClickOutside = false,
+                requestInitialConfirmFocus = true,
+                requestInitialDismissFocus = false,
+                onConfirm = { viewModel.confirmConnectedPlaylist() },
                 onDismiss = { viewModel.cancelPairing() }
             )
         }
@@ -2462,20 +2506,34 @@ private fun TvQrPairingCard(
 
 @Composable
 private fun TvQrPairingDialog(
-    pairingCode: String,
-    pairingUrl: String,
-    pairingWebBaseUrl: String,
+    pairingCode: String?,
+    pairingFingerprint: String?,
+    pairingUrl: String?,
+    pairingWebBaseUrl: String?,
     pairingStatus: String,
-    errorMessage: String?,
+    errorMessageRes: Int?,
+    onRegenerate: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val qrCode = remember(pairingUrl) { createPairingQrCode(pairingUrl) }
+    val showRegenerate = pairingStatus == ConnectedSetupRepository.PAIRING_STATUS_EXPIRED ||
+        pairingStatus == ConnectedSetupRepository.PAIRING_STATUS_ERROR
+    val isLoadingState = pairingStatus == ConnectedSetupRepository.PAIRING_STATUS_OPENING ||
+        pairingStatus == ConnectedSetupRepository.PAIRING_STATUS_PENDING ||
+        pairingStatus == ConnectedSetupRepository.PAIRING_STATUS_SAVING
+    val qrCode = remember(pairingUrl) {
+        pairingUrl?.let { createPairingQrCode(it) }
+    }
 
     val closeFocusRequester = remember { FocusRequester() }
+    val regenerateFocusRequester = remember { FocusRequester() }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(showRegenerate) {
         withFrameNanos { }
-        closeFocusRequester.requestFocusSafely("TV QR pairing dialog close button")
+        if (showRegenerate) {
+            regenerateFocusRequester.requestFocusSafely("TV QR pairing dialog regenerate button")
+        } else {
+            closeFocusRequester.requestFocusSafely("TV QR pairing dialog close button")
+        }
     }
 
     A2Dialog(
@@ -2485,7 +2543,7 @@ private fun TvQrPairingDialog(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.85f)
-                .widthIn(max = 880.dp),
+                .widthIn(max = 900.dp),
             shape = RoundedCornerShape(32.dp),
             color = IdealPlayerColors.Surface,
             border = androidx.compose.foundation.BorderStroke(
@@ -2513,7 +2571,7 @@ private fun TvQrPairingDialog(
                     )
                 }
 
-                // Row containing QR and code details
+                // Row containing QR and code + fingerprint details
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(36.dp),
@@ -2528,69 +2586,110 @@ private fun TvQrPairingDialog(
                             .border(1.dp, IdealPlayerColors.CardBorder, RoundedCornerShape(20.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        qrCode?.let { bitmap ->
+                        if (qrCode != null && !showRegenerate) {
                             Image(
-                                bitmap = bitmap.asImageBitmap(),
+                                bitmap = qrCode.asImageBitmap(),
                                 contentDescription = stringResource(R.string.a2_connected_idealplayer_qr_description),
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(16.dp)
                             )
+                        } else if (pairingStatus == ConnectedSetupRepository.PAIRING_STATUS_OPENING) {
+                            CircularProgressIndicator(
+                                color = IdealPlayerColors.Primary,
+                                modifier = Modifier.size(44.dp),
+                                strokeWidth = 3.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Info,
+                                contentDescription = null,
+                                tint = IdealPlayerColors.TextTertiary,
+                                modifier = Modifier.size(48.dp)
+                            )
                         }
                     }
 
-                    // Right: Code displays and status
+                    // Right: Code, fingerprint, URL, and status
                     Column(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        Column {
-                            Text(
-                                text = stringResource(R.string.a2_tv_pairing_code),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = IdealPlayerColors.TextTertiary
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = pairingCode,
-                                style = MaterialTheme.typography.displayLarge.copy(
-                                    fontSize = 42.sp,
-                                    letterSpacing = 4.sp,
-                                    fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold
-                                ),
-                                color = IdealPlayerColors.Primary
-                            )
+                        if (pairingCode != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(28.dp),
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.a2_tv_pairing_code),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = IdealPlayerColors.TextTertiary
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = pairingCode,
+                                        style = MaterialTheme.typography.displayLarge.copy(
+                                            fontSize = 38.sp,
+                                            letterSpacing = 4.sp,
+                                            fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold
+                                        ),
+                                        color = IdealPlayerColors.Primary
+                                    )
+                                }
+
+                                if (pairingFingerprint != null) {
+                                    Column {
+                                        Text(
+                                            text = stringResource(R.string.a2_tv_pairing_fingerprint),
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = IdealPlayerColors.TextTertiary
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = pairingFingerprint,
+                                            style = MaterialTheme.typography.headlineLarge.copy(
+                                                fontSize = 28.sp,
+                                                letterSpacing = 3.sp,
+                                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold
+                                            ),
+                                            color = IdealPlayerColors.Secondary
+                                        )
+                                    }
+                                }
+                            }
                         }
 
-                        Column {
-                            Text(
-                                text = stringResource(R.string.a2_address),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = IdealPlayerColors.TextTertiary
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = pairingWebBaseUrl,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = IdealPlayerColors.TextSecondary
-                            )
+                        if (!pairingWebBaseUrl.isNullOrBlank()) {
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.a2_address),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = IdealPlayerColors.TextTertiary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = pairingWebBaseUrl,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = IdealPlayerColors.TextSecondary
+                                )
+                            }
                         }
 
                         // Connection Status panel
+                        val statusColor = when (pairingStatus) {
+                            ConnectedSetupRepository.PAIRING_STATUS_SAVING -> IdealPlayerColors.Success
+                            ConnectedSetupRepository.PAIRING_STATUS_ERROR,
+                            ConnectedSetupRepository.PAIRING_STATUS_EXPIRED -> IdealPlayerColors.Error
+                            else -> IdealPlayerColors.Secondary
+                        }
                         Surface(
                             shape = RoundedCornerShape(16.dp),
-                            color = when (pairingStatus) {
-                                "completed" -> IdealPlayerColors.Success.copy(alpha = 0.12f)
-                                "error" -> IdealPlayerColors.Error.copy(alpha = 0.12f)
-                                else -> IdealPlayerColors.Secondary.copy(alpha = 0.12f)
-                            },
+                            color = statusColor.copy(alpha = 0.12f),
                             border = androidx.compose.foundation.BorderStroke(
                                 width = 1.dp,
-                                color = when (pairingStatus) {
-                                    "completed" -> IdealPlayerColors.Success.copy(alpha = 0.4f)
-                                    "error" -> IdealPlayerColors.Error.copy(alpha = 0.4f)
-                                    else -> IdealPlayerColors.Secondary.copy(alpha = 0.4f)
-                                }
+                                color = statusColor.copy(alpha = 0.4f)
                             )
                         ) {
                             Row(
@@ -2600,25 +2699,28 @@ private fun TvQrPairingDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                if (pairingStatus == "pending" || pairingStatus == "completed") {
+                                if (isLoadingState) {
                                     CircularProgressIndicator(
-                                        color = if (pairingStatus == "completed") IdealPlayerColors.Success else IdealPlayerColors.Secondary,
+                                        color = statusColor,
                                         modifier = Modifier.size(20.dp),
                                         strokeWidth = 2.dp
                                     )
                                 }
                                 Text(
                                     text = when (pairingStatus) {
-                                        "completed" -> stringResource(R.string.a2_pairing_completed)
-                                        "error" -> errorMessage ?: stringResource(R.string.a2_pairing_error)
-                                        else -> stringResource(R.string.a2_pairing_pending)
+                                        ConnectedSetupRepository.PAIRING_STATUS_OPENING ->
+                                            stringResource(R.string.a2_pairing_opening)
+                                        ConnectedSetupRepository.PAIRING_STATUS_SAVING ->
+                                            stringResource(R.string.a2_pairing_saving)
+                                        ConnectedSetupRepository.PAIRING_STATUS_EXPIRED ->
+                                            stringResource(R.string.a2_pairing_expired)
+                                        ConnectedSetupRepository.PAIRING_STATUS_ERROR ->
+                                            stringResource(errorMessageRes ?: R.string.a2_pairing_error)
+                                        else ->
+                                            stringResource(R.string.a2_pairing_pending)
                                     },
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = when (pairingStatus) {
-                                        "completed" -> IdealPlayerColors.Success
-                                        "error" -> IdealPlayerColors.Error
-                                        else -> IdealPlayerColors.TextPrimary
-                                    }
+                                    color = if (showRegenerate) IdealPlayerColors.Error else IdealPlayerColors.TextPrimary
                                 )
                             }
                         }
@@ -2628,7 +2730,7 @@ private fun TvQrPairingDialog(
                 // Action Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
+                    horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.End)
                 ) {
                     TvActionButton(
                         text = stringResource(R.string.a2_action_cancel_close),
@@ -2638,6 +2740,16 @@ private fun TvQrPairingDialog(
                             .focusRequester(closeFocusRequester),
                         isSecondary = true
                     )
+                    if (showRegenerate) {
+                        TvActionButton(
+                            text = stringResource(R.string.a2_action_regenerate_code),
+                            onClick = onRegenerate,
+                            modifier = Modifier
+                                .width(240.dp)
+                                .focusRequester(regenerateFocusRequester),
+                            isSecondary = false
+                        )
+                    }
                 }
             }
         }

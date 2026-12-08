@@ -190,11 +190,21 @@ class PlaylistSecurityTest {
 
     @Test fun `disabled remote setup never opens or polls the network including duplicate polls`() = runBlocking<Unit> {
         val client = mockk<OkHttpClient>()
-        val connected = ConnectedSetupRepository(fixture.context, client, fixture.playlists(), fixture.settings, fixture.files, fixture.parser)
+        val connected = ConnectedSetupRepository(
+            okHttpClient = client,
+            playlistRepository = fixture.playlists(),
+            settingsDataStore = fixture.settings,
+            ownedFiles = fixture.files,
+            m3uParser = fixture.parser,
+            remoteSetupEnabled = false,
+            configuredApiBaseUrl = "https://idealplayer.netlify.app",
+            configuredWebBaseUrl = "https://idealplayer.netlify.app",
+            secureRandom = java.security.SecureRandom(),
+            clockMs = System::currentTimeMillis
+        )
         assertThat(connected.isEnabled).isFalse()
         assertThat(runCatching { connected.createPairingSession() }.isFailure).isTrue()
-        assertThat(connected.openPairing(CODE)).isFalse()
-        repeat(2) { assertThat(connected.pollPairing(CODE)).isNull() }
+        assertThat(connected.openNewPairingSession()).isNull()
         verify(exactly = 0) { client.newCall(any()) }
     }
 
@@ -219,7 +229,7 @@ class PlaylistSecurityTest {
     private fun client(body: () -> ResponseBody) = OkHttpClient.Builder().addInterceptor { chain ->
         Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(body()).build()
     }.build()
-    private fun filePayload(content: String) = Json.encodeToJsonElement(ConnectedSetupPayload(1, "connected-idealplayer", CODE,
+    private fun filePayload(content: String) = Json.encodeToJsonElement(ConnectedSetupPayload(CONNECTED_IDEALPLAYER_PAYLOAD_VERSION, "connected-idealplayer", CODE,
         ConnectedPlaylistInfo(name = "Import", type = "file", fileName = "same.m3u", fileContent = content, epgAutoSync = false))).jsonObject
     private fun valid(name: String) = "#EXTM3U\n#EXTINF:-1 group-title=\"Kids\",$name\nhttps://example.test/$name?token=synthetic-secret\n"
     companion object { const val CODE = "A7K9Q2BC" }

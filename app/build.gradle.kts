@@ -56,17 +56,24 @@ val parsedAppVersionName = appVersionName.trim()
     .takeIf(String::isNotEmpty)
     ?: error("VERSION_NAME must not be blank")
 
-val remoteSetupApiBaseUrl = providers.gradleProperty("REMOTE_SETUP_API_BASE_URL").orNull
-    ?: System.getenv("REMOTE_SETUP_API_BASE_URL")
-    ?: localProperties.getProperty("REMOTE_SETUP_API_BASE_URL", "")
+val defaultRemoteSetupBaseUrl = "https://idealplayer.netlify.app"
 
-val remoteSetupWebBaseUrl = providers.gradleProperty("REMOTE_SETUP_WEB_BASE_URL").orNull
-    ?: System.getenv("REMOTE_SETUP_WEB_BASE_URL")
-    ?: localProperties.getProperty("REMOTE_SETUP_WEB_BASE_URL", "")
+val remoteSetupApiBaseUrl = (
+    providers.gradleProperty("REMOTE_SETUP_API_BASE_URL").orNull
+        ?: System.getenv("REMOTE_SETUP_API_BASE_URL")
+        ?: localProperties.getProperty("REMOTE_SETUP_API_BASE_URL")
+    )?.takeIf { it.isNotBlank() } ?: defaultRemoteSetupBaseUrl
 
-// Protocol v1 exposes/consumes the payload through a public pairing code. Keep every app
-// variant offline until owner-authenticated claim/ACK and scheduled expiry are validated.
-val remoteSetupEnabled = false
+val remoteSetupWebBaseUrl = (
+    providers.gradleProperty("REMOTE_SETUP_WEB_BASE_URL").orNull
+        ?: System.getenv("REMOTE_SETUP_WEB_BASE_URL")
+        ?: localProperties.getProperty("REMOTE_SETUP_WEB_BASE_URL")
+    )?.takeIf { it.isNotBlank() } ?: defaultRemoteSetupBaseUrl
+
+// Connected IdealPlayer v2 is enabled in debug builds for testing, and in release builds
+// only after a human verifies the production Netlify deploy and passes -PconnectedSetupV2Verified=true.
+val connectedSetupV2Verified =
+    providers.gradleProperty("connectedSetupV2Verified").orNull == "true"
 
 fun releaseSigningProperty(name: String): String? =
     providers.gradleProperty(name).orNull
@@ -121,7 +128,7 @@ android {
         )
 
         buildConfigField("String", "TMDB_API_KEY", buildConfigString(localProperties.getProperty("TMDB_API_KEY", "")))
-        buildConfigField("boolean", "REMOTE_SETUP_ENABLED", remoteSetupEnabled.toString())
+        buildConfigField("boolean", "REMOTE_SETUP_ENABLED", "false")
         buildConfigField("String", "REMOTE_SETUP_API_BASE_URL", buildConfigString(remoteSetupApiBaseUrl.trimEnd('/')))
         buildConfigField("String", "REMOTE_SETUP_WEB_BASE_URL", buildConfigString(remoteSetupWebBaseUrl.trimEnd('/')))
 
@@ -201,6 +208,7 @@ android {
             enableUnitTestCoverage = coverageEnabled
             isDebuggable = true
             applicationIdSuffix = ".debug"
+            buildConfigField("boolean", "REMOTE_SETUP_ENABLED", "true")
             // API 26/31 Android TV system images are available locally as x86-only images.
             // Keep x86 in the debug APK for the connected emulator matrix without expanding
             // the Play release AAB's production ABI set.
@@ -212,6 +220,7 @@ android {
             if (hasReleaseSigning) {
                 signingConfig = signingConfigs.getByName("release")
             }
+            buildConfigField("boolean", "REMOTE_SETUP_ENABLED", connectedSetupV2Verified.toString())
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(
