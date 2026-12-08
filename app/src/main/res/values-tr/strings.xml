@@ -391,4 +391,6 @@
     <string name="catchup_no_past_programs">Bu kanal için kayıtlı geçmiş program bulunamadı.</string>
     <string name="live_group_favorites">Favoriler</string>
     <string name="live_group_recent">Son izlenenler</string>
+    <string name="player_last_channel">Son kanal</string>
+    <string name="player_last_channel_description">Önceki izlenen kanala dön</string>
 </resources>

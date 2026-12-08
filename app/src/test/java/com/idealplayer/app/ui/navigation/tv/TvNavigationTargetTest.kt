@@ -1,5 +1,6 @@
 package com.idealplayer.app.ui.navigation.tv
 
+import android.view.KeyEvent as AndroidKeyEvent
 import com.google.common.truth.Truth.assertThat
 import com.idealplayer.app.ui.navigation.Routes
 import org.junit.Test
@@ -56,5 +57,21 @@ class TvNavigationTargetTest {
                 currentDestinationRoute = Routes.HOME
             )
         ).isFalse()
+    }
+
+    @Test
+    fun `global guide and search keys navigate outside startup and playlists`() {
+        assertThat(resolveTvGlobalShortcutRoute(AndroidKeyEvent.KEYCODE_GUIDE, Routes.HOME))
+            .isEqualTo(Routes.TV_GUIDE)
+        assertThat(resolveTvGlobalShortcutRoute(AndroidKeyEvent.KEYCODE_SEARCH, Routes.LIVE_TV))
+            .isEqualTo(Routes.SEARCH)
+        assertThat(resolveTvGlobalShortcutRoute(AndroidKeyEvent.KEYCODE_GUIDE, Routes.TV_GUIDE))
+            .isNull()
+        assertThat(resolveTvGlobalShortcutRoute(AndroidKeyEvent.KEYCODE_SEARCH, Routes.SEARCH))
+            .isNull()
+        assertThat(resolveTvGlobalShortcutRoute(AndroidKeyEvent.KEYCODE_GUIDE, Routes.PLAYLISTS))
+            .isNull()
+        assertThat(resolveTvGlobalShortcutRoute(AndroidKeyEvent.KEYCODE_SEARCH, null))
+            .isNull()
     }
 }

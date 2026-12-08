@@ -85,6 +85,7 @@ data class PlayerSessionState(
     val currentChannel: Channel? = null,
     val previousChannel: Channel? = null,
     val nextChannel: Channel? = null,
+    val lastWatchedChannel: Channel? = null,
     val availableChannels: List<Channel> = emptyList(),
     val liveGroups: List<String> = emptyList(),
     val liveGroup: String = "",
@@ -190,6 +191,7 @@ class PlayerViewModel @Inject constructor(
     private var destinationResolutionSequence = 0L
     private val playbackOperationMutex = Mutex()
     private val liveReconnectBudget = LiveReconnectBudget()
+    private val channelRecall = LiveChannelRecall()
     private var liveNavigationAnchorChannelId: Long? = null
     private var liveNavigationChannels: List<Channel> = emptyList()
     private var liveEpgAutoDiscoveryPlaylistId: Long? = null
@@ -1182,6 +1184,15 @@ class PlayerViewModel @Inject constructor(
         adjacentLiveChannel(offset = -1)?.let(::playChannel)
     }
 
+    fun playLastChannel(): Boolean {
+        if (!currentContentType.equals(ContentType.LIVE.name, ignoreCase = true) || currentCatchup != null) {
+            return false
+        }
+        val target = channelRecall.recallTarget() ?: return false
+        playChannel(target)
+        return true
+    }
+
     private fun playNextMediaItem() {
         when (currentContentType) {
             ContentType.LIVE.name -> if (currentCatchup == null) playNextChannel()
@@ -1813,11 +1824,13 @@ class PlayerViewModel @Inject constructor(
                         channel.id == contentId
                     }.takeIf { it >= 0 }
 
+                    channelRecall.recordCurrent(currentChannel)
                     PlayerSessionState(
                         title = currentChannel?.name ?: title,
                         currentChannel = currentChannel,
                         previousChannel = currentIndex?.let { primaryChannels.getOrNull(it - 1) },
                         nextChannel = currentIndex?.let { primaryChannels.getOrNull(it + 1) },
+                        lastWatchedChannel = channelRecall.recallTarget(),
                         availableChannels = primaryChannels,
                         liveGroups = liveGroups,
                         liveGroup = groupContext

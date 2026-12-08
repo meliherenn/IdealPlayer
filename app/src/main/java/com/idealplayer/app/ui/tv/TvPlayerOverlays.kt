@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.KeyboardDoubleArrowRight
@@ -123,6 +124,7 @@ internal fun TvPlaybackOverlay(
     onSeekForward: () -> Unit,
     onNextContent: () -> Unit,
     onOpenChannels: () -> Unit,
+    onLastChannel: () -> Unit = {},
     onOpenEpisodes: () -> Unit,
     onOpenEpg: () -> Unit,
     onOpenAudio: () -> Unit,
@@ -144,6 +146,7 @@ internal fun TvPlaybackOverlay(
     val timelineFocusRequester = overlayActionRequesters.getValue(timelineFocusAction)
     val utilityRowActions = listOf(
         TvOverlayAction.CHANNELS,
+        TvOverlayAction.LAST_CHANNEL,
         TvOverlayAction.AUDIO,
         TvOverlayAction.SUBTITLE,
         TvOverlayAction.EPG,
@@ -414,6 +417,7 @@ internal fun TvPlaybackOverlay(
                 upFocusRequester = overlayActionRequesters.getValue(TvOverlayAction.PLAY_PAUSE),
                 onActionFocused = onActionFocused,
                 onOpenChannels = onOpenChannels,
+                onLastChannel = onLastChannel,
                 onOpenEpisodes = onOpenEpisodes,
                 onOpenEpg = onOpenEpg,
                 onOpenAudio = onOpenAudio,
@@ -438,6 +442,7 @@ internal fun TvA2UtilityRow(
     upFocusRequester: FocusRequester,
     onActionFocused: (TvOverlayAction) -> Unit,
     onOpenChannels: () -> Unit,
+    onLastChannel: () -> Unit,
     onOpenEpisodes: () -> Unit,
     onOpenEpg: () -> Unit,
     onOpenAudio: () -> Unit,
@@ -462,6 +467,7 @@ internal fun TvA2UtilityRow(
         ) { index, action ->
             val icon = when (action) {
                 TvOverlayAction.CHANNELS -> Icons.AutoMirrored.Filled.List
+                TvOverlayAction.LAST_CHANNEL -> Icons.Filled.History
                 TvOverlayAction.EPISODES -> Icons.AutoMirrored.Filled.List
                 TvOverlayAction.EPG -> Icons.Filled.Info
                 TvOverlayAction.PREVIOUS_EPISODE -> Icons.Filled.SkipPrevious
@@ -473,6 +479,7 @@ internal fun TvA2UtilityRow(
             }
             val label = when (action) {
                 TvOverlayAction.CHANNELS -> stringResource(R.string.channels)
+                TvOverlayAction.LAST_CHANNEL -> stringResource(R.string.player_last_channel)
                 TvOverlayAction.EPISODES -> stringResource(R.string.episodes)
                 TvOverlayAction.EPG -> stringResource(R.string.epg)
                 TvOverlayAction.PREVIOUS_EPISODE -> stringResource(R.string.previous_episode)
@@ -484,6 +491,7 @@ internal fun TvA2UtilityRow(
             }
             val onClick = when (action) {
                 TvOverlayAction.CHANNELS -> onOpenChannels
+                TvOverlayAction.LAST_CHANNEL -> onLastChannel
                 TvOverlayAction.EPISODES -> onOpenEpisodes
                 TvOverlayAction.EPG -> onOpenEpg
                 TvOverlayAction.PREVIOUS_EPISODE -> onPreviousEpisode

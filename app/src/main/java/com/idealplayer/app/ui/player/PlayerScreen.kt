@@ -890,6 +890,10 @@ fun PlayerScreen(
                 onOpenEpisodes = {
                     showEpisodesSheet = true
                 },
+                hasLastChannel = isLivePlayback && session.lastWatchedChannel != null,
+                onLastChannel = {
+                    viewModel.playLastChannel()
+                },
                 onLock = {
                     isScreenLocked = true
                     controlsVisible = false
@@ -1470,6 +1474,8 @@ private fun A2TouchPlaybackOverlay(
     onOpenOptions: () -> Unit,
     hasSeasonEpisodes: Boolean = false,
     onOpenEpisodes: () -> Unit = {},
+    hasLastChannel: Boolean = false,
+    onLastChannel: () -> Unit = {},
     onLock: () -> Unit
 ) {
     val dimens = LocalIdealPlayerDimens.current
@@ -1529,6 +1535,16 @@ private fun A2TouchPlaybackOverlay(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+            if (isLivePlayback && hasLastChannel) {
+                A2IconButton(
+                    icon = Icons.Filled.History,
+                    contentDescription = stringResource(R.string.player_last_channel_description),
+                    onClick = onLastChannel,
+                    variant = A2ActionVariant.Ghost,
+                    size = 48.dp,
+                    iconSize = if (isTablet) 28.dp else 24.dp
+                )
             }
         }
 

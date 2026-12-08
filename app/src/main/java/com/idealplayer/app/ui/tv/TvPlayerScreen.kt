@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Forward10
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
@@ -108,6 +109,7 @@ fun TvPlayerScreen(
     startPosition: Long,
     groupContext: String,
     onBack: () -> Unit,
+    onOpenSearch: (() -> Unit)? = null,
     catchupStart: Long = 0,
     catchupEnd: Long = 0,
     viewModel: PlayerViewModel = hiltViewModel()
@@ -199,6 +201,7 @@ fun TvPlayerScreen(
     val utilityActions = remember(
         playbackKind,
         session.availableChannels.isNotEmpty(),
+        session.lastWatchedChannel?.id,
         session.previousEpisode?.id,
         session.nextEpisode?.id,
         session.seasonEpisodes.isNotEmpty(),
@@ -212,7 +215,8 @@ fun TvPlayerScreen(
             hasNextEpisode = session.nextEpisode != null,
             hasAudioTracks = playerState.audioTracks.isNotEmpty(),
             hasSubtitleTracks = playerState.subtitleTracks.isNotEmpty(),
-            hasSeasonEpisodes = session.seasonEpisodes.isNotEmpty()
+            hasSeasonEpisodes = session.seasonEpisodes.isNotEmpty(),
+            hasLastChannel = session.lastWatchedChannel != null
         )
     }
     val availableOverlayActions = remember(
@@ -728,6 +732,15 @@ fun TvPlayerScreen(
         return openRemotePanel(TvPlayerPanel.EPG, TvOverlayAction.EPG)
     }
 
+    fun handleRemoteLastChannel(): Boolean {
+        if (!isLivePlayback || activePanel != TvPlayerPanel.NONE) return false
+        registerInteraction()
+        val target = session.lastWatchedChannel ?: return true
+        showTransientZapFeedback(TvOverlayAction.LAST_CHANNEL, target.name)
+        viewModel.playLastChannel()
+        return true
+    }
+
     fun handleRemotePlayPause(forcePlay: Boolean? = null): Boolean {
         registerInteraction()
         clearTransientZapFeedback()
@@ -886,7 +899,8 @@ fun TvPlayerScreen(
                     event.isTvPauseKey() && isRepeatedKeyDown -> true
 
                     (event.isTvMenuKey() || event.isTvInfoKey() || event.isTvCaptionsKey() ||
-                        event.isTvAudioTrackKey()) && isRepeatedKeyDown -> true
+                        event.isTvAudioTrackKey() || event.isTvLastChannelKey() ||
+                        event.isTvGuideKey() || event.isTvSearchKey()) && isRepeatedKeyDown -> true
 
                     // A visible error owns the interaction. Keep remote media shortcuts from
                     // changing the hidden player state while its Retry/Cancel actions own focus.
@@ -899,7 +913,10 @@ fun TvPlayerScreen(
                             event.isTvMenuKey() ||
                             event.isTvInfoKey() ||
                             event.isTvCaptionsKey() ||
-                            event.isTvAudioTrackKey()
+                            event.isTvAudioTrackKey() ||
+                            event.isTvLastChannelKey() ||
+                            event.isTvGuideKey() ||
+                            event.isTvSearchKey()
                         ) -> true
 
                     // Let the error surface's focused Retry/Cancel controls receive D-pad and
@@ -959,6 +976,22 @@ fun TvPlayerScreen(
 
                     event.isTvAudioTrackKey() -> {
                         openRemotePanel(TvPlayerPanel.AUDIO, TvOverlayAction.AUDIO)
+                    }
+
+                    event.isTvLastChannelKey() -> {
+                        handleRemoteLastChannel()
+                    }
+
+                    event.isTvGuideKey() -> {
+                        openLiveEpgPanel()
+                    }
+
+                    event.isTvSearchKey() && onOpenSearch != null -> {
+                        if (!isExiting) {
+                            isExiting = true
+                            viewModel.exitPlayer(onOpenSearch)
+                        }
+                        true
                     }
 
                     event.key == Key.DirectionCenter || event.key == Key.Enter -> {
@@ -1262,6 +1295,9 @@ fun TvPlayerScreen(
                     registerInteraction()
                     openLiveChannelPanel()
                 },
+                onLastChannel = {
+                    handleRemoteLastChannel()
+                },
                 onOpenEpisodes = {
                     registerInteraction()
                     openRemotePanel(TvPlayerPanel.EPISODES, TvOverlayAction.EPISODES)
@@ -1505,6 +1541,8 @@ fun TvPlayerScreen(
                             transientZapAction == TvOverlayAction.PLAY_PAUSE &&
                                 transientPlaybackWillPlay == true -> Icons.Filled.PlayArrow
                             transientZapAction == TvOverlayAction.PLAY_PAUSE -> Icons.Filled.Pause
+                            isLivePlayback && transientZapAction == TvOverlayAction.LAST_CHANNEL ->
+                                Icons.Filled.History
                             isLivePlayback && transientZapAction == TvOverlayAction.MAIN_PREVIOUS ->
                                 Icons.Filled.SkipPrevious
                             isLivePlayback -> Icons.Filled.SkipNext
@@ -1522,6 +1560,8 @@ fun TvPlayerScreen(
                                     stringResource(R.string.player_playing_feedback)
                                 transientZapAction == TvOverlayAction.PLAY_PAUSE ->
                                     stringResource(R.string.player_paused_feedback)
+                                isLivePlayback && transientZapAction == TvOverlayAction.LAST_CHANNEL ->
+                                    stringResource(R.string.player_last_channel)
                                 isLivePlayback && transientZapAction == TvOverlayAction.MAIN_PREVIOUS ->
                                     stringResource(R.string.previous_channel)
                                 isLivePlayback -> stringResource(R.string.next_channel)

@@ -391,4 +391,6 @@
     <string name="catchup_no_past_programs">No past programmes found for this channel.</string>
     <string name="live_group_favorites">Favorites</string>
     <string name="live_group_recent">Recently watched</string>
+    <string name="player_last_channel">Last channel</string>
+    <string name="player_last_channel_description">Return to last watched channel</string>
 </resources>

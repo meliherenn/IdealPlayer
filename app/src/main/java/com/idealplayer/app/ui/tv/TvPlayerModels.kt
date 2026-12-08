@@ -52,6 +52,7 @@ internal enum class TvOverlayAction {
     SEEK_FORWARD,
     MAIN_NEXT,
     CHANNELS,
+    LAST_CHANNEL,
     EPISODES,
     EPG,
     PREVIOUS_EPISODE,
@@ -92,10 +93,12 @@ internal fun tvPlayerUtilityActions(
     hasNextEpisode: Boolean,
     hasAudioTracks: Boolean,
     hasSubtitleTracks: Boolean,
-    hasSeasonEpisodes: Boolean = false
+    hasSeasonEpisodes: Boolean = false,
+    hasLastChannel: Boolean = false
 ): List<TvOverlayAction> = buildList {
     if (playbackKind == TvPlaybackKind.LIVE) {
         if (hasChannels) add(TvOverlayAction.CHANNELS)
+        if (hasLastChannel) add(TvOverlayAction.LAST_CHANNEL)
         add(TvOverlayAction.EPG)
     }
     if (playbackKind == TvPlaybackKind.SERIES && hasSeasonEpisodes) {

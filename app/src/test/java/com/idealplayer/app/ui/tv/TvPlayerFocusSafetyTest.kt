@@ -1,5 +1,6 @@
 package com.idealplayer.app.ui.tv
 
+import android.view.KeyEvent as AndroidKeyEvent
 import com.google.common.truth.Truth.assertThat
 import com.idealplayer.app.core.model.Movie
 import org.junit.Test
@@ -312,5 +313,36 @@ class TvPlayerFocusSafetyTest {
 
         assertThat(beforeTracks).isNull()
         assertThat(afterTracks).isEqualTo(1)
+    }
+
+    @Test
+    fun `live utility actions include last channel only when a recall target exists`() {
+        assertThat(
+            tvPlayerUtilityActions(
+                playbackKind = TvPlaybackKind.LIVE,
+                hasChannels = true,
+                hasPreviousEpisode = false,
+                hasNextEpisode = false,
+                hasAudioTracks = false,
+                hasSubtitleTracks = false,
+                hasLastChannel = true
+            )
+        ).containsExactly(
+            TvOverlayAction.CHANNELS,
+            TvOverlayAction.LAST_CHANNEL,
+            TvOverlayAction.EPG,
+            TvOverlayAction.SCREEN_MODE,
+            TvOverlayAction.SETTINGS
+        ).inOrder()
+    }
+
+    @Test
+    fun `remote shortcut keycodes match last channel, guide and search keys`() {
+        assertThat(isTvLastChannelKeyCode(AndroidKeyEvent.KEYCODE_LAST_CHANNEL)).isTrue()
+        assertThat(isTvLastChannelKeyCode(AndroidKeyEvent.KEYCODE_GUIDE)).isFalse()
+        assertThat(isTvGuideKeyCode(AndroidKeyEvent.KEYCODE_GUIDE)).isTrue()
+        assertThat(isTvGuideKeyCode(AndroidKeyEvent.KEYCODE_SEARCH)).isFalse()
+        assertThat(isTvSearchKeyCode(AndroidKeyEvent.KEYCODE_SEARCH)).isTrue()
+        assertThat(isTvSearchKeyCode(AndroidKeyEvent.KEYCODE_LAST_CHANNEL)).isFalse()
     }
 }
