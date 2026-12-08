@@ -22,8 +22,12 @@ import androidx.compose.material3.rememberBottomSheetScaffoldState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
@@ -52,6 +56,7 @@ internal fun PlayerBottomSheet(
     onDismissRequest: () -> Unit,
     isTv: Boolean = false,
     tonalElevation: Dp = 0.dp,
+    dismissRequested: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
     if (isTv) {
@@ -71,20 +76,46 @@ internal fun PlayerBottomSheet(
     )
     val scope = rememberCoroutineScope()
     val dismiss = rememberUpdatedState(onDismissRequest)
+    val latestDismissRequested by rememberUpdatedState(dismissRequested)
+    var didDismiss by remember(state) { mutableStateOf(false) }
+    val notifyDismissed: () -> Unit = {
+        if (!didDismiss) {
+            didDismiss = true
+            dismiss.value()
+        }
+    }
     val focusManager = LocalFocusManager.current
     LaunchedEffect(state) {
         focusManager.clearFocus(force = true)
         snapshotFlow { state.hasExpandedState }.first { it }
-        state.show()
+        if (!latestDismissRequested) {
+            state.show()
+        }
     }
     LaunchedEffect(state) {
         // Ignore initial Hidden; also observe a swipe that interrupts the opening animation.
         snapshotFlow { state.targetValue }.first { it == SheetValue.Expanded }
         snapshotFlow { state.currentValue to state.targetValue }
             .first { (current, target) -> current == SheetValue.Hidden && target == SheetValue.Hidden }
-        dismiss.value()
+        notifyDismissed()
     }
-    val close: () -> Unit = { scope.launch { state.hide() }; Unit }
+    LaunchedEffect(state, dismissRequested) {
+        if (dismissRequested) {
+            if (state.currentValue != SheetValue.Hidden || state.targetValue != SheetValue.Hidden) {
+                state.hide()
+            }
+            notifyDismissed()
+        }
+    }
+    val close: () -> Unit = {
+        scope.launch {
+            state.hide()
+            if (state.currentValue == SheetValue.Hidden) {
+                notifyDismissed()
+            }
+        }
+        Unit
+    }
     BackHandler(onBack = close)
     val closeLabel = stringResource(R.string.player_close)
 
