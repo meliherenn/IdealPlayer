@@ -4,7 +4,7 @@
 - Paket adı / Package name: `com.idealplayer.app`
 - Uygulama işletmecisi / App operator: **MezTech**
 - Yürürlük tarihi / Effective date: **24 Temmuz 2026 / July 24, 2026**
-- Son güncelleme / Last updated: **7 Kasım 2026 / November 7, 2026**
+- Son güncelleme / Last updated: **8 Aralık 2026 / December 8, 2026**
 - Herkese açık sürüm / Public version: <https://idealplayer.netlify.app/privacy>
 - Gizlilik iletişimi / Privacy contact: <idealplayer.support@gmail.com>
 
@@ -61,15 +61,15 @@ arama bilgileri TMDB’ye gönderilebilir. Dönen başlık, açıklama ve görse
 ### 4. Connected Ideal Player
 
 Connected Ideal Player, kullanıcının telefondaki web formundan TV’ye kaynak bilgisi göndermesini
-sağlayan isteğe bağlı bir özelliktir. Oynatma listesi URL’si; Xtream sunucu adresi, kullanıcı adı
-ve parola; EPG adresi ve ilgili tercihler kısa süreli olarak Supabase altyapısında işlenebilir.
-Bu yöntemle yerel oynatma listesi dosyası gönderilirse seçilen dosyanın içeriği de geçici
-eşleştirme yükünün parçası olur.
+sağlayan isteğe bağlı bir özelliktir. Kurulum verileri (oynatma listesi URL’si, Xtream sunucu
+adresi, kullanıcı adı, parola, EPG adresi, tercihler ve seçilirse yerel M3U dosyası içeriği)
+telefon ile TV arasında **uçtan uca şifrelenir** (ECDH P-256, HKDF-SHA256 ve AES-256-GCM).
 
-Eşleştirme oturumu en fazla 10 dakika geçerlidir. Süresi dolan kayıtlar arka uç temizliği sırasında
-silinir; TV tarafından alınan kayıt alındıktan hemen sonra silinir. Eşleştirme yükü reklam, analiz
-veya profil oluşturma amacıyla kullanılmaz. Özellik yalnızca güvenli HTTPS web ve API adresleri
-yapılandırılmışsa etkinleşir.
+Netlify üzerinde barındırılan aktarım sunucusu yalnızca geçici **şifreli veriyi** saklar; kaynak
+bilgilerini okuyamaz. Kurulum gövdeleri, anahtarlar, eşleştirme kodları ve şifreli paketler hiçbir
+şekilde loglanmaz. TV veriyi alıp onayladıktan veya iptal ettikten sonra kayıt derhal silinir;
+tamamlanmayan oturumlar 10 dakika sonra geçersiz olur ve en geç 10–15 dakika içinde kalıcı olarak
+silinir. Eşleştirme verileri reklam, analiz veya profil oluşturma amacıyla kullanılmaz.
 
 ### 5. Reklam, analiz, satış ve güncellemeler
 
@@ -148,14 +148,15 @@ by TMDB may be cached in the app. Ideal Player is not operated or endorsed by TM
 ### 4. Connected Ideal Player
 
 Connected Ideal Player is an optional feature for sending source details from a phone web form to
-a TV. A playlist URL; Xtream server address, username, and password; EPG address; and related
-preferences may be processed briefly by Supabase infrastructure. If a local playlist file is sent
-this way, the selected file content also becomes part of the temporary pairing payload.
+a TV. Setup data (playlist URL, Xtream server address, username and password, EPG address,
+preferences, and any selected local M3U file content) is **end-to-end encrypted** between the phone
+and the TV (ECDH P-256, HKDF-SHA256, and AES-256-GCM).
 
-A pairing session is valid for no more than 10 minutes. Expired records are removed during backend
-cleanup, and a record retrieved by the TV is deleted immediately after retrieval. Pairing payloads
-are not used for advertising, analytics, or profiling. The feature is enabled only when secure
-HTTPS web and API addresses are configured.
+The relay server hosted on Netlify stores only temporary **ciphertext** and cannot read your source
+details. Nothing is logged: request bodies, keys, pairing codes, claims, and encrypted envelopes
+are never written to logs. Data is deleted immediately after the TV retrieves and acknowledges or
+cancels it, or expires after 10 minutes and is purged within 10–15 minutes at most. Pairing data is
+never used for advertising, analytics, or profiling.
 
 ### 5. Advertising, analytics, sale, and updates
 

@@ -48,7 +48,7 @@
           </div>
           <div>
             <dt>Son güncelleme / Last updated</dt>
-            <dd>7 Kasım 2026 / November 7, 2026</dd>
+            <dd>8 Aralık 2026 / December 8, 2026</dd>
           </div>
         </dl>
       </section>
@@ -144,18 +144,24 @@
           <h3>5. Connected Ideal Player uzaktan eşleştirme</h3>
           <p>
             Bu isteğe bağlı özellik, telefondaki web formundan TV’ye kaynak bilgisi göndermenizi
-            sağlar. Eşleştirmeyi başlattığınızda rastgele bir kod oluşturulur. Gönderdiğiniz
-            oynatma listesi URL’si, Xtream sunucu adresi, kullanıcı adı ve parola, EPG adresi ve
-            ilgili tercihler kısa süreli olarak Supabase altyapısında işlenebilir. Yerel bir
-            oynatma listesi dosyasını bu yöntemle gönderirseniz seçtiğiniz dosyanın içeriği de
-            geçici eşleştirme yükünün parçası olur.
+            sağlar. Kurulum verileri (oynatma listesi URL’si, Xtream sunucu adresi, kullanıcı adı,
+            parola, EPG adresi, tercihler ve seçtiyseniz yerel M3U dosyası içeriği) telefonunuz ile
+            TV arasında <strong>uçtan uca şifrelenir</strong> (ECDH P-256, HKDF-SHA256 ve
+            AES-256-GCM). TV’nin genel anahtarı QR bağlantısının sunucuya hiç gönderilmeyen
+            parçacığında (<code>#k=</code>) taşınır veya elle kod girişinde 6 karakterli güvenlik
+            parmak izi ile doğrulanır.
           </p>
           <p>
-            Eşleştirme oturumu en fazla 10 dakika geçerlidir. Süresi dolan kayıtlar arka uç
-            temizliği sırasında silinir; TV tarafından alınan kayıt ise alındıktan hemen sonra
-            silinir. Eşleştirme yükü reklam, analiz veya profil oluşturma amacıyla kullanılmaz.
-            Bu özellik yalnızca dağıtımda güvenli HTTPS web ve API adresleri yapılandırılmışsa
-            etkinleşir.
+            Netlify üzerinde çalışan aktarım sunucusu yalnızca geçici <strong>şifreli veriyi</strong>
+            saklar; oynatma listesi adreslerinizi, hesap bilgilerinizi veya dosya içeriğinizi
+            okuyamaz. Kurulum verileri, anahtarlar, eşleştirme kodları ve şifreli paketler sunucu
+            kayıtlarına (log) <strong>hiçbir şekilde kaydedilmez</strong>.
+          </p>
+          <p>
+            TV’niz şifreli paketi alıp onayladıktan veya iptal ettikten sonra kayıt sunucudan derhal
+            silinir. Tamamlanmayan oturumlar 10 dakika sonra geçersiz sayılır ve zamanlanmış temizlik
+            göreviyle en geç 10–15 dakika içinde kalıcı olarak silinir. Eşleştirme verileri reklam,
+            analiz veya profil oluşturma amacıyla kullanılmaz.
           </p>
         </article>
 
@@ -290,18 +296,23 @@
           <h3>5. Connected Ideal Player remote pairing</h3>
           <p>
             This optional feature lets you send source details from a phone web form to a TV.
-            Starting pairing creates a random code. A playlist URL, Xtream server address,
-            username and password, EPG address, and related preferences that you submit may be
-            processed briefly by Supabase infrastructure. If you send a local playlist file this
-            way, the content of the file you select also becomes part of the temporary pairing
-            payload.
+            Setup data (playlist URL, Xtream server address, username and password, EPG address,
+            preferences, and any local M3U file content you select) is
+            <strong>end-to-end encrypted</strong> between your phone and TV (ECDH P-256,
+            HKDF-SHA256, and AES-256-GCM). The TV’s public key is carried in the QR URL fragment
+            (<code>#k=</code>), which is never sent to any server, or verified via a 6-character
+            security fingerprint when entering the code manually.
           </p>
           <p>
-            A pairing session is valid for no more than 10 minutes. Expired records are removed
-            during backend cleanup, and a record retrieved by the TV is deleted immediately after
-            retrieval. Pairing payloads are not used for advertising, analytics, or profiling.
-            This feature is enabled only when secure HTTPS web and API addresses are configured
-            for the app distribution.
+            The relay server hosted on Netlify stores only temporary <strong>ciphertext</strong> and
+            cannot read your playlist URLs, credentials, or files. Nothing is logged: request bodies,
+            pairing codes, keys, claims, and encrypted envelopes are never written to logs.
+          </p>
+          <p>
+            Data is deleted immediately after the TV retrieves and acknowledges or cancels it.
+            Unfinished sessions expire after 10 minutes and are purged automatically within
+            10–15 minutes at most. Pairing data is never used for advertising, analytics, or
+            profiling.
           </p>
         </article>
 

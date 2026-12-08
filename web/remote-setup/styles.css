@@ -166,21 +166,96 @@ h2 {
 }
 
 .status-chip {
-  min-width: 104px;
+  min-width: 112px;
   min-height: 58px;
+  padding: 0 12px;
   border-radius: 18px;
   display: grid;
   place-items: center;
+  text-align: center;
   color: var(--muted);
   background: #0d0e17;
   border: 1px solid var(--line);
   font-weight: 800;
+  font-size: 0.92rem;
 }
 
 .status-chip.ready {
   color: var(--green);
   background: rgba(25, 229, 139, 0.1);
   border-color: rgba(25, 229, 139, 0.35);
+}
+
+.status-chip.error {
+  color: var(--danger);
+  background: rgba(255, 90, 102, 0.12);
+  border-color: rgba(255, 90, 102, 0.42);
+}
+
+.fingerprint-panel {
+  margin-top: 16px;
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: #0d0e17;
+  border: 1px solid var(--line);
+}
+
+.fingerprint-panel.verified {
+  border-color: rgba(25, 229, 139, 0.35);
+  background: rgba(25, 229, 139, 0.06);
+}
+
+.fingerprint-panel.error {
+  border-color: rgba(255, 90, 102, 0.42);
+  background: rgba(255, 90, 102, 0.08);
+}
+
+.fingerprint-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.fingerprint-label {
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 750;
+}
+
+.fingerprint-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 1.25rem;
+  letter-spacing: 0.16em;
+  color: var(--text);
+}
+
+.fingerprint-hint {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.fingerprint-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-top: 12px;
+  margin-bottom: 0;
+  color: var(--text);
+  font-size: 0.88rem;
+  font-weight: 700;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.fingerprint-confirm input {
+  margin-top: 3px;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  accent-color: var(--red);
 }
 
 .summary-grid {
@@ -244,6 +319,13 @@ h2 {
   min-width: 210px;
   background: linear-gradient(90deg, var(--red), #c41447);
   box-shadow: 0 16px 34px rgba(255, 23, 79, 0.22);
+}
+
+.primary-button:disabled,
+.ghost-button:disabled,
+.tab:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .tabs {
