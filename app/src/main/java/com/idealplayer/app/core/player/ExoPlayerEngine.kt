@@ -22,7 +22,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
-import androidx.media3.datasource.HttpEngineDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -35,7 +34,6 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.idealplayer.app.core.common.Constants
-import com.idealplayer.app.di.CronetSupport
 import com.idealplayer.app.di.SessionCookieJar
 import com.idealplayer.app.di.buildPlaybackOkHttpClient
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -53,7 +51,6 @@ import okhttp3.OkHttpClient
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import timber.log.Timber
 import java.util.Locale
-import java.util.concurrent.Executors
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -98,8 +95,6 @@ class ExoPlayerEngine @Inject constructor(
     private val mainScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private val userAgent = "IdealPlayer/Android"
     private var sessionCookieJar = SessionCookieJar()
-    private val httpEngineExecutor by lazy { Executors.newCachedThreadPool() }
-    private val platformHttpEngine by lazy { CronetSupport.createPlatformHttpEngineOrNull(context) }
 
     private var player: ExoPlayer? = null
     private var playerListener: Player.Listener? = null
@@ -1111,15 +1106,10 @@ class ExoPlayerEngine @Inject constructor(
         val credentialOrigin = source?.url?.toHttpUrlOrNull()
         val fallback = OkHttpDataSource.Factory(buildPlaybackOkHttpClient(okHttpClient, cookies, credentialOrigin))
             .setUserAgent(source?.userAgent ?: userAgent)
-        val accelerated = if (android.os.Build.VERSION.SDK_INT >= 34 &&
-            android.os.ext.SdkExtensions.getExtensionVersion(android.os.Build.VERSION_CODES.S) >= 7
-        ) platformHttpEngine?.let { engine ->
-            HttpEngineDataSource.Factory(engine, httpEngineExecutor)
-                .setUserAgent(source?.userAgent ?: userAgent)
-                .setConnectionTimeoutMs(15_000)
-                .setReadTimeoutMs(30_000)
-        } else null
-        return SessionHttpDataSourceFactory(fallback, accelerated, cookies)
+        // Android 14+ HttpEngine is disabled for playback: SessionHttpDataSourceFactory replays
+        // redirected or failing HttpEngine GETs through OkHttp, which opens two concurrent stream
+        // connections on 302-redirected IPTV URLs and triggers single-connection 406/429 limits.
+        return SessionHttpDataSourceFactory(fallback, accelerated = null, cookies)
             .setDefaultRequestProperties(source?.requestProperties.orEmpty())
     }
 

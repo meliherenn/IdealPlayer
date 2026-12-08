@@ -1,15 +1,20 @@
 package com.idealplayer.app.core.player
 
 import android.net.Uri
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.google.common.truth.Truth.assertThat
 import com.idealplayer.app.di.SessionCookieJar
 import io.mockk.*
 import java.io.IOException
+import okhttp3.OkHttpClient
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -51,5 +56,22 @@ class SessionHttpDataSourceFactoryTest {
         try { assertThat(runCatching { factory.createDataSource().open(spec) }.exceptionOrNull()).isInstanceOf(IOException::class.java) }
         finally { Thread.interrupted() }
         verify(exactly = 1) { secure.open(any()) }
+    }
+
+    @Test fun `disabled accelerated transport returns secure data source directly without replay`() {
+        val directFactory = SessionHttpDataSourceFactory(
+            mockk { every { createDataSource() } returns secure; every { setDefaultRequestProperties(any()) } returns this },
+            accelerated = null,
+            cookies = jar
+        )
+        val dataSource = directFactory.createDataSource()
+        assertThat(dataSource).isSameInstanceAs(secure)
+    }
+
+    @OptIn(UnstableApi::class)
+    @Test fun `ExoPlayerEngine buildDataSourceFactory creates direct OkHttpDataSource without HttpEngine`() {
+        val engine = ExoPlayerEngine(RuntimeEnvironment.getApplication(), OkHttpClient())
+        val dataSource = engine.buildDataSourceFactory(parsePlaybackSource("http://example.test/live/u/p/1.ts")).createDataSource()
+        assertThat(dataSource).isInstanceOf(OkHttpDataSource::class.java)
     }
 }
