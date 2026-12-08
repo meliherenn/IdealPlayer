@@ -409,4 +409,6 @@
     <string name="playlist_delete_confirm_title">\"%1$s\" silinsin mi?</string>
     <string name="playlist_delete_confirm_message">Bu işlem listeyi, eşitlenen kanalları ve program rehberi verilerini bu cihazdan kalıcı olarak kaldırır.</string>
     <string name="playlist_delete_confirm_action">Listeyi Sil</string>
+    <string name="player_rotate_landscape">Yatay tam ekrana döndür</string>
+    <string name="player_rotate_portrait">Dikey ekrana döndür</string>
 </resources>

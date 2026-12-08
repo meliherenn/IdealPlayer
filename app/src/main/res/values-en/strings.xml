@@ -409,4 +409,6 @@
     <string name="playlist_delete_confirm_title">Delete \"%1$s\"?</string>
     <string name="playlist_delete_confirm_message">This permanently removes the playlist, synced channels and guide data from this device.</string>
     <string name="playlist_delete_confirm_action">Delete Playlist</string>
+    <string name="player_rotate_landscape">Rotate to landscape fullscreen</string>
+    <string name="player_rotate_portrait">Rotate to portrait</string>
 </resources>

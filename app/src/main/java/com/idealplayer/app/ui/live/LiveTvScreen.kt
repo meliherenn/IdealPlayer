@@ -46,7 +46,6 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.style.TextOverflow
@@ -666,8 +665,6 @@ private fun MobileLiveTvContent(
     onPlayCatchup: (PlaybackDestination) -> Unit
 ) {
     val dimens = LocalIdealPlayerDimens.current
-    val configuration = LocalConfiguration.current
-    val isTablet = configuration.smallestScreenWidthDp >= 600
     var showCategorySheet by remember { mutableStateOf(false) }
     var recentGroups by remember { mutableStateOf(listOf<String>()) }
     var pinnedGroups by remember { mutableStateOf(listOf<String>()) }
@@ -699,12 +696,24 @@ private fun MobileLiveTvContent(
                 modifier = Modifier.padding(horizontal = dimens.screenPadding),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = stringResource(R.string.live_tv),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = IdealPlayerColors.TextPrimary,
-                    modifier = Modifier.weight(1f)
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.live_tv),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = IdealPlayerColors.TextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    state.selectedGroup?.let { activeGroup ->
+                        Text(
+                            text = labelForCategory(activeGroup),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = IdealPlayerColors.TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
                 IconButton(
                     onClick = { onNavigate(Routes.TV_GUIDE) },
                     modifier = Modifier.size(dimens.touchTargetMin)
@@ -718,38 +727,17 @@ private fun MobileLiveTvContent(
             }
         }
 
-        Spacer(Modifier.height(16.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = dimens.screenPadding),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                stringResource(R.string.live_tv),
-                style = MaterialTheme.typography.headlineMedium,
-                color = IdealPlayerColors.TextPrimary,
-                modifier = Modifier.weight(1f)
-            )
-            TextButton(onClick = { viewModel.selectGroup(null) }) {
-                Text(
-                    text = stringResource(R.string.all_categories),
-                    color = IdealPlayerColors.Primary,
-                    style = MaterialTheme.typography.labelMedium
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
 
-        if (isTablet) {
-            LiveSearchField(
-                query = query,
-                onQueryChange = viewModel::search,
-                isTv = false,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = dimens.screenPadding)
-            )
-            Spacer(Modifier.height(8.dp))
-        }
+        LiveSearchField(
+            query = query,
+            onQueryChange = viewModel::search,
+            isTv = false,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = dimens.screenPadding)
+        )
+        Spacer(Modifier.height(8.dp))
 
         QuickCategoryBar(
             categories = mobileGroups,
