@@ -143,6 +143,7 @@ class SettingsDataStore @Inject constructor(
         val SECRET_MIGRATION_VERSION = intPreferencesKey("secret_migration_version")
         val EPG_LAST_SYNC = longPreferencesKey("epg_last_sync")
         val EPG_AUTO_SYNC = booleanPreferencesKey("epg_auto_sync")
+        val EPG_DISCOVERY_NEGATIVE_CACHE = stringSetPreferencesKey("epg_discovery_negative_cache")
     }
 
     val secretMigrationVersion: Flow<Int> = store.data.map { it[Keys.SECRET_MIGRATION_VERSION] ?: 0 }
@@ -322,6 +323,37 @@ class SettingsDataStore @Inject constructor(
     suspend fun updateEpgLastSync(time: Long) { store.edit { it[Keys.EPG_LAST_SYNC] = time } }
     suspend fun updateEpgAutoSync(enabled: Boolean) { store.edit { it[Keys.EPG_AUTO_SYNC] = enabled } }
 
+    suspend fun getEpgDiscoveryNegativeAttemptAt(playlistId: Long, sourceRevision: Long): Long {
+        val entries = store.data.first()[Keys.EPG_DISCOVERY_NEGATIVE_CACHE].orEmpty()
+        return findEpgDiscoveryNegativeAttemptAt(entries, playlistId, sourceRevision)
+    }
+
+    suspend fun recordEpgDiscoveryNegativeAttempt(
+        playlistId: Long,
+        sourceRevision: Long,
+        attemptedAtMs: Long = System.currentTimeMillis()
+    ) {
+        if (playlistId <= 0L || attemptedAtMs <= 0L) return
+        store.edit { preferences ->
+            preferences[Keys.EPG_DISCOVERY_NEGATIVE_CACHE] = upsertEpgDiscoveryNegativeAttempt(
+                existing = preferences[Keys.EPG_DISCOVERY_NEGATIVE_CACHE].orEmpty(),
+                playlistId = playlistId,
+                sourceRevision = sourceRevision,
+                attemptedAtMs = attemptedAtMs
+            )
+        }
+    }
+
+    suspend fun clearEpgDiscoveryNegativeAttempt(playlistId: Long) {
+        if (playlistId <= 0L) return
+        store.edit { preferences ->
+            preferences[Keys.EPG_DISCOVERY_NEGATIVE_CACHE] = removeEpgDiscoveryNegativeAttempt(
+                existing = preferences[Keys.EPG_DISCOVERY_NEGATIVE_CACHE].orEmpty(),
+                playlistId = playlistId
+            )
+        }
+    }
+
     // ━━━━━━ Bulk clear ━━━━━━
     suspend fun clearWatchHistory() {
         // This is a signal — actual clearing is done in ContentRepository
@@ -351,3 +383,73 @@ class SettingsDataStore @Inject constructor(
         const val MAX_STORED_PLAYBACK_ENGINE_PROFILES = 100
     }
 }
+
+internal const val EPG_DISCOVERY_NEGATIVE_CACHE_TTL_MS = 6L * 60L * 60L * 1000L
+private const val MAX_EPG_DISCOVERY_NEGATIVE_CACHE_ENTRIES = 32
+
+internal fun isEpgDiscoveryCoolingDown(
+    lastNegativeAttemptAtMs: Long,
+    nowMs: Long,
+    ttlMs: Long = EPG_DISCOVERY_NEGATIVE_CACHE_TTL_MS
+): Boolean {
+    if (lastNegativeAttemptAtMs <= 0L) return false
+    val elapsed = nowMs - lastNegativeAttemptAtMs
+    return elapsed in 0L until ttlMs
+}
+
+private data class StoredEpgNegativeAttempt(
+    val playlistId: Long,
+    val sourceRevision: Long,
+    val attemptedAtMs: Long
+) {
+    fun encoded(): String = "$playlistId:$sourceRevision:$attemptedAtMs"
+}
+
+private fun parseEpgNegativeAttempt(value: String): StoredEpgNegativeAttempt? {
+    val parts = value.split(':')
+    if (parts.size != 3) return null
+    val playlistId = parts[0].toLongOrNull()?.takeIf { it > 0L } ?: return null
+    val sourceRevision = parts[1].toLongOrNull()?.takeIf { it >= 0L } ?: return null
+    val attemptedAtMs = parts[2].toLongOrNull()?.takeIf { it > 0L } ?: return null
+    return StoredEpgNegativeAttempt(playlistId, sourceRevision, attemptedAtMs)
+}
+
+internal fun findEpgDiscoveryNegativeAttemptAt(
+    entries: Set<String>,
+    playlistId: Long,
+    sourceRevision: Long
+): Long = entries
+    .asSequence()
+    .mapNotNull(::parseEpgNegativeAttempt)
+    .firstOrNull { it.playlistId == playlistId && it.sourceRevision == sourceRevision }
+    ?.attemptedAtMs
+    ?: 0L
+
+internal fun upsertEpgDiscoveryNegativeAttempt(
+    existing: Set<String>,
+    playlistId: Long,
+    sourceRevision: Long,
+    attemptedAtMs: Long,
+    maxEntries: Int = MAX_EPG_DISCOVERY_NEGATIVE_CACHE_ENTRIES
+): Set<String> {
+    val retained = existing
+        .asSequence()
+        .mapNotNull(::parseEpgNegativeAttempt)
+        .filterNot { it.playlistId == playlistId }
+        .sortedByDescending(StoredEpgNegativeAttempt::attemptedAtMs)
+        .take((maxEntries - 1).coerceAtLeast(0))
+        .map(StoredEpgNegativeAttempt::encoded)
+        .toMutableSet()
+    retained += StoredEpgNegativeAttempt(playlistId, sourceRevision, attemptedAtMs).encoded()
+    return retained
+}
+
+internal fun removeEpgDiscoveryNegativeAttempt(
+    existing: Set<String>,
+    playlistId: Long
+): Set<String> = existing
+    .asSequence()
+    .mapNotNull(::parseEpgNegativeAttempt)
+    .filterNot { it.playlistId == playlistId }
+    .map(StoredEpgNegativeAttempt::encoded)
+    .toSet()
