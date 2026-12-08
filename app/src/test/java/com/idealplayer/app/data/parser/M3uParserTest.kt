@@ -519,4 +519,52 @@ class M3uParserTest {
             parser.parseText(m3u, 1L)
         }
     }
+
+    @Test
+    fun `live stream URLs stay live even when group title contains film or dizi`() {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 group-title="Film Kanalları",Sinema TV HD
+            https://media.example.test/live/u/p/101.ts
+            #EXTINF:-1 group-title="TR • YERLİ DİZİ KANALLARI",DiziMax
+            https://media.example.test/u/p/102
+            #EXTINF:-1 group-title="FİLM",Sinema Aksiyon
+            https://media.example.test/hls/aksiyon.m3u8
+            #EXTINF:-1 group-title="DİZİ",Retro Dizi TV
+            https://media.example.test/v1.0/104
+        """.trimIndent()
+
+        val result = parser.parseText(m3u, 1L)
+
+        assertThat(result.channels.map { it.name })
+            .containsExactly("Sinema TV HD", "DiziMax", "Sinema Aksiyon", "Retro Dizi TV")
+            .inOrder()
+        assertThat(result.movies).isEmpty()
+        assertThat(result.series).isEmpty()
+    }
+
+    @Test
+    fun `Turkish uppercase group names classify VOD and ambiguous URLs safely`() {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 group-title="TR • DİZİLER",Example Show S01E01
+            https://media.example.test/files/example-s01e01.mkv
+            #EXTINF:-1 group-title="TR • FİLMLER",Example Film
+            https://media.example.test/files/example-film.mp4
+            #EXTINF:-1 group-title="DİZİ ARŞİVİ",Archive Show S01E01
+            https://media.example.test/play.php?id=10
+            #EXTINF:-1 group-title="FİLM ARŞİVİ",Archive Movie
+            https://media.example.test/play.php?id=11
+            #EXTINF:-1 group-title="TR • DİZİ",Explicit Movie Path
+            https://media.example.test/movie/u/p/99.mp4
+        """.trimIndent()
+
+        val result = parser.parseText(m3u, 1L)
+
+        assertThat(result.channels).isEmpty()
+        assertThat(result.series.map { it.name }).containsExactly("Example Show", "Archive Show").inOrder()
+        assertThat(result.movies.map { it.name })
+            .containsExactly("Example Film", "Archive Movie", "Explicit Movie Path")
+            .inOrder()
+    }
 }

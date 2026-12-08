@@ -97,7 +97,7 @@ class CatalogStagingRegressionTest {
         val playlist = Playlist(id = 1, name = "Synthetic", type = PlaylistType.M3U_URL, url = "https://example.test/list.m3u")
         db.playlistDao().insert(playlist.toSecureEntity(f.codec))
         fun document(vararg episodes: Int) = "#EXTM3U\n" + episodes.joinToString("") {
-            "#EXTINF:-1 group-title=\"Series\",Example Show S01E0$it\nhttps://example.test/episode$it\n"
+            "#EXTINF:-1 group-title=\"Series\",Example Show S01E0$it\nhttps://example.test/series/example/episode$it.mkv\n"
         }
         var body = document(1, 2)
         val client = OkHttpClient.Builder().addInterceptor { chain ->
@@ -113,7 +113,7 @@ class CatalogStagingRegressionTest {
         val survivor = db.episodeDao().getBySeries(show.id).first().single()
         assertThat(survivor.id).isEqualTo(first.id)
         assertThat(survivor.lastPosition).isEqualTo(123)
-        assertThat(f.codec.decryptOrEmpty(survivor.streamUrl)).isEqualTo("https://example.test/episode1")
+        assertThat(f.codec.decryptOrEmpty(survivor.streamUrl)).isEqualTo("https://example.test/series/example/episode1.mkv")
         assertThat(db.seriesDao().getById(show.id)!!.episodeCount).isEqualTo(1)
     }
 

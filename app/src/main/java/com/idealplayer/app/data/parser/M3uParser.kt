@@ -4,6 +4,7 @@ import com.idealplayer.app.core.database.ChannelEntity
 import com.idealplayer.app.core.database.EpisodeEntity
 import com.idealplayer.app.core.database.MovieEntity
 import com.idealplayer.app.core.database.SeriesEntity
+import com.idealplayer.app.core.common.StringUtils
 import com.idealplayer.app.core.common.rethrowIfCancellation
 import com.idealplayer.app.core.model.ContentType
 import com.idealplayer.app.core.player.parsePlaybackSource
@@ -639,24 +640,8 @@ class M3uParser @Inject constructor() {
             .map(String::trim)
             .filter(String::isNotBlank)
 
-    private fun detectContentType(url: String, group: String): ContentType {
-        val sourceUrl = parsePlaybackSource(url).url
-        val lowerUrl = sourceUrl.lowercase(Locale.ROOT)
-        val pathExtension = sourceUrl.toHttpUrlOrNull()
-            ?.encodedPath
-            ?.substringAfterLast('.', missingDelimiterValue = "")
-            ?.lowercase(Locale.ROOT)
-            .orEmpty()
-        val lowerGroup = group.lowercase(Locale.ROOT)
-        return when {
-            lowerUrl.contains("/series/") || lowerGroup.contains("series") || lowerGroup.contains("dizi") -> ContentType.SERIES
-            lowerUrl.contains("/movie/") ||
-                lowerGroup.contains("movie") ||
-                lowerGroup.contains("film") ||
-                pathExtension in VOD_FILE_EXTENSIONS -> ContentType.MOVIE
-            else -> ContentType.LIVE
-        }
-    }
+    private fun detectContentType(url: String, group: String): ContentType =
+        detectM3uContentType(url, group)
 
     private fun categorize(
         entries: List<M3uEntry>,
@@ -751,7 +736,6 @@ class M3uParser @Inject constructor() {
 
     private companion object {
         const val CANCELLATION_CHECK_INTERVAL_LINES = 256
-        val VOD_FILE_EXTENSIONS = setOf("mp4", "m4v", "mov", "mkv", "webm", "ogv")
         val SUBTITLE_ATTRIBUTE_KEYS = listOf("subtitles", "subtitle", "sub-file", "tvg-subtitles", "sub-url")
         val ATTRIBUTE_REGEX = Regex("""([\w-]+)\s*=\s*(?:"([^"]*?)"|'([^']*?)'|([^\s]+))""")
         val EPG_DIRECTIVE_REGEX = Regex("^#(?:x-tvg-url|url-tvg|tvg-url|epg-url|epg)\\s*[:=]\\s*(.+)$", RegexOption.IGNORE_CASE)
@@ -782,6 +766,42 @@ internal fun shouldRejectMalformedM3u(validCount: Int, skippedCount: Int): Boole
     if (skippedCount <= 0) return false
     if (validCount <= 0) return true
     return skippedCount >= validCount
+}
+
+private val M3U_VOD_FILE_EXTENSIONS = setOf("mp4", "m4v", "mov", "mkv", "webm", "ogv", "avi")
+private val M3U_LIVE_STREAM_EXTENSIONS = setOf("ts", "m3u8", "m3u")
+
+internal fun detectM3uContentType(url: String, group: String): ContentType {
+    val sourceUrl = parsePlaybackSource(url).url
+    val lowerUrl = sourceUrl.lowercase(Locale.ROOT)
+    val lastPathSegment = sourceUrl.toHttpUrlOrNull()
+        ?.encodedPath
+        ?.substringAfterLast('/')
+        .orEmpty()
+    val pathExtension = lastPathSegment
+        .substringAfterLast('.', missingDelimiterValue = "")
+        .lowercase(Locale.ROOT)
+    val normalizedGroup = StringUtils.searchKey(group)
+    val isSeriesGroup = normalizedGroup.contains("series") || normalizedGroup.contains("dizi")
+    val isMovieGroup = normalizedGroup.contains("movie") || normalizedGroup.contains("film")
+
+    if (lowerUrl.contains("/series/")) return ContentType.SERIES
+    if (lowerUrl.contains("/movie/")) return ContentType.MOVIE
+    if (lowerUrl.contains("/live/")) return ContentType.LIVE
+
+    if (pathExtension in M3U_VOD_FILE_EXTENSIONS || lowerUrl.contains("/vod/")) {
+        return if (isSeriesGroup) ContentType.SERIES else ContentType.MOVIE
+    }
+
+    if (pathExtension.isEmpty() || pathExtension in M3U_LIVE_STREAM_EXTENSIONS) {
+        return ContentType.LIVE
+    }
+
+    return when {
+        isSeriesGroup -> ContentType.SERIES
+        isMovieGroup -> ContentType.MOVIE
+        else -> ContentType.LIVE
+    }
 }
 
 data class M3uStreamParseStats(
