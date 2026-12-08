@@ -396,4 +396,17 @@
     <string name="epg_no_description">No programme description available.</string>
     <string name="epg_action_catchup_hint">Press OK to watch catch-up</string>
     <string name="epg_program_upcoming">Upcoming</string>
+    <string name="setting_seek_forward_step">Forward seek step</string>
+    <string name="setting_seek_backward_step">Backward seek step</string>
+    <string name="setting_seek_step_seconds">%1$d s</string>
+    <string name="setting_subtitle_size">Subtitle size</string>
+    <string name="subtitle_size_small">Small</string>
+    <string name="subtitle_size_normal">Normal</string>
+    <string name="subtitle_size_large">Large</string>
+    <string name="subtitle_size_extra_large">Extra large</string>
+    <string name="settings_remember_track">Remember audio &amp; subtitles per title</string>
+    <string name="settings_delete_playlist">Delete Playlist</string>
+    <string name="playlist_delete_confirm_title">Delete \"%1$s\"?</string>
+    <string name="playlist_delete_confirm_message">This permanently removes the playlist, synced channels and guide data from this device.</string>
+    <string name="playlist_delete_confirm_action">Delete Playlist</string>
 </resources>

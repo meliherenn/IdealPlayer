@@ -396,4 +396,17 @@
     <string name="epg_no_description">Program açıklaması yok.</string>
     <string name="epg_action_catchup_hint">Geri izlemek için OK\'a basın</string>
     <string name="epg_program_upcoming">Gelecek yayın</string>
+    <string name="setting_seek_forward_step">İleri sarma adımı</string>
+    <string name="setting_seek_backward_step">Geri sarma adımı</string>
+    <string name="setting_seek_step_seconds">%1$d sn</string>
+    <string name="setting_subtitle_size">Altyazı boyutu</string>
+    <string name="subtitle_size_small">Küçük</string>
+    <string name="subtitle_size_normal">Normal</string>
+    <string name="subtitle_size_large">Büyük</string>
+    <string name="subtitle_size_extra_large">Çok büyük</string>
+    <string name="settings_remember_track">İçerik başına ses ve altyazıyı hatırla</string>
+    <string name="settings_delete_playlist">Listeyi Sil</string>
+    <string name="playlist_delete_confirm_title">\"%1$s\" silinsin mi?</string>
+    <string name="playlist_delete_confirm_message">Bu işlem listeyi, eşitlenen kanalları ve program rehberi verilerini bu cihazdan kalıcı olarak kaldırır.</string>
+    <string name="playlist_delete_confirm_action">Listeyi Sil</string>
 </resources>

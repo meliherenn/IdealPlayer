@@ -41,6 +41,7 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
@@ -112,6 +113,7 @@ import com.idealplayer.app.ui.components.a2.A2ActionButton
 import com.idealplayer.app.ui.components.a2.A2ActionVariant
 import com.idealplayer.app.ui.components.a2.A2Badge
 import com.idealplayer.app.ui.components.a2.A2BadgeTone
+import com.idealplayer.app.ui.components.a2.A2ConfirmationDialog
 import com.idealplayer.app.ui.components.a2.A2DialogShell
 import com.idealplayer.app.ui.components.a2.A2Dialog
 import com.idealplayer.app.ui.components.a2.A2IconButton
@@ -306,6 +308,7 @@ private fun MobileOnboardingContent(
 ) {
     val dimens = LocalIdealPlayerDimens.current
     var editingPlaylist by remember { mutableStateOf<Playlist?>(null) }
+    var pendingDeletePlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
 
     Box(
         modifier = Modifier
@@ -383,7 +386,7 @@ private fun MobileOnboardingContent(
                                 onEdit = {
                                     viewModel.loadPlaylistForEditing(playlist) { editingPlaylist = it }
                                 },
-                                onDelete = { viewModel.deletePlaylist(playlist) }
+                                onDelete = { pendingDeletePlaylist = playlist }
                             )
                         }
                     }
@@ -426,6 +429,25 @@ private fun MobileOnboardingContent(
                 }
             )
         }
+
+        pendingDeletePlaylist?.let { target ->
+            A2ConfirmationDialog(
+                visible = true,
+                title = stringResource(R.string.playlist_delete_confirm_title, target.name),
+                message = stringResource(R.string.playlist_delete_confirm_message),
+                confirmLabel = stringResource(R.string.playlist_delete_confirm_action),
+                dismissLabel = stringResource(R.string.cancel),
+                destructive = true,
+                icon = Icons.Filled.DeleteForever,
+                requestInitialConfirmFocus = false,
+                requestInitialDismissFocus = true,
+                onConfirm = {
+                    pendingDeletePlaylist = null
+                    viewModel.deletePlaylist(target)
+                },
+                onDismiss = { pendingDeletePlaylist = null }
+            )
+        }
     }
 }
 
@@ -441,6 +463,7 @@ private fun TvOnboardingContent(
         playlistIds.associateWith { FocusRequester() }
     }
     var editingPlaylist by remember { mutableStateOf<Playlist?>(null) }
+    var pendingDeletePlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
     var hasRequestedEntryFocus by remember { mutableStateOf(false) }
     var waitingToRestoreFocus by remember { mutableStateOf(false) }
     var restorePlaylistFocusId by remember { mutableStateOf<Long?>(null) }
@@ -449,6 +472,7 @@ private fun TvOnboardingContent(
     LaunchedEffect(
         state.showAddDialog,
         editingPlaylist?.id,
+        pendingDeletePlaylist?.id,
         state.isSyncing,
         state.isLoading,
         state.pairingCode,
@@ -457,7 +481,11 @@ private fun TvOnboardingContent(
         restorePlaylistFocusId
     ) {
         val modalOrBlockingState =
-            state.showAddDialog || editingPlaylist != null || state.isSyncing || state.pairingCode != null
+            state.showAddDialog ||
+                editingPlaylist != null ||
+                pendingDeletePlaylist != null ||
+                state.isSyncing ||
+                state.pairingCode != null
 
         if (modalOrBlockingState) {
             waitingToRestoreFocus = true
@@ -598,8 +626,8 @@ private fun TvOnboardingContent(
                                 viewModel.loadPlaylistForEditing(playlist) { editingPlaylist = it }
                             },
                             onDelete = {
-                                deletedPlaylistIdAwaitingFocus = playlist.id
-                                viewModel.deletePlaylist(playlist)
+                                restorePlaylistFocusId = playlist.id
+                                pendingDeletePlaylist = playlist
                             }
                         )
                     }
@@ -664,6 +692,27 @@ private fun TvOnboardingContent(
                 onTest = { name, type, url, server, user, pass, onResult ->
                     viewModel.testDraftConnection(name, type, url, server, user, pass, onResult)
                 }
+            )
+        }
+
+        pendingDeletePlaylist?.let { target ->
+            A2ConfirmationDialog(
+                visible = true,
+                title = stringResource(R.string.playlist_delete_confirm_title, target.name),
+                message = stringResource(R.string.playlist_delete_confirm_message),
+                confirmLabel = stringResource(R.string.playlist_delete_confirm_action),
+                dismissLabel = stringResource(R.string.cancel),
+                destructive = true,
+                icon = Icons.Filled.DeleteForever,
+                requestInitialConfirmFocus = false,
+                requestInitialDismissFocus = true,
+                onConfirm = {
+                    restorePlaylistFocusId = null
+                    deletedPlaylistIdAwaitingFocus = target.id
+                    pendingDeletePlaylist = null
+                    viewModel.deletePlaylist(target)
+                },
+                onDismiss = { pendingDeletePlaylist = null }
             )
         }
     }

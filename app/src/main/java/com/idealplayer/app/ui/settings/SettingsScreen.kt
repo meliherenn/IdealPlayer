@@ -4,17 +4,18 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
@@ -154,6 +155,7 @@ private fun SettingsContent(
     var wasCategoryEditorVisible by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
     var showClearHistoryDialog by remember { mutableStateOf(false) }
+    var selectedTvGroup by rememberSaveable { mutableStateOf(TvSettingsGroup.PLAYER) }
     val initialFocusRequester = remember { FocusRequester() }
     val clearHistoryFocusRequester = remember { FocusRequester() }
     val exitPlaylistFocusRequester = remember { FocusRequester() }
@@ -162,6 +164,12 @@ private fun SettingsContent(
     var hasRequestedInitialFocus by remember { mutableStateOf(false) }
     var wasClearHistoryDialogVisible by remember { mutableStateOf(false) }
     var wasExitDialogVisible by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isTv, selectedTvGroup) {
+        if (isTv) {
+            scrollState.scrollTo(0)
+        }
+    }
 
     LaunchedEffect(isTv) {
         if (isTv && !hasRequestedInitialFocus) {
@@ -205,21 +213,35 @@ private fun SettingsContent(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(scrollState)
-            .padding(horizontal = dimens.screenPadding, vertical = dimens.screenPadding)
-    ) {
-        if (!isTv) {
-            Text(stringResource(R.string.nav_settings), style = MaterialTheme.typography.headlineMedium, color = IdealPlayerColors.TextPrimary)
-            Spacer(modifier = Modifier.height(20.dp))
+    val showSection: (TvSettingsGroup) -> Boolean = { group -> !isTv || selectedTvGroup == group }
+
+    Row(modifier = Modifier.fillMaxSize()) {
+        if (isTv) {
+            TvSettingsGroupRail(
+                selectedGroup = selectedTvGroup,
+                initialFocusRequester = initialFocusRequester,
+                onSelectGroup = { selectedTvGroup = it }
+            )
         }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .verticalScroll(scrollState)
+                .padding(horizontal = dimens.screenPadding, vertical = dimens.screenPadding)
+                .then(if (isTv) Modifier.widthIn(max = 920.dp) else Modifier)
+        ) {
+            if (!isTv) {
+                Text(stringResource(R.string.nav_settings), style = MaterialTheme.typography.headlineMedium, color = IdealPlayerColors.TextPrimary)
+                Spacer(modifier = Modifier.height(20.dp))
+            }
 
 
         // ══════════════════════════════════════════════
         // A) PLAYER
         // ══════════════════════════════════════════════
+        if (showSection(TvSettingsGroup.PLAYER)) {
         SettingsSection(
             icon = Icons.Filled.PlayCircle,
             title = stringResource(R.string.settings_player),
@@ -231,7 +253,6 @@ private fun SettingsContent(
                 value = if (settings.playerEngine.uppercase() == "EXOPLAYER") "Media3 (ExoPlayer)" else "VLC Player",
                 options = listOf("Media3 (ExoPlayer)", "VLC Player"),
                 isTv = isTv,
-                focusRequester = if (isTv) initialFocusRequester else null,
                 onSelect = { label ->
                     val engine = if (label.contains("ExoPlayer")) "EXOPLAYER" else "VLC"
                     viewModel.updatePlayerEngine(engine)
@@ -261,6 +282,31 @@ private fun SettingsContent(
                 onSelect = { label ->
                     val speed = label.removeSuffix("x").toFloatOrNull() ?: 1f
                     viewModel.updateDefaultSpeed(speed)
+                }
+            )
+
+            val seekStepOptions = SEEK_STEP_OPTIONS_MS.map { ms ->
+                ms to stringResource(R.string.setting_seek_step_seconds, (ms / 1_000L).toInt())
+            }
+            val currentSeekForward = nearestSeekStepMs(settings.seekForwardMs)
+            SettingsDropdown(
+                label = stringResource(R.string.setting_seek_forward_step),
+                value = seekStepOptions.first { it.first == currentSeekForward }.second,
+                options = seekStepOptions.map { it.second },
+                isTv = isTv,
+                onSelect = { label ->
+                    seekStepOptions.firstOrNull { it.second == label }?.first?.let(viewModel::updateSeekForward)
+                }
+            )
+
+            val currentSeekBackward = nearestSeekStepMs(settings.seekBackwardMs)
+            SettingsDropdown(
+                label = stringResource(R.string.setting_seek_backward_step),
+                value = seekStepOptions.first { it.first == currentSeekBackward }.second,
+                options = seekStepOptions.map { it.second },
+                isTv = isTv,
+                onSelect = { label ->
+                    seekStepOptions.firstOrNull { it.second == label }?.first?.let(viewModel::updateSeekBackward)
                 }
             )
 
@@ -302,12 +348,13 @@ private fun SettingsContent(
                 onClick = { showClearHistoryDialog = true }
             )
         }
-
-        Spacer(modifier = Modifier.height(16.dp))
+        if (!isTv) Spacer(modifier = Modifier.height(16.dp))
+        }
 
         // ══════════════════════════════════════════════
         // B) AUDIO & SUBTITLES
         // ══════════════════════════════════════════════
+        if (showSection(TvSettingsGroup.AUDIO_SUBTITLES)) {
         SettingsSection(
             icon = Icons.Filled.Subtitles,
             title = stringResource(R.string.settings_audio_subtitle),
@@ -320,6 +367,23 @@ private fun SettingsContent(
                 options = subtitleLangs,
                 isTv = isTv,
                 onSelect = { viewModel.updateSubtitleLang(it) }
+            )
+
+            val subtitleSizes = listOf(
+                14 to stringResource(R.string.subtitle_size_small),
+                18 to stringResource(R.string.subtitle_size_normal),
+                24 to stringResource(R.string.subtitle_size_large),
+                30 to stringResource(R.string.subtitle_size_extra_large)
+            )
+            val currentSubtitleSize = nearestSubtitleSize(settings.subtitleSize)
+            SettingsDropdown(
+                label = stringResource(R.string.setting_subtitle_size),
+                value = subtitleSizes.first { it.first == currentSubtitleSize }.second,
+                options = subtitleSizes.map { it.second },
+                isTv = isTv,
+                onSelect = { label ->
+                    subtitleSizes.firstOrNull { it.second == label }?.first?.let(viewModel::updateSubtitleSize)
+                }
             )
 
             val audioLangs = listOf("system", "tr", "en", "de", "fr", "ar")
@@ -337,13 +401,20 @@ private fun SettingsContent(
                 isTv = isTv,
                 onCheckedChange = { viewModel.updateAutoEnableSubtitles(it) }
             )
+            SettingsSwitch(
+                label = stringResource(R.string.settings_remember_track),
+                checked = settings.rememberTrackPerContent,
+                isTv = isTv,
+                onCheckedChange = { viewModel.updateRememberTrack(it) }
+            )
         }
-
-        Spacer(modifier = Modifier.height(16.dp))
+        if (!isTv) Spacer(modifier = Modifier.height(16.dp))
+        }
 
         // ══════════════════════════════════════════════
         // C) VIDEO QUALITY
         // ══════════════════════════════════════════════
+        if (showSection(TvSettingsGroup.VIDEO_QUALITY)) {
         SettingsSection(
             icon = Icons.Filled.HighQuality,
             title = stringResource(R.string.settings_video_quality),
@@ -398,12 +469,13 @@ private fun SettingsContent(
                 onCheckedChange = { viewModel.updateAutoPlayerFallback(it) }
             )
         }
-
-        Spacer(modifier = Modifier.height(16.dp))
+        if (!isTv) Spacer(modifier = Modifier.height(16.dp))
+        }
 
         // ══════════════════════════════════════════════
         // D) LIVE TV
         // ══════════════════════════════════════════════
+        if (showSection(TvSettingsGroup.LIVE_TV)) {
         SettingsSection(
             icon = Icons.Filled.LiveTv,
             title = stringResource(R.string.settings_live_tv),
@@ -487,12 +559,13 @@ private fun SettingsContent(
                 onCheckedChange = { viewModel.updateStartFullscreen(it) }
             )
         }
-
-        Spacer(modifier = Modifier.height(16.dp))
+        if (!isTv) Spacer(modifier = Modifier.height(16.dp))
+        }
 
         // ══════════════════════════════════════════════
         // CATEGORIES (hide / reorder)
         // ══════════════════════════════════════════════
+        if (showSection(TvSettingsGroup.CATEGORIES)) {
         SettingsSection(
             icon = Icons.Filled.Category,
             title = stringResource(R.string.settings_categories_title),
@@ -512,12 +585,13 @@ private fun SettingsContent(
                 onClick = { viewModel.openCategoryEditor() }
             )
         }
-
-        Spacer(modifier = Modifier.height(16.dp))
+        if (!isTv) Spacer(modifier = Modifier.height(16.dp))
+        }
 
         // ══════════════════════════════════════════════
         // E) PARENTAL CONTROL
         // ══════════════════════════════════════════════
+        if (showSection(TvSettingsGroup.PARENTAL)) {
         SettingsSection(
             icon = Icons.Filled.FamilyRestroom,
             title = stringResource(R.string.settings_parental_control),
@@ -527,12 +601,13 @@ private fun SettingsContent(
                 isTv = isTv
             )
         }
-
-        Spacer(modifier = Modifier.height(16.dp))
+        if (!isTv) Spacer(modifier = Modifier.height(16.dp))
+        }
 
         // ══════════════════════════════════════════════
         // F) PLAYLIST / ACCOUNT
         // ══════════════════════════════════════════════
+        if (showSection(TvSettingsGroup.PLAYLIST_ACCOUNT)) {
         SettingsSection(
             icon = Icons.AutoMirrored.Filled.PlaylistPlay,
             title = stringResource(R.string.settings_playlist_account),
@@ -617,20 +692,21 @@ private fun SettingsContent(
             Spacer(modifier = Modifier.height(8.dp))
 
             SettingsActionButton(
-                icon = Icons.AutoMirrored.Filled.Logout,
-                label = stringResource(R.string.nav_exit_playlist),
+                icon = Icons.Filled.Delete,
+                label = stringResource(R.string.settings_delete_playlist),
                 isDanger = true,
                 isTv = isTv,
                 focusRequester = if (isTv) exitPlaylistFocusRequester else null,
                 onClick = { showExitDialog = true }
             )
         }
-
-        Spacer(modifier = Modifier.height(16.dp))
+        if (!isTv) Spacer(modifier = Modifier.height(16.dp))
+        }
 
         // ══════════════════════════════════════════════
-        // F) APP / GENERAL
+        // G) APP / GENERAL
         // ══════════════════════════════════════════════
+        if (showSection(TvSettingsGroup.GENERAL)) {
         SettingsSection(
             icon = Icons.Filled.Info,
             title = stringResource(R.string.settings_app_general),
@@ -671,18 +747,20 @@ private fun SettingsContent(
                 style = MaterialTheme.typography.bodySmall, color = IdealPlayerColors.TextTertiary,
                 modifier = Modifier.padding(top = 2.dp))
         }
+        }
 
         Spacer(modifier = Modifier.height(32.dp))
+        }
     }
 
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-    // Exit playlist confirm dialog
+    // Delete playlist confirm dialog
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     SettingsConfirmationDialog(
         visible = showExitDialog,
-        title = stringResource(R.string.nav_exit_playlist),
+        title = stringResource(R.string.settings_delete_playlist),
         message = stringResource(R.string.settings_exit_playlist_confirm_message),
-        confirmLabel = stringResource(R.string.confirm),
+        confirmLabel = stringResource(R.string.settings_delete_playlist),
         dismissLabel = stringResource(R.string.cancel),
         dismissFocusRequester = exitDialogCancelFocusRequester,
         onDismiss = { showExitDialog = false },
@@ -735,6 +813,47 @@ private fun SettingsContent(
             progress = catalogRefresh.progress,
             onCancel = viewModel::cancelCatalogRefresh
         )
+    }
+}
+
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+// TV settings group rail
+// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+@Composable
+@OptIn(ExperimentalComposeUiApi::class)
+private fun TvSettingsGroupRail(
+    selectedGroup: TvSettingsGroup,
+    initialFocusRequester: FocusRequester,
+    onSelectGroup: (TvSettingsGroup) -> Unit
+) {
+    val groups = remember { TvSettingsGroup.entries }
+    TvCategoryPanel {
+        items(groups.size, key = { index -> groups[index].name }) { index ->
+            val group = groups[index]
+            val title = when (group) {
+                TvSettingsGroup.PLAYER -> stringResource(R.string.settings_player)
+                TvSettingsGroup.AUDIO_SUBTITLES -> stringResource(R.string.settings_audio_subtitle)
+                TvSettingsGroup.VIDEO_QUALITY -> stringResource(R.string.settings_video_quality)
+                TvSettingsGroup.LIVE_TV -> stringResource(R.string.settings_live_tv)
+                TvSettingsGroup.CATEGORIES -> stringResource(R.string.settings_categories_title)
+                TvSettingsGroup.PARENTAL -> stringResource(R.string.settings_parental_control)
+                TvSettingsGroup.PLAYLIST_ACCOUNT -> stringResource(R.string.settings_playlist_account)
+                TvSettingsGroup.GENERAL -> stringResource(R.string.settings_app_general)
+            }
+            TvRailCategoryItem(
+                name = title,
+                isSelected = selectedGroup == group,
+                modifier = Modifier
+                    .then(if (index == 0) Modifier.focusRequester(initialFocusRequester) else Modifier)
+                    .focusProperties {
+                        if (index == 0) up = FocusRequester.Cancel
+                        if (index == groups.lastIndex) down = FocusRequester.Cancel
+                    }
+                    .onFocusChanged { if (it.isFocused && selectedGroup != group) onSelectGroup(group) },
+                onClick = { onSelectGroup(group) }
+            )
+        }
     }
 }
 
@@ -820,14 +939,7 @@ private fun SettingsDropdown(
                         scaleY = scale
                     }
                     .then(if (isTv) Modifier.focusRequester(triggerFocusRequester) else Modifier)
-                    .onFocusChanged { isFocused = it.isFocused }
-                    .then(
-                        if (isTv && isFocused) {
-                            Modifier.shadow(14.dp, A2Shape.medium, spotColor = IdealPlayerColors.FocusGlow)
-                        } else {
-                            Modifier
-                        }
-                    ),
+                    .onFocusChanged { isFocused = it.isFocused },
                 border = BorderStroke(
                     width = if (isFocused) dimens.focusBorderWidth else if (expanded) 2.dp else 1.dp,
                     color = when {
