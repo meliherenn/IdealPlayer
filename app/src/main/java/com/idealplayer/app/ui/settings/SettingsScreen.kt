@@ -228,6 +228,7 @@ private fun SettingsContent(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
+                .then(if (!isTv) Modifier.statusBarsPadding().navigationBarsPadding() else Modifier)
                 .verticalScroll(scrollState)
                 .padding(horizontal = dimens.screenPadding, vertical = dimens.screenPadding)
                 .then(if (isTv) Modifier.widthIn(max = 920.dp) else Modifier)

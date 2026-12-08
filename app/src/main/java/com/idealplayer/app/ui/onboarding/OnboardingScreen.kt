@@ -320,6 +320,7 @@ private fun MobileOnboardingContent(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .safeDrawingPadding()
                 .padding(dimens.screenPadding),
             horizontalAlignment = Alignment.Start
         ) {
