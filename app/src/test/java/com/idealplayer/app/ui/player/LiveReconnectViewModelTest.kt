@@ -109,8 +109,17 @@ class LiveReconnectViewModelTest {
         Dispatchers.resetMain()
     }
 
+    private fun viewModelTest(block: suspend TestScope.() -> Unit) = runTest(dispatcher) {
+        try {
+            block()
+        } finally {
+            store.clear()
+            runCurrent()
+        }
+    }
+
     @Test
-    fun `confirmed live ENDED silently reconnects three times then escalates on fourth`() = runTest(dispatcher) {
+    fun `confirmed live ENDED silently reconnects three times then escalates on fourth`() = viewModelTest {
         viewModel.init("https://example.test/live/u/p/7.ts", "News HD", 0L, 7L, "LIVE", "")
         advanceTimeBy(1_000L)
         runCurrent()
@@ -152,7 +161,7 @@ class LiveReconnectViewModelTest {
     }
 
     @Test
-    fun `confirmed live ERROR escalates to retry manager`() = runTest(dispatcher) {
+    fun `confirmed live ERROR escalates to retry manager`() = viewModelTest {
         viewModel.init("https://example.test/live/u/p/7.ts", "News HD", 0L, 7L, "LIVE", "")
         advanceTimeBy(1_000L)
         runCurrent()
@@ -173,7 +182,7 @@ class LiveReconnectViewModelTest {
     }
 
     @Test
-    fun `VOD movie ENDED does not trigger silent reconnect or retry`() = runTest(dispatcher) {
+    fun `VOD movie ENDED does not trigger silent reconnect or retry`() = viewModelTest {
         viewModel.init("https://example.test/movie.mp4", "Sample Movie", 0L, 22L, "MOVIE", "")
         advanceTimeBy(500L)
         runCurrent()
@@ -199,7 +208,7 @@ class LiveReconnectViewModelTest {
     }
 
     @Test
-    fun `manual retryCurrent cancels automatic retry manager before replaying`() = runTest(dispatcher) {
+    fun `manual retryCurrent cancels automatic retry manager before replaying`() = viewModelTest {
         viewModel.init("https://example.test/live/u/p/7.ts", "News HD", 0L, 7L, "LIVE", "")
         advanceTimeBy(1_000L)
         runCurrent()
@@ -217,7 +226,7 @@ class LiveReconnectViewModelTest {
     }
 
     @Test
-    fun `confirmed live uninterrupted buffering over 8s triggers reconnect while recovery before 8s does not`() = runTest(dispatcher) {
+    fun `confirmed live uninterrupted buffering over 8s triggers reconnect while recovery before 8s does not`() = viewModelTest {
         viewModel.init("https://example.test/live/u/p/7.ts", "News HD", 0L, 7L, "LIVE", "")
         advanceTimeBy(1_000L)
         runCurrent()
@@ -270,7 +279,7 @@ class LiveReconnectViewModelTest {
     }
 
     @Test
-    fun `VOD buffering over 8s does not trigger live stall reconnect`() = runTest(dispatcher) {
+    fun `VOD buffering over 8s does not trigger live stall reconnect`() = viewModelTest {
         viewModel.init("https://example.test/movie.mp4", "Sample Movie", 0L, 22L, "MOVIE", "")
         advanceTimeBy(500L)
         runCurrent()

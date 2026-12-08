@@ -178,6 +178,7 @@ class StreamRetryManagerTest {
             assertThat(exhaustedType).isNull()
         } finally {
             manager.release()
+            runCurrent()
         }
     }
 
@@ -215,6 +216,7 @@ class StreamRetryManagerTest {
             assertThat(manager.state.value.isRetrying).isFalse()
         } finally {
             manager.release()
+            runCurrent()
         }
     }
 
@@ -250,6 +252,7 @@ class StreamRetryManagerTest {
             assertThat(manager.state.value.isRetrying).isFalse()
         } finally {
             manager.release()
+            runCurrent()
         }
     }
 
