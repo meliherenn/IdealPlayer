@@ -22,10 +22,10 @@ for pattern in "${forbidden_patterns[@]}"; do
   fi
 done
 
-if locations="$(rg -n 'console\.(error|warn|log|debug)\([^;]*(,\s*(e|error|exception|payload|body)\s*\)|JSON\.stringify\((payload|body))' \
-    web/remote-setup/app.js supabase/functions/idealplayer-remote-setup/index.ts | cut -d: -f1,2)"; then
+if locations="$(rg -n 'console\.(error|warn|log|debug)\([^;]*(,\s*(e|error|exception|payload|body|envelope|claim|key|secret)\s*\)|JSON\.stringify\((payload|body|envelope))' \
+    web/remote-setup/app.js web/remote-setup/crypto.js netlify/lib/pairing-core.mjs netlify/lib/blobs-store.mjs netlify/functions/pairings.mjs netlify/functions/purge-pairings.mjs | cut -d: -f1,2)"; then
   printf '%s\n' "$locations"
-  echo "Companion/edge diagnostics must not log raw errors or credential payloads" >&2
+  echo "Companion/Netlify diagnostics must not log raw errors, keys, claims, or credential payloads" >&2
   exit 1
 fi
 

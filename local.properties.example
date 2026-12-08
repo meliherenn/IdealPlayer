@@ -7,10 +7,11 @@ sdk.dir=/path/to/your/Android/Sdk
 # Get your free API key from: https://www.themoviedb.org/settings/api
 TMDB_API_KEY=your_tmdb_api_key_here
 
-# Future Connected IdealPlayer QR setup destinations. The current source keeps this flow closed;
-# these values alone cannot enable it. Supabase deployment guide: docs/connected-idealplayer-supabase.md
-REMOTE_SETUP_API_BASE_URL=https://<project-ref>.supabase.co/functions/v1/idealplayer-remote-setup
-REMOTE_SETUP_WEB_BASE_URL=https://setup.example.com
+# Optional Connected IdealPlayer v2 URL overrides. Defaults to https://idealplayer.netlify.app.
+# Enabled in debug builds; pass -PconnectedSetupV2Verified=true for verified release builds.
+# Guide: docs/connected-setup-netlify.md
+# REMOTE_SETUP_API_BASE_URL=https://idealplayer.netlify.app
+# REMOTE_SETUP_WEB_BASE_URL=https://idealplayer.netlify.app
 
 # Optional release signing configuration. Never commit the real values.
 IDEALPLAYER_RELEASE_STORE_FILE=keystores/idealplayer-release.jks

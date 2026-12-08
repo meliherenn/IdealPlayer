@@ -25,18 +25,21 @@ Connected IdealPlayer sınırlarını ekler.
   yazılır. Atomik `.partial` yazımı, canonical-path sahiplik kontrolü, boyut sınırı ve son referans
   silme uygulanır; SAF/legacy kullanıcı yollarına dokunulmaz. Aynı görünen iki import birbirinin
   kaynağını değiştiremez.
-- Companion web sayfasında API hedefi query string'den kaldırılmıştır ve insecure/userinfo URL'ler
-  reddedilir. Edge Function v1, owner claim/ACK ve bağımsız expiry purge doğrulanıp dağıtılana kadar
-  her veri rotasında 503 döndürür; yanıt cache'lenmez ve payload içermez. `REMOTE_SETUP_ENABLED`
-  sabit olarak `false` bırakılmıştır. Bu turda dış backend dağıtımı yapılmamıştır.
+- Connected IdealPlayer v2, Netlify Functions + strong-consistency Netlify Blobs üzerinde uçtan
+  uca şifreli (ECDH P-256 + HKDF-SHA256 + gzip + AES-256-GCM) protokolle yeniden uygulanmıştır.
+  Companion web sayfası same-origin `/api/v2/...` uçlarını kullanır, query string'den API hedefi
+  kabul etmez, insecure/userinfo URL'leri reddeder, QR `#k=` anahtarını sunucu `/key` yanıtıyla
+  karşılaştırır ve elle kod girişinde 6 karakterli parmak izi onayı zorunlu kılar. TV tarafı
+  32 baytlık `claimSecret` ile poll/DELETE yapar, kaydetmeden önce yalnızca ad/tür/sunucu host
+  bilgisini gösteren onay diyaloğu açar ve 15 dakikalık zamanlanmış purge işlevi süresi dolan
+  kayıtları temizler. Release build'lerinde özellik varsayılan olarak kapalıdır ve yalnızca canlı
+  dağıtım doğrulandıktan sonra `-PconnectedSetupV2Verified=true` ile açılır.
 
 ## Kanıt komutları
 
 ```sh
 python3 -m unittest discover -s scripts/tests -v
-node --test web/remote-setup/tests/security.test.cjs
-deno test --allow-env=CONNECTED_IDEALPLAYER_ALLOWED_ORIGINS \
-  supabase/functions/idealplayer-remote-setup/index_test.ts
+npm ci && npm test
 ./gradlew testDebugUnitTest --rerun-tasks --max-workers=2 --no-parallel --console=plain
 ./gradlew lintDebug --rerun-tasks --max-workers=2 --no-parallel --console=plain
 ./gradlew assembleDebug --rerun-tasks --max-workers=2 --no-parallel --console=plain
@@ -70,6 +73,9 @@ migration'ı ve mevcut favori/ilerleme kimliklerinin korunmasını kapsar.
 
 ## Açık dağıtım önkoşulu (uzaktan kurulum)
 
-Uzaktan kurulumun açılması için authenticated owner claim, tek kullanımlık retrieval ACK, sabit
-origin CORS, rate limit ve bağımsız zamanlanmış purge uygulanıp gerçek production deployment ile
-kanıtlanmalıdır. Bu koşullar sağlanmadan Android veya companion tarafındaki sabit kapatma kaldırılmaz.
+Connected IdealPlayer v2, uçtan uca şifreleme (ECDH P-256 + HKDF-SHA256 + AES-256-GCM),
+owner-authenticated `claimSecret` + `DELETE` ACK, same-origin Netlify dağıtımı, `config.rateLimit`,
+on-TV onay diyaloğu ve 15 dakikalık zamanlanmış purge işleviyle uygulanmıştır (bkz.
+`docs/connected-setup-netlify.md`). Debug build'lerinde test için etkindir; release dağıtımında
+ise yalnızca canlı Netlify dağıtımı duman testleriyle doğrulandıktan sonra
+`-PconnectedSetupV2Verified=true` Gradle parametresiyle açılır.
