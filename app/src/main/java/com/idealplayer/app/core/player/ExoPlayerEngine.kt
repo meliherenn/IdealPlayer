@@ -106,6 +106,9 @@ class ExoPlayerEngine @Inject constructor(
     private var surfaceBinding: SurfaceBinding? = null
     private var surfaceBindingGeneration = 0L
     private var pendingPlaybackRequest: PendingPlaybackRequest? = null
+    // The last Media3 error already reported through onPlayerError; a different non-null
+    // playerError seen while publishing state has not been delivered to the listener yet.
+    private var lastDeliveredPlayerError: PlaybackException? = null
     private var currentProfile: PlaybackProfile? = null
     private var activeRequestId = 0L
     private var playbackGeneration = 0L
@@ -838,6 +841,7 @@ class ExoPlayerEngine @Inject constructor(
 
             override fun onPlayerError(error: PlaybackException) {
                 if (player !== exoPlayer || playbackGeneration != generation) return
+                lastDeliveredPlayerError = error
                 val nowMs = android.os.SystemClock.elapsedRealtime()
                 if (shouldRecoverBehindLiveWindow(
                         errorCode = error.errorCode,
@@ -1401,10 +1405,13 @@ class ExoPlayerEngine @Inject constructor(
 
         // Media3 moves to IDLE after onPlayerError and sends more state callbacks in the same batch.
         // Keep the failure visible to PlayerManager/UI until prepare/stop clears playerError.
-        // Media3 may publish the IDLE/ERROR transition before onPlayerError runs; classify the
-        // player's own error here so fallback and profile decisions never see an untyped failure.
+        // Media3 may publish the IDLE/ERROR transition before onPlayerError runs; classify that
+        // undelivered error here so fallback and profile decisions never see an untyped failure.
+        // An error onPlayerError already handled is left alone: a new request clears its state.
         val playerError = exoPlayer.playerError
-        val untypedPlayerError = playerError?.takeIf { unsupportedTrackError == null && _state.value.failure == null }
+        val untypedPlayerError = playerError?.takeIf {
+            it !== lastDeliveredPlayerError && unsupportedTrackError == null && _state.value.failure == null
+        }
         val classifiedPlayerError = untypedPlayerError?.let(::classifyMedia3Error)
         val playbackState = if (playerError != null || unsupportedTrackError != null) PlaybackState.ERROR else when (exoPlayer.playbackState) {
             Player.STATE_IDLE -> PlaybackState.IDLE
