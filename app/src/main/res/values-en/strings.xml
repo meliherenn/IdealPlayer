@@ -393,4 +393,7 @@
     <string name="live_group_recent">Recently watched</string>
     <string name="player_last_channel">Last channel</string>
     <string name="player_last_channel_description">Return to last watched channel</string>
+    <string name="epg_no_description">No programme description available.</string>
+    <string name="epg_action_catchup_hint">Press OK to watch catch-up</string>
+    <string name="epg_program_upcoming">Upcoming</string>
 </resources>

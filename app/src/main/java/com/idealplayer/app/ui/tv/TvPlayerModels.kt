@@ -312,6 +312,25 @@ internal fun resolveChannelByRemoteNumber(
 internal fun formatChannelLabelWithNumber(channel: com.idealplayer.app.core.model.Channel): String =
     channel.channelNumber?.takeIf { it > 0 }?.let { "$it · ${channel.name}" } ?: channel.name
 
+internal enum class TvEpgProgramAction {
+    PLAY_CATCHUP,
+    RETURN_LIVE,
+    SHOW_DETAILS
+}
+
+internal fun resolveTvEpgProgramAction(
+    program: com.idealplayer.app.data.parser.EpgProgram,
+    nowMs: Long,
+    supportsCatchup: Boolean,
+    isCurrentlyInCatchup: Boolean
+): TvEpgProgramAction = when {
+    program.startTime > 0L && program.endTime > program.startTime && program.endTime <= nowMs && supportsCatchup ->
+        TvEpgProgramAction.PLAY_CATCHUP
+    program.startTime <= nowMs && program.endTime > nowMs && isCurrentlyInCatchup ->
+        TvEpgProgramAction.RETURN_LIVE
+    else -> TvEpgProgramAction.SHOW_DETAILS
+}
+
 /**
  * Lazy layouts need unique, stable keys. IPTV metadata can contain duplicate labels, so callers
  * provide a semantic id and duplicate ids are disambiguated deterministically.

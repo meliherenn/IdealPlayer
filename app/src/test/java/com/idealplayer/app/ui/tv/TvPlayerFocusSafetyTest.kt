@@ -419,4 +419,23 @@ class TvPlayerFocusSafetyTest {
         assertThat(formatChannelLabelWithNumber(numbered[0])).isEqualTo("10 · Alpha")
         assertThat(formatChannelLabelWithNumber(numbered[2])).isEqualTo("Gamma")
     }
+
+    @Test
+    fun `epg panel resolves past catchup, live return, and future details actions`() {
+        val now = 10_000L
+        val past = com.idealplayer.app.data.parser.EpgProgram("ch", "Past", startTime = 2_000L, endTime = 8_000L)
+        val current = com.idealplayer.app.data.parser.EpgProgram("ch", "Now", startTime = 8_000L, endTime = 12_000L)
+        val future = com.idealplayer.app.data.parser.EpgProgram("ch", "Later", startTime = 12_000L, endTime = 16_000L)
+
+        assertThat(resolveTvEpgProgramAction(past, now, supportsCatchup = true, isCurrentlyInCatchup = false))
+            .isEqualTo(TvEpgProgramAction.PLAY_CATCHUP)
+        assertThat(resolveTvEpgProgramAction(past, now, supportsCatchup = false, isCurrentlyInCatchup = false))
+            .isEqualTo(TvEpgProgramAction.SHOW_DETAILS)
+        assertThat(resolveTvEpgProgramAction(current, now, supportsCatchup = true, isCurrentlyInCatchup = true))
+            .isEqualTo(TvEpgProgramAction.RETURN_LIVE)
+        assertThat(resolveTvEpgProgramAction(current, now, supportsCatchup = true, isCurrentlyInCatchup = false))
+            .isEqualTo(TvEpgProgramAction.SHOW_DETAILS)
+        assertThat(resolveTvEpgProgramAction(future, now, supportsCatchup = true, isCurrentlyInCatchup = false))
+            .isEqualTo(TvEpgProgramAction.SHOW_DETAILS)
+    }
 }

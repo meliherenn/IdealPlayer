@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.idealplayer.app.BuildConfig
+import com.idealplayer.app.core.catchup.supportsCatchupFor
 import com.idealplayer.app.core.common.SensitiveLog
 import com.idealplayer.app.core.common.rethrowIfCancellation
 import com.idealplayer.app.core.datastore.AppSettings
@@ -89,7 +90,8 @@ data class PlayerSessionState(
     val availableChannels: List<Channel> = emptyList(),
     val liveGroups: List<String> = emptyList(),
     val liveGroup: String = "",
-    val isCatchup: Boolean = false
+    val isCatchup: Boolean = false,
+    val supportsCatchup: Boolean = false
 )
 
 data class LiveChannelSwitchState(
@@ -214,6 +216,8 @@ class PlayerViewModel @Inject constructor(
         val UNAVAILABLE_HTTP_STATUSES = setOf(403, 404, 406, 410, 429, 503)
         private const val LIVE_WARMUP_EXTENSION_MS = 2_500L
         private const val CHANNEL_LIST_EPG_REUSE_MS = 30_000L
+        private const val PLAYER_EPG_PAST_WINDOW_MS = 12L * 60L * 60L * 1000L
+        private const val PLAYER_EPG_FUTURE_WINDOW_MS = 24L * 60L * 60L * 1000L
         private const val LIVE_WARMUP_MIN_PROGRESS_MS = 2_000L
         private const val LIVE_WARMUP_MIN_BUFFER_AHEAD_MS = 500L
         private const val LIVE_PRIMARY_CANDIDATE_TIMEOUT_MS = 6_000L
@@ -586,8 +590,35 @@ class PlayerViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            _currentChannelEpgPrograms.value = epgRepository.getProgramsForChannel(channel)
+            val nowMs = System.currentTimeMillis()
+            val windowPrograms = epgRepository.getGuideProgramsForChannels(
+                channels = listOf(channel),
+                windowStart = nowMs - PLAYER_EPG_PAST_WINDOW_MS,
+                windowEnd = nowMs + PLAYER_EPG_FUTURE_WINDOW_MS
+            )[channel.id].orEmpty()
+            _currentChannelEpgPrograms.value = windowPrograms.ifEmpty {
+                epgRepository.getProgramsForChannel(channel, nowMs)
+            }
         }
+    }
+
+    fun playCatchupProgram(program: com.idealplayer.app.data.parser.EpgProgram): Boolean {
+        val channel = session.value.currentChannel ?: return false
+        if (!session.value.supportsCatchup) return false
+        val nowMs = System.currentTimeMillis()
+        if (program.endTime > nowMs) return false
+        val window = runCatching { CatchupWindow(program.startTime, program.endTime) }.getOrNull() ?: return false
+        init(
+            url = "",
+            title = "",
+            startPos = 0L,
+            contentId = channel.id,
+            contentType = ContentType.LIVE.name,
+            groupContext = currentGroupContext.ifBlank { channel.groupTitle },
+            catchupStart = window.startTimeMs,
+            catchupEnd = window.endTimeMs
+        )
+        return true
     }
 
     // The channel panel used to query "now playing" EPG for the same (up to 1000+) channels two
@@ -1833,7 +1864,8 @@ class PlayerViewModel @Inject constructor(
                         lastWatchedChannel = channelRecall.recallTarget(),
                         availableChannels = primaryChannels,
                         liveGroups = liveGroups,
-                        liveGroup = groupContext
+                        liveGroup = groupContext,
+                        supportsCatchup = currentChannel?.supportsCatchupFor(playlist?.type) == true
                     )
                 }
 

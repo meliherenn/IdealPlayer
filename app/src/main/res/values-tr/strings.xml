@@ -393,4 +393,7 @@
     <string name="live_group_recent">Son izlenenler</string>
     <string name="player_last_channel">Son kanal</string>
     <string name="player_last_channel_description">Önceki izlenen kanala dön</string>
+    <string name="epg_no_description">Program açıklaması yok.</string>
+    <string name="epg_action_catchup_hint">Geri izlemek için OK\'a basın</string>
+    <string name="epg_program_upcoming">Gelecek yayın</string>
 </resources>

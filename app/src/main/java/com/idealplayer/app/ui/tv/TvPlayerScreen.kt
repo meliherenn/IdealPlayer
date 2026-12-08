@@ -1378,6 +1378,8 @@ fun TvPlayerScreen(
                 currentChannelEpgPrograms = currentChannelEpgPrograms.ifEmpty {
                     listOfNotNull(currentEpgProgram, nextEpgProgram)
                 },
+                channelSupportsCatchup = session.supportsCatchup,
+                isCatchupPlayback = session.isCatchup,
                 seasonEpisodes = session.seasonEpisodes,
                 currentEpisodeId = session.currentEpisode?.id ?: contentId,
                 seriesTitle = session.series?.name ?: displayTitle,
@@ -1500,6 +1502,17 @@ fun TvPlayerScreen(
                         diagnosticsCopiedMessage,
                         Toast.LENGTH_SHORT
                     ).show()
+                },
+                onPlayCatchupProgram = { program ->
+                    if (viewModel.playCatchupProgram(program)) {
+                        hideOverlay()
+                    }
+                },
+                onReturnToLive = {
+                    session.currentChannel?.let { channel ->
+                        viewModel.playChannel(channel)
+                        hideOverlay()
+                    }
                 }
             )
         }
