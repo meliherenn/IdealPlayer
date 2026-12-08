@@ -2,6 +2,7 @@ package com.idealplayer.app.core.database
 
 import androidx.sqlite.db.SimpleSQLiteQuery
 import androidx.sqlite.db.SupportSQLiteQuery
+import com.idealplayer.app.core.common.StringUtils
 
 internal enum class CatalogTable(val sqlName: String, val categoryColumn: String) {
     CHANNELS("channels", "groupTitle"), MOVIES("movies", "categoryName"), SERIES("series", "categoryName")
@@ -37,8 +38,16 @@ internal fun catalogQuery(
             }})"
     }
     if (query.isNotBlank()) {
-        conditions += "name LIKE ? ESCAPE '\\'"
-        args += "%${query.trim().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")}%"
+        val rawPattern = "%${escapeSqlLike(query.trim())}%"
+        val foldedKey = StringUtils.searchKey(query)
+        if (foldedKey.isNotEmpty()) {
+            conditions += "(searchKey LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\')"
+            args += "%${escapeSqlLike(foldedKey)}%"
+            args += rawPattern
+        } else {
+            conditions += "name LIKE ? ESCAPE '\\'"
+            args += rawPattern
+        }
     }
     val titleOrder = "TRIM(name) COLLATE LOCALIZED ASC, id ASC"
     val order = when {
@@ -64,3 +73,6 @@ internal fun catalogQuery(
         args.toTypedArray()
     )
 }
+
+private fun escapeSqlLike(value: String): String =
+    value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
