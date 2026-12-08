@@ -237,7 +237,7 @@ class ExoPlayerEngine @Inject constructor(
             // publish an empty Tracks snapshot for the previous item; that callback must never
             // be followed by another playWhenReady=false assignment that pauses the new item.
             exoPlayer.playWhenReady = false
-            exoPlayer.setMediaSource(buildMediaSource(mediaItem, source))
+            exoPlayer.setMediaSource(buildMediaSource(mediaItem, source, profile))
             exoPlayer.volume = 1f
             exoPlayer.prepare()
 
@@ -759,7 +759,10 @@ class ExoPlayerEngine @Inject constructor(
             .setRenderersFactory(renderersFactory)
             .setTrackSelector(selector)
             .setLoadControl(buildLoadControl(profile))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(dataSourceFactory)
+                    .setLoadErrorHandlingPolicy(IptvLoadErrorHandlingPolicy(profile == PlaybackProfile.LIVE))
+            )
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -1070,11 +1073,18 @@ class ExoPlayerEngine @Inject constructor(
             .build()
     }
 
-    private fun buildMediaSource(mediaItem: MediaItem, source: PlaybackSource): MediaSource {
+    private fun buildMediaSource(
+        mediaItem: MediaItem,
+        source: PlaybackSource,
+        profile: PlaybackProfile
+    ): MediaSource {
         val dataSourceFactory = buildDataSourceFactory(source)
+        val loadErrorPolicy = IptvLoadErrorHandlingPolicy(profile == PlaybackProfile.LIVE)
         val subtitleConfigs = mediaItem.localConfiguration?.subtitleConfigurations.orEmpty()
         if (subtitleConfigs.isEmpty()) {
-            return DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
+            return DefaultMediaSourceFactory(dataSourceFactory)
+                .setLoadErrorHandlingPolicy(loadErrorPolicy)
+                .createMediaSource(mediaItem)
         }
 
         // Attach external subtitles via SingleSampleMediaSource with a non-fatal load policy
@@ -1083,7 +1093,9 @@ class ExoPlayerEngine @Inject constructor(
         val primaryItem = mediaItem.buildUpon()
             .setSubtitleConfigurations(emptyList())
             .build()
-        val primarySource = DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(primaryItem)
+        val primarySource = DefaultMediaSourceFactory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(loadErrorPolicy)
+            .createMediaSource(primaryItem)
         val subtitleDataSourceFactory = buildSubtitleDataSourceFactory(source)
         val subtitleSources = subtitleConfigs.map { subConfig ->
             SingleSampleMediaSource.Factory(subtitleDataSourceFactory)
@@ -1369,7 +1381,7 @@ class ExoPlayerEngine @Inject constructor(
                     resetPlaybackAttemptState()
                     pendingPlaybackRequest = PendingPlaybackRequest(replayProfile, resumePos)
                     rebuiltPlayer.playWhenReady = false
-                    rebuiltPlayer.setMediaSource(buildMediaSource(mediaItem, source))
+                    rebuiltPlayer.setMediaSource(buildMediaSource(mediaItem, source, replayProfile))
                     rebuiltPlayer.volume = 1f
                     rebuiltPlayer.prepare()
                     if (resumePos > 0L) rebuiltPlayer.seekTo(resumePos)
