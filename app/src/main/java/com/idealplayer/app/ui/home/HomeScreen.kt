@@ -85,6 +85,9 @@ fun HomeScreen(
             onToggle = {},
             onNavigate = onNavigate
         ) {
+            if (com.idealplayer.app.BuildConfig.COMPOSITION_METRICS_ENABLED) {
+                HomeFocusMetricsObserver(viewModel.focusedContent)
+            }
             TvHomeContent(
                 state = state,
                 isLoading = state.isLoading,
@@ -109,6 +112,12 @@ fun HomeScreen(
     }
 }
 
+@Composable
+private fun HomeFocusMetricsObserver(focusedContent: kotlinx.coroutines.flow.StateFlow<Any?>) {
+    val current by focusedContent.collectAsStateWithLifecycle()
+    SideEffect { HomeFocusMetrics.applied(current) }
+}
+
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // TV Home — rail-based landscape layout
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -123,9 +132,6 @@ private fun TvHomeContent(
     onMoviePosterError: (Long) -> Unit,
     onFocusChange: (Any?) -> Unit
 ) {
-    if (com.idealplayer.app.BuildConfig.COMPOSITION_METRICS_ENABLED) {
-        SideEffect { HomeFocusMetrics.applied(state.selectedContent) }
-    }
     val dimens = LocalIdealPlayerDimens.current
     val latestMovies = remember(state.latestMovies, state.allMovies) {
         state.latestMovies

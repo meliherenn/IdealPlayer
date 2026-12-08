@@ -314,6 +314,33 @@ fun buildHomeLayout(
     )
 }
 
+fun HomeState.toSectionsInput(): HomeSectionsInput = HomeSectionsInput(
+    playlist = playlist,
+    continueWatching = continueWatching,
+    favoriteChannels = favoriteChannels,
+    recentChannels = recentChannels,
+    channelGroups = channelGroups,
+    nowPlaying = nowPlaying,
+    latestMovies = latestMovies,
+    allMovies = allMovies,
+    latestSeries = latestSeries,
+    allSeries = allSeries,
+    favoriteMovies = favoriteMovies,
+    favoriteSeries = favoriteSeries
+)
+
+fun buildHomeLayout(
+    state: HomeState,
+    maxRailItems: Int = 18,
+    maxChannelItems: Int = 16,
+    maxChannelGroups: Int = 12
+): HomeLayout = buildHomeLayout(
+    input = state.toSectionsInput(),
+    maxRailItems = maxRailItems,
+    maxChannelItems = maxChannelItems,
+    maxChannelGroups = maxChannelGroups
+)
+
 fun resolveInitialTvFocusKey(layout: HomeLayout): String? {
     if (layout.isEmpty) return HomeFocusKeys.EMPTY_ACTION
     if (layout.contentMix == HomeContentMix.LIVE_ONLY &&

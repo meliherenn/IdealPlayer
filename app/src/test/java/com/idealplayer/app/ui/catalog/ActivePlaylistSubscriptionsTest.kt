@@ -88,7 +88,7 @@ class ActivePlaylistSubscriptionsTest {
 
     @Test fun `Home movies series favorites live and guide each own one cancellable source tree`() = runTest(dispatcher) {
         val screens: List<Pair<ViewModel, Flow<List<Long>>>> = listOf(
-            HomeViewModel(playlists, content, settings, mockk(relaxed = true)).let { it to it.state.map { state -> state.allMovies.map(Movie::id) } },
+            HomeViewModel(playlists, content, epg, settings, mockk(relaxed = true)).let { it to it.state.map { state -> state.allMovies.map(Movie::id) } },
             MoviesViewModel(playlists, content).let { it to it.state.map { state -> state.movies.map(Movie::id) } },
             SeriesViewModel(playlists, content).let { it to it.state.map { state -> state.series.map(Series::id) } },
             TvFavoritesViewModel(playlists, content).let { it to it.state.map { state -> state.movies.map(Movie::id) } },
@@ -109,8 +109,8 @@ class ActivePlaylistSubscriptionsTest {
         fun source(id: Long, revision: Long = 0) = Playlist(id = id, name = "Source $id", type = PlaylistType.M3U_URL, sourceRevision = revision).toSummary()
         active.value = source(1); awaitRows(listOf(1))
         // Row state can arrive before flatMapLatest attaches the four window observers.
-        // Await all 14 existing + 4 revision + 4 window subscriptions, not a timing snapshot.
-        awaitOwnership(1, 22)
+        // Await all 16 existing + 4 revision + 4 window subscriptions, not a timing snapshot.
+        awaitOwnership(1, 24)
         val subscriptions = collectors[1]!!
         assertThat(subscriptions).isGreaterThan(0)
         active.value = source(2); awaitRows(listOf(2))
