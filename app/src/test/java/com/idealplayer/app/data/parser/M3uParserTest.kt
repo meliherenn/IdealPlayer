@@ -601,7 +601,8 @@ class M3uParserTest {
                 override fun onSeries(series: List<com.idealplayer.app.core.database.SeriesEntity>) = Unit
                 override fun onEpisodes(seriesName: String, episodes: List<com.idealplayer.app.core.database.EpisodeEntity>) = Unit
                 override fun onEpgUrls(urls: List<String>) = Unit
-            }
+            },
+            nextEpisodeIndex = { 0 }
         )
         assertThat(streamed.map { it.channelNumber })
             .containsExactly(101, 202, 303, null, null)
