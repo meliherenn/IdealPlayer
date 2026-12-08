@@ -375,6 +375,82 @@ class XmltvParserTest {
         }
     }
 
+    // ─── Missing stop timestamp inference (VP-03) ────────────────────────────
+
+    @Test
+    fun `missing stop uses next programme start on same channel and default duration for last`() = runTest {
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <tv>
+                <programme start="20260419090000 +0000" channel="ch1"><title>Morning</title></programme>
+                <programme start="20260419091500 +0000" channel="ch2"><title>Other Channel 1</title></programme>
+                <programme start="20260419103000 +0000" channel="ch1"><title>Midday</title></programme>
+                <programme start="20260419104500 +0000" channel="ch2"><title>Other Channel 2</title></programme>
+                <programme start="20260419110000 +0000" channel="ch1"><title>Afternoon</title></programme>
+            </tv>
+        """.trimIndent()
+
+        val programs = parser.parse(xmlStream(xml))
+        val ch1 = programs.filter { it.channelId == "ch1" }
+        val ch2 = programs.filter { it.channelId == "ch2" }
+
+        assertThat(ch1.map { it.title }).containsExactly("Morning", "Midday", "Afternoon").inOrder()
+        assertThat(ch1[0].endTime).isEqualTo(ch1[1].startTime)
+        assertThat(ch1[0].endTime - ch1[0].startTime).isEqualTo(90L * 60_000L)
+        assertThat(ch1[1].endTime).isEqualTo(ch1[2].startTime)
+        assertThat(ch1[1].endTime - ch1[1].startTime).isEqualTo(30L * 60_000L)
+        assertThat(ch1[2].endTime - ch1[2].startTime).isEqualTo(DEFAULT_XMLTV_MISSING_STOP_DURATION_MS)
+
+        assertThat(ch2.map { it.title }).containsExactly("Other Channel 1", "Other Channel 2").inOrder()
+        assertThat(ch2[0].endTime).isEqualTo(ch2[1].startTime)
+        assertThat(ch2[1].endTime - ch2[1].startTime).isEqualTo(DEFAULT_XMLTV_MISSING_STOP_DURATION_MS)
+    }
+
+    @Test
+    fun `missing stop falls back to default duration when next programme is out of order`() = runTest {
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <tv>
+                <programme start="20260419110000 +0000" channel="ch1"><title>Later First</title></programme>
+                <programme start="20260419100000 +0000" stop="20260419103000 +0000" channel="ch1"><title>Earlier Next</title></programme>
+            </tv>
+        """.trimIndent()
+
+        val programs = parser.parse(xmlStream(xml))
+
+        assertThat(programs.map { it.title }).containsExactly("Later First", "Earlier Next").inOrder()
+        assertThat(programs[0].endTime - programs[0].startTime).isEqualTo(DEFAULT_XMLTV_MISSING_STOP_DURATION_MS)
+        assertThat(programs[1].endTime - programs[1].startTime).isEqualTo(30L * 60_000L)
+    }
+
+    @Test
+    fun `missing stop respects time window filtering before counting against maxPrograms`() = runTest {
+        val windowStart = parseXmltvTimeToEpochMillis("20260419100000 +0000")
+        val windowEnd = parseXmltvTimeToEpochMillis("20260419120000 +0000")
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <tv>
+                <programme start="20260418080000 +0000" channel="ch1"><title>Old One</title></programme>
+                <programme start="20260418090000 +0000" channel="ch1"><title>Old Two</title></programme>
+                <programme start="20260418100000 +0000" stop="20260418110000 +0000" channel="ch1"><title>Old Three</title></programme>
+                <programme start="20260419110000 +0000" channel="ch1"><title>In Window</title></programme>
+                <programme start="20260419130000 +0000" channel="ch1"><title>Future Out</title></programme>
+            </tv>
+        """.trimIndent()
+
+        val result = parser.parseDocument(
+            inputStream = xmlStream(xml),
+            channelIdMap = mapOf("ch1" to "ch1"),
+            limits = XmltvParserLimits(maxPrograms = 1),
+            timeWindow = XmltvTimeWindow(windowStart, windowEnd)
+        )
+
+        assertThat(result.programs).hasSize(1)
+        assertThat(result.programs.single().title).isEqualTo("In Window")
+        assertThat(result.programs.single().endTime)
+            .isEqualTo(parseXmltvTimeToEpochMillis("20260419130000 +0000"))
+    }
+
     // ─── EpgProgram UI model ─────────────────────────────────────────────────
 
     @Test

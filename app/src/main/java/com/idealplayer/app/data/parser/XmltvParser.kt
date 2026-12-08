@@ -139,11 +139,27 @@ class XmltvParser @Inject constructor() {
         val channelDisplayNames = linkedMapOf<String, MutableList<String>>()
         val channelIcons = linkedMapOf<String, String>()
         val currentBatch = mutableListOf<EpgProgramEntity>()
+        val pendingOpenPrograms = linkedMapOf<String, ProgramBuilder>()
         var totalProgramCount = 0
         // Every programme of a channel resolves to the same internal id (or "" if unmatched).
         // Cache per XMLTV channel id and bound cache size so huge feeds with unmatched channels
         // do not retain unbounded entries.
         val resolvedProgramChannelIds = hashMapOf<String, String>()
+
+        fun emitProgram(builder: ProgramBuilder) {
+            if (!builder.isValid()) return
+            if (timeWindow != null && !timeWindow.overlaps(builder.startTime, builder.endTime)) return
+            if (programKeys.add(builder.deduplicationKey())) {
+                if (++totalProgramCount > limits.maxPrograms) {
+                    throw XmltvParseLimitExceededException("program count", limits.maxPrograms)
+                }
+                currentBatch.add(builder.build(builder.resolvedChannelId))
+                if (currentBatch.size >= batchSize) {
+                    onProgramBatch(ArrayList(currentBatch))
+                    currentBatch.clear()
+                }
+            }
+        }
 
         fun cacheResolvedChannel(xmlChannelId: String, resolvedId: String) {
             if (resolvedProgramChannelIds.size >= RESOLVED_CHANNEL_CACHE_LIMIT) {
@@ -210,22 +226,39 @@ class XmltvParser @Inject constructor() {
                         }
                         enforceChannelLimit(channelIds, channelXmlId, limits.maxChannels)
                         val startMs = parseXmltvTimeToEpochMillis(attributes.getValue("start").orEmpty())
-                        val stopMs = parseXmltvTimeToEpochMillis(attributes.getValue("stop").orEmpty())
-                        val inWindow = timeWindow == null || timeWindow.overlaps(startMs, stopMs)
-
-                        currentProgram = if (
-                            startMs > 0 &&
-                            stopMs > startMs &&
-                            inWindow
-                        ) {
-                            ProgramBuilder(
-                                channelId = channelXmlId,
-                                resolvedChannelId = matchedChannelId,
-                                startTime = startMs,
-                                endTime = stopMs
-                            )
+                        if (startMs <= 0L) {
+                            currentProgram = null
+                            return
+                        }
+                        pendingOpenPrograms.remove(channelXmlId)?.let { pending ->
+                            pending.endTime = inferMissingStopTime(pending.startTime, nextStartTimeMs = startMs)
+                            emitProgram(pending)
+                        }
+                        val rawStop = attributes.getValue("stop").orEmpty().trim()
+                        if (rawStop.isBlank()) {
+                            currentProgram = if (timeWindow != null && startMs > timeWindow.endMs) {
+                                null
+                            } else {
+                                ProgramBuilder(
+                                    channelId = channelXmlId,
+                                    resolvedChannelId = matchedChannelId,
+                                    startTime = startMs,
+                                    endTime = -1L
+                                )
+                            }
                         } else {
-                            null
+                            val stopMs = parseXmltvTimeToEpochMillis(rawStop)
+                            val inWindow = timeWindow == null || timeWindow.overlaps(startMs, stopMs)
+                            currentProgram = if (stopMs > startMs && inWindow) {
+                                ProgramBuilder(
+                                    channelId = channelXmlId,
+                                    resolvedChannelId = matchedChannelId,
+                                    startTime = startMs,
+                                    endTime = stopMs
+                                )
+                            } else {
+                                null
+                            }
                         }
                     }
 
@@ -317,18 +350,10 @@ class XmltvParser @Inject constructor() {
                     "category" -> currentProgram?.consumeCategory(text)
                     "sub-title" -> currentProgram?.consumeSubTitle(text)
                     "programme" -> {
-                        currentProgram?.takeIf(ProgramBuilder::isValid)?.let { builder ->
-                            if (timeWindow == null || timeWindow.overlaps(builder.startTime, builder.endTime)) {
-                                if (programKeys.add(builder.deduplicationKey())) {
-                                    if (++totalProgramCount > limits.maxPrograms) {
-                                        throw XmltvParseLimitExceededException("program count", limits.maxPrograms)
-                                    }
-                                    currentBatch.add(builder.build(builder.resolvedChannelId))
-                                    if (currentBatch.size >= batchSize) {
-                                        onProgramBatch(ArrayList(currentBatch))
-                                        currentBatch.clear()
-                                    }
-                                }
+                        currentProgram?.let { builder ->
+                            when {
+                                builder.isValid() -> emitProgram(builder)
+                                builder.isPendingStop() -> pendingOpenPrograms[builder.channelId] = builder
                             }
                         }
                         currentProgram = null
@@ -343,6 +368,11 @@ class XmltvParser @Inject constructor() {
             }
 
             override fun endDocument() {
+                pendingOpenPrograms.values.forEach { pending ->
+                    pending.endTime = inferMissingStopTime(pending.startTime, nextStartTimeMs = null)
+                    emitProgram(pending)
+                }
+                pendingOpenPrograms.clear()
                 if (currentBatch.isNotEmpty()) {
                     onProgramBatch(ArrayList(currentBatch))
                     currentBatch.clear()
@@ -393,7 +423,7 @@ class XmltvParser @Inject constructor() {
         val channelId: String,
         val resolvedChannelId: String,
         val startTime: Long,
-        val endTime: Long
+        var endTime: Long
     ) {
         var title: String = ""
         var description: String = ""
@@ -429,6 +459,8 @@ class XmltvParser @Inject constructor() {
 
         fun isValid() = title.isNotBlank() && startTime > 0 && endTime > startTime
 
+        fun isPendingStop() = title.isNotBlank() && startTime > 0 && endTime < 0L
+
         fun deduplicationKey(): String = "$channelId\u0000$startTime\u0000$endTime\u0000$title"
 
         fun build(resolvedChannelId: String = channelId) = EpgProgramEntity(
@@ -449,6 +481,24 @@ class XmltvParser @Inject constructor() {
     private companion object {
         const val RESOLVED_CHANNEL_CACHE_LIMIT = 8_192
     }
+}
+
+internal const val DEFAULT_XMLTV_MISSING_STOP_DURATION_MS = 60L * 60L * 1000L
+internal const val MAX_INFERRED_XMLTV_PROGRAM_DURATION_MS = 24L * 60L * 60L * 1000L
+
+internal fun inferMissingStopTime(
+    startTimeMs: Long,
+    nextStartTimeMs: Long?,
+    defaultDurationMs: Long = DEFAULT_XMLTV_MISSING_STOP_DURATION_MS,
+    maxInferredDurationMs: Long = MAX_INFERRED_XMLTV_PROGRAM_DURATION_MS
+): Long = if (
+    nextStartTimeMs != null &&
+    nextStartTimeMs > startTimeMs &&
+    nextStartTimeMs - startTimeMs <= maxInferredDurationMs
+) {
+    nextStartTimeMs
+} else {
+    startTimeMs + defaultDurationMs
 }
 
 internal data class XmltvTimeWindow(
