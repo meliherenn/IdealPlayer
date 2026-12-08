@@ -197,4 +197,22 @@ class LiveReconnectViewModelTest {
         verify(exactly = 0) { player.reportPlaybackFailure(any(), any()) }
         verify(exactly = 0) { retry.startRetry(any(), any(), any(), any()) }
     }
+
+    @Test
+    fun `manual retryCurrent cancels automatic retry manager before replaying`() = runTest(dispatcher) {
+        viewModel.init("https://example.test/live/u/p/7.ts", "News HD", 0L, 7L, "LIVE", "")
+        advanceTimeBy(1_000L)
+        runCurrent()
+        viewModel.session.first { it.currentChannel?.id == 7L }
+        advanceTimeBy(1_000L)
+        runCurrent()
+        clearMocks(player, retry, answers = false, recordedCalls = true)
+
+        viewModel.retryCurrent(manual = true)
+        advanceTimeBy(500L)
+        runCurrent()
+
+        verify(exactly = 1) { retry.cancel() }
+        coVerify(exactly = 1) { player.play("https://example.test/live/u/p/7.ts", 0L, PlaybackProfile.LIVE, any()) }
+    }
 }

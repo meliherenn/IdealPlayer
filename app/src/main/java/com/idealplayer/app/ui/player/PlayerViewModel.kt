@@ -47,6 +47,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -401,7 +402,7 @@ class PlayerViewModel @Inject constructor(
                                 retryManager.startRetry(
                                     errorMessage = errorMessage,
                                     failure = failure,
-                                    onRetry = { retryCurrent() },
+                                    onRetry = ::performAutomaticLiveRetryAttempt,
                                     onExhausted = { Timber.w("Auto-retry exhausted") }
                                 )
                             } else if (isNonRetryablePlaybackError &&
@@ -886,7 +887,14 @@ class PlayerViewModel @Inject constructor(
             ?: currentStartPosition
     )
 
-    fun retryCurrent() {
+    fun retryCurrent(manual: Boolean = false) {
+        if (manual) {
+            retryManager.cancel()
+            httpRetryJob?.cancel()
+            httpRetryJob = null
+            liveReconnectJob?.cancel()
+            liveReconnectJob = null
+        }
         if (!playbackAllowed || exitRequested || !playerManager.isOwner(playbackOwner)) return
         val failedChannel = if (currentContentType == ContentType.LIVE.name && currentCatchup == null) {
             val failedTargetId = _liveChannelSwitch.value.targetChannelId
@@ -897,7 +905,7 @@ class PlayerViewModel @Inject constructor(
         }
 
         if (failedChannel != null) {
-            requestLiveChannel(failedChannel, cancelAutomaticRetry = false)
+            requestLiveChannel(failedChannel, cancelAutomaticRetry = manual)
             return
         }
 
@@ -916,6 +924,53 @@ class PlayerViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    private suspend fun performAutomaticLiveRetryAttempt(): Boolean {
+        if (!playbackAllowed || exitRequested || accessDenied || !playerManager.isOwner(playbackOwner)) {
+            return false
+        }
+        if (!currentContentType.equals(ContentType.LIVE.name, ignoreCase = true) || currentCatchup != null) {
+            return false
+        }
+        val failedChannel = _liveChannelSwitch.value.targetChannelId?.let { failedTargetId ->
+            liveNavigationChannels.firstOrNull { it.id == failedTargetId }
+                ?: session.value.availableChannels.firstOrNull { it.id == failedTargetId }
+        }
+        val result = CompletableDeferred<Boolean>()
+        launchLatestLivePlayback {
+            try {
+                if (failedChannel != null) {
+                    switchLiveChannel(failedChannel)
+                    result.complete(_liveChannelSwitch.value.errorMessage.isNullOrBlank())
+                } else {
+                    clearLiveChannelSwitchError()
+                    val candidates = buildList {
+                        if (currentUrl.isNotBlank()) add(currentUrl)
+                        addAll(
+                            currentPlaybackCandidates.ifEmpty {
+                                resolvePlaybackCandidates(currentOriginalUrl.ifBlank { currentUrl }, currentContentType)
+                            }
+                        )
+                    }.distinct()
+                    val started = startLiveChannelPlayback(candidates, startPosition = 0L)
+                    if (!started) {
+                        publishLivePlaybackFailure(
+                            channelId = currentContentId,
+                            title = currentTitle,
+                            errorMessage = state.value.errorMessage,
+                            failure = state.value.failure,
+                            allowAutoRetry = false
+                        )
+                    }
+                    result.complete(started)
+                }
+            } catch (cancelled: CancellationException) {
+                result.complete(false)
+                throw cancelled
+            }
+        }
+        return result.await()
     }
 
     private fun retryCurrentLive(allowAutoRetryOnFailure: Boolean) {
@@ -1471,7 +1526,7 @@ class PlayerViewModel @Inject constructor(
             retryManager.startRetry(
                 errorMessage = resolvedError,
                 failure = resolvedFailure,
-                onRetry = { retryCurrent() },
+                onRetry = ::performAutomaticLiveRetryAttempt,
                 onExhausted = { Timber.w("Auto-retry exhausted") }
             )
         }

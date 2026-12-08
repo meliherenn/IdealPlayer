@@ -7,13 +7,24 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import com.idealplayer.app.R
 import dagger.hilt.android.qualifiers.ApplicationContext
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.random.Random
 
 /**
  * Stream error categories for user-friendly messages.
@@ -40,40 +51,47 @@ data class RetryState(
  *
  * Strategy:
  * - Up to 3 retry attempts
- * - Backoff delays: 2s → 4s → 8s
+ * - Backoff delays: 1s → 3s → 8s (±20% jitter; at least 5s for CONNECTION_LIMIT)
+ * - Awaits each attempt's result before scheduling the next round or declaring exhaustion
  * - Differentiates NO_INTERNET vs STREAM_OFFLINE
  * - Observes ConnectivityManager to detect reconnection
  * - Exposes [state] flow for UI binding
  */
 @Singleton
-class StreamRetryManager @Inject constructor(
-    @ApplicationContext private val context: Context
+class StreamRetryManager internal constructor(
+    private val context: Context?,
+    dispatcher: CoroutineDispatcher,
+    private val networkAvailableProvider: (() -> Boolean)? = null,
+    private val waitForNetworkProvider: (suspend () -> Unit)? = null,
+    private val stringProvider: ((Int, Array<out Any>) -> String)? = null,
+    private val delayJitterFraction: () -> Double = { Random.nextDouble(-0.2, 0.2) }
 ) {
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(
+        context = context,
+        dispatcher = Dispatchers.Main
+    )
+
     private val _state = MutableStateFlow(RetryState())
     val state: StateFlow<RetryState> = _state.asStateFlow()
 
-    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val scope = CoroutineScope(dispatcher + SupervisorJob())
     private var retryJob: Job? = null
     private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
 
-    private val connectivityManager: ConnectivityManager by lazy {
-        context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    }
-
-    private val backoffDelaysMs = listOf(2_000L, 4_000L, 8_000L)
-
-    private companion object {
-        const val CONNECTION_LIMIT_MIN_DELAY_MS = 5_000L
+    private val connectivityManager: ConnectivityManager? by lazy {
+        context?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     }
 
     /**
      * Current network connectivity status.
      */
     val isNetworkAvailable: Boolean
-        get() {
-            val network = connectivityManager.activeNetwork ?: return false
-            val caps = connectivityManager.getNetworkCapabilities(network) ?: return false
-            return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+        get() = networkAvailableProvider?.invoke() ?: run {
+            val cm = connectivityManager ?: return false
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         }
 
@@ -96,33 +114,34 @@ class StreamRetryManager @Inject constructor(
 
     /** Build a locale-aware retry message for the given error. */
     fun buildUserMessage(errorType: StreamErrorType, attempt: Int, maxAttempts: Int): String {
-        return context.getString(retryAttemptMessageRes(errorType), attempt, maxAttempts)
+        return resolveString(retryAttemptMessageRes(errorType), attempt, maxAttempts)
     }
 
     /**
-     * Start retry cycle. Calls [onRetry] at each attempt.
-     * Calls [onExhausted] when all attempts are used.
+     * Start retry cycle. Calls [onRetry] at each attempt and awaits its boolean outcome
+     * (`true` = playback confirmed, `false` = attempt failed).
+     * Calls [onExhausted] only after all attempts complete without confirmation.
      */
     fun startRetry(
         errorMessage: String?,
         failure: PlaybackFailure? = null,
-        onRetry: suspend () -> Unit,
+        onRetry: suspend () -> Boolean,
         onExhausted: (StreamErrorType) -> Unit
     ) {
         retryJob?.cancel()
         val errorType = classifyError(errorMessage, failure)
-        val maxAttempts = backoffDelaysMs.size
+        val maxAttempts = RETRY_MAX_ATTEMPTS
 
         retryJob = scope.launch {
             for (attempt in 1..maxAttempts) {
-                val delayMs = backoffDelaysMs.getOrElse(attempt - 1) { 8_000L }.let { base ->
-                    // A provider releases the previous session only after a few seconds;
-                    // retrying sooner just hits the connection limit again.
-                    if (errorType == StreamErrorType.CONNECTION_LIMIT) maxOf(base, CONNECTION_LIMIT_MIN_DELAY_MS) else base
-                }
+                val delayMs = computeRetryDelayMs(
+                    attempt = attempt,
+                    errorType = errorType,
+                    jitterFraction = delayJitterFraction()
+                )
 
-                // Countdown display
-                var secondsLeft = (delayMs / 1000).toInt()
+                var remainingMs = delayMs
+                var secondsLeft = ((remainingMs + 999L) / 1_000L).toInt()
                 _state.value = RetryState(
                     isRetrying = true,
                     attempt = attempt,
@@ -132,11 +151,12 @@ class StreamRetryManager @Inject constructor(
                     nextRetryInSeconds = secondsLeft
                 )
 
-                // Wait with countdown tick
-                while (secondsLeft > 0) {
-                    delay(1000L)
-                    secondsLeft--
+                while (remainingMs > 0L) {
+                    val stepMs = minOf(1_000L, remainingMs)
+                    delay(stepMs)
                     if (!isActive) return@launch
+                    remainingMs -= stepMs
+                    secondsLeft = ((remainingMs + 999L) / 1_000L).toInt()
                     _state.value = _state.value.copy(nextRetryInSeconds = secondsLeft)
                 }
 
@@ -144,32 +164,34 @@ class StreamRetryManager @Inject constructor(
 
                 Timber.d("StreamRetryManager: attempt $attempt/$maxAttempts for error=$errorType")
 
-                // If still no internet, wait for connectivity
                 if (!isNetworkAvailable) {
                     _state.value = _state.value.copy(
-                        userMessage = context.getString(R.string.retry_waiting_for_network),
+                        userMessage = resolveString(R.string.retry_waiting_for_network),
                         nextRetryInSeconds = 0
                     )
-                    waitForNetwork()
+                    waitForNetworkProvider?.invoke() ?: waitForNetwork()
                     if (!isActive) return@launch
                 }
 
-                onRetry()
-
-                // Give playback a moment to settle before deciding to retry again
-                delay(6_000L)
-
+                _state.value = _state.value.copy(nextRetryInSeconds = 0)
+                val succeeded = onRetry()
                 if (!isActive) return@launch
+
+                if (succeeded) {
+                    _state.value = RetryState()
+                    unregisterConnectivityCallback()
+                    Timber.d("StreamRetryManager: attempt $attempt/$maxAttempts confirmed playback")
+                    return@launch
+                }
             }
 
-            // All attempts exhausted
             Timber.w("StreamRetryManager: all $maxAttempts attempts exhausted")
             _state.value = RetryState(
                 isRetrying = false,
                 attempt = maxAttempts,
                 maxAttempts = maxAttempts,
                 errorType = errorType,
-                userMessage = context.getString(retryExhaustedMessageRes(errorType))
+                userMessage = resolveString(retryExhaustedMessageRes(errorType))
             )
             onExhausted(errorType)
         }
@@ -198,11 +220,18 @@ class StreamRetryManager @Inject constructor(
         }
     }
 
+    private fun resolveString(resId: Int, vararg args: Any): String {
+        stringProvider?.let { return it(resId, args) }
+        val ctx = context ?: return ""
+        return if (args.isEmpty()) ctx.getString(resId) else ctx.getString(resId, *args)
+    }
+
     /**
      * Suspend until network connectivity is available.
      */
     private suspend fun waitForNetwork() {
         if (isNetworkAvailable) return
+        val cm = connectivityManager ?: return
 
         val completable = CompletableDeferred<Unit>()
         val request = NetworkRequest.Builder()
@@ -219,7 +248,7 @@ class StreamRetryManager @Inject constructor(
         connectivityCallback = callback
 
         try {
-            connectivityManager.registerNetworkCallback(request, callback)
+            cm.registerNetworkCallback(request, callback)
             withTimeoutOrNull(60_000L) { completable.await() }
         } finally {
             unregisterConnectivityCallback()
@@ -227,8 +256,12 @@ class StreamRetryManager @Inject constructor(
     }
 
     private fun unregisterConnectivityCallback() {
+        val cm = connectivityManager ?: run {
+            connectivityCallback = null
+            return
+        }
         connectivityCallback?.let {
-            try { connectivityManager.unregisterNetworkCallback(it) } catch (_: Exception) {}
+            try { cm.unregisterNetworkCallback(it) } catch (_: Exception) {}
             connectivityCallback = null
         }
     }
@@ -237,6 +270,34 @@ class StreamRetryManager @Inject constructor(
         scope.cancel()
         unregisterConnectivityCallback()
     }
+}
+
+internal const val RETRY_MAX_ATTEMPTS = 3
+internal const val CONNECTION_LIMIT_MIN_RETRY_DELAY_MS = 5_000L
+
+internal fun computeRetryDelayMs(
+    attempt: Int,
+    errorType: StreamErrorType,
+    jitterFraction: Double = 0.0
+): Long {
+    val baseMs = when (attempt) {
+        1 -> 1_000L
+        2 -> 3_000L
+        else -> 8_000L
+    }
+    val effectiveBase = if (errorType == StreamErrorType.CONNECTION_LIMIT) {
+        maxOf(baseMs, CONNECTION_LIMIT_MIN_RETRY_DELAY_MS)
+    } else {
+        baseMs
+    }
+    val clampedJitter = jitterFraction.coerceIn(-0.2, 0.2)
+    val jittered = (effectiveBase * (1.0 + clampedJitter)).toLong()
+    val minFloor = if (errorType == StreamErrorType.CONNECTION_LIMIT) {
+        CONNECTION_LIMIT_MIN_RETRY_DELAY_MS
+    } else {
+        800L
+    }
+    return maxOf(jittered, minFloor)
 }
 
 internal fun streamErrorTypeFor(failure: PlaybackFailure): StreamErrorType = when (failure) {

@@ -658,10 +658,7 @@ fun PlayerScreen(
                         }
                         // Allow manual cancel of auto-retry
                         OutlinedButton(
-                            onClick = {
-                                viewModel.retryManager.cancel()
-                                viewModel.retryCurrent()
-                            },
+                            onClick = { viewModel.retryCurrent(manual = true) },
                             colors = ButtonDefaults.outlinedButtonColors(
                                 contentColor = Color.White
                             ),
@@ -689,7 +686,7 @@ fun PlayerScreen(
                         )
 
                         OutlinedButton(
-                            onClick = { viewModel.retryCurrent() },
+                            onClick = { viewModel.retryCurrent(manual = true) },
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
                         ) {
                             Text(stringResource(R.string.retry))
