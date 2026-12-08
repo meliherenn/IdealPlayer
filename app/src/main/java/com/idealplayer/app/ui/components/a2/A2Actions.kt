@@ -140,7 +140,7 @@ private fun A2ActionButtonImpl(
         animationSpec = tween(A2Motion.FastMillis),
         label = "a2ActionContainer"
     )
-    val isTv = dimens.touchTargetMin >= 56.dp
+    val isTv = dimens.isTv
     val targetBorder = resolveA2ActionBorder(
         variant = variant,
         focused = focused,

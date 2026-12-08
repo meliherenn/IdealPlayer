@@ -26,10 +26,13 @@ data class IdealPlayerDimens(
     val playerControlSize: Dp,
     val playerControlSpacing: Dp,
     val drawerGutter: Dp = 0.dp,
-    val metadataTextSize: TextUnit = 12.sp
+    val metadataTextSize: TextUnit = 12.sp,
+    /** D-pad first surface: focus rings are the primary affordance, not touch outlines. */
+    val isTv: Boolean = false
 )
 
 val TvDimens = IdealPlayerDimens(
+    isTv = true,
     screenPadding = 48.dp,
     contentPadding = 24.dp,
     cardWidth = 216.dp,
