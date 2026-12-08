@@ -545,7 +545,7 @@ internal fun TvChannelZapBanner(
         ) {
             PosterImage(
                 url = channel.logoUrl,
-                contentDescription = null,
+                contentDescription = channel.name,
                 contentScale = ContentScale.Fit,
                 fallbackStyle = ArtworkFallbackStyle.Channel,
                 modifier = Modifier
