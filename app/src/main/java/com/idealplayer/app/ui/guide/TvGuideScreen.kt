@@ -185,7 +185,8 @@ private fun MobileGuideContent(
     val dimens = LocalIdealPlayerDimens.current
     val timeFormatter = remember { DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()) }
     val zone = remember { ZoneId.systemDefault() }
-    val nowLabel = timeFormatter.format(Instant.ofEpochMilli(System.currentTimeMillis()).atZone(zone))
+    val nowMs = System.currentTimeMillis()
+    val nowLabel = timeFormatter.format(Instant.ofEpochMilli(nowMs).atZone(zone))
     val listState = rememberLazyListState()
     CatalogScrollResetEffect(state.selectedGroup) { listState.requestScrollToItem(0) }
 
@@ -358,7 +359,7 @@ private fun MobileGuideContent(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     MobileGuideChannelRow(
                         channel = row.channel,
-                        programmeTitle = row.programs.firstOrNull()?.title,
+                        programmeTitle = selectGuideHeaderProgram(row.programs, nowMs)?.title,
                         onClick = { onChannelClick(row.channel) }
                     )
                     if (row.programs.isNotEmpty()) {
@@ -760,12 +761,13 @@ internal fun GuideContent(
             }
 
             items(state.rows, key = { row -> row.channel.id }) { row ->
+                val rowNowMs = System.currentTimeMillis()
                 Row(modifier = Modifier.height(rowHeight)) {
                     GuideChannelCell(
                         channel = row.channel,
                         width = channelWidth,
                         isTv = isTv,
-                        subtitle = row.programs.firstOrNull()?.title,
+                        subtitle = selectGuideHeaderProgram(row.programs, rowNowMs)?.title,
                         onClick = { onChannelClick(row.channel) }
                     )
                     Box(
@@ -1042,6 +1044,19 @@ internal fun guideProgramLayout(
 
 internal fun guideProgramStableKey(channelId: Long, program: EpgProgram): String =
     "$channelId:${program.startTime}:${program.endTime}:${program.title}"
+
+internal fun selectGuideHeaderProgram(
+    programs: List<EpgProgram>,
+    nowMs: Long
+): EpgProgram? {
+    val current = programs.firstOrNull { program ->
+        program.startTime <= nowMs && nowMs < program.endTime
+    }
+    if (current != null) return current
+    return programs
+        .filter { program -> program.startTime >= nowMs }
+        .minByOrNull { it.startTime }
+}
 
 private fun guideTicks(windowStart: Long, windowEnd: Long): List<Long> = buildList {
     var tick = ((windowStart + GUIDE_SLOT_MS - 1) / GUIDE_SLOT_MS) * GUIDE_SLOT_MS
