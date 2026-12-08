@@ -440,7 +440,7 @@ private fun actionContainerColor(
         }
     }
     return when (variant) {
-        A2ActionVariant.Primary -> if (pressed) IdealPlayerColors.PrimaryPressed else IdealPlayerColors.Primary
+        A2ActionVariant.Primary -> if (pressed) IdealPlayerColors.PrimaryPressed else IdealPlayerColors.PrimaryAction
         A2ActionVariant.Secondary -> if (pressed) IdealPlayerColors.SurfaceVariant else IdealPlayerColors.SurfaceElevated
         A2ActionVariant.Ghost -> if (pressed) IdealPlayerColors.GlassBackground else Color.Transparent
         A2ActionVariant.Destructive -> if (pressed) {

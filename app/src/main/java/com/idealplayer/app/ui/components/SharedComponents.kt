@@ -750,7 +750,7 @@ fun QuickCategoryBar(
                 label = { Text(cat?.let(labelForCategory) ?: allLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = IdealPlayerColors.SurfaceSelected,
-                    selectedLabelColor = IdealPlayerColors.Secondary,
+                    selectedLabelColor = IdealPlayerColors.TextPrimary,
                     containerColor = IdealPlayerColors.SurfaceVariant,
                     labelColor = IdealPlayerColors.TextSecondary
                 ),

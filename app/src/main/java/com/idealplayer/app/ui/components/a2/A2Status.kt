@@ -189,7 +189,7 @@ fun A2Badge(
 ) {
     val (container, foreground) = when (tone) {
         A2BadgeTone.Neutral -> IdealPlayerColors.SurfaceElevated to IdealPlayerColors.TextSecondary
-        A2BadgeTone.Primary -> IdealPlayerColors.Primary to IdealPlayerColors.TextOnPrimary
+        A2BadgeTone.Primary -> IdealPlayerColors.PrimaryAction to IdealPlayerColors.TextOnPrimary
         A2BadgeTone.Selected -> IdealPlayerColors.SurfaceSelected to IdealPlayerColors.TextPrimary
         A2BadgeTone.Success -> IdealPlayerColors.Success.copy(alpha = 0.18f) to IdealPlayerColors.Success
         A2BadgeTone.Warning -> IdealPlayerColors.Warning.copy(alpha = 0.18f) to IdealPlayerColors.Warning
