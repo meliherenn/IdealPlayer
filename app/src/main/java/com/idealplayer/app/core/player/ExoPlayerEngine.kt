@@ -1401,7 +1401,12 @@ class ExoPlayerEngine @Inject constructor(
 
         // Media3 moves to IDLE after onPlayerError and sends more state callbacks in the same batch.
         // Keep the failure visible to PlayerManager/UI until prepare/stop clears playerError.
-        val playbackState = if (exoPlayer.playerError != null || unsupportedTrackError != null) PlaybackState.ERROR else when (exoPlayer.playbackState) {
+        // Media3 may publish the IDLE/ERROR transition before onPlayerError runs; classify the
+        // player's own error here so fallback and profile decisions never see an untyped failure.
+        val playerError = exoPlayer.playerError
+        val untypedPlayerError = playerError?.takeIf { unsupportedTrackError == null && _state.value.failure == null }
+        val classifiedPlayerError = untypedPlayerError?.let(::classifyMedia3Error)
+        val playbackState = if (playerError != null || unsupportedTrackError != null) PlaybackState.ERROR else when (exoPlayer.playbackState) {
             Player.STATE_IDLE -> PlaybackState.IDLE
             Player.STATE_BUFFERING -> PlaybackState.BUFFERING
             Player.STATE_READY -> if (exoPlayer.isPlaying) PlaybackState.PLAYING else PlaybackState.PAUSED
@@ -1440,8 +1445,11 @@ class ExoPlayerEngine @Inject constructor(
             requestId = activeRequestId,
             playbackState = playbackState,
             isPlaying = exoPlayer.isPlaying && playbackState == PlaybackState.PLAYING,
-            errorMessage = unsupportedTrackError ?: _state.value.errorMessage,
-            failure = if (unsupportedTrackError != null) PlaybackFailure.UnsupportedFormat else _state.value.failure,
+            errorMessage = unsupportedTrackError ?: _state.value.errorMessage
+                ?: untypedPlayerError?.let(::buildPlaybackErrorMessage),
+            failure = if (unsupportedTrackError != null) PlaybackFailure.UnsupportedFormat
+                else _state.value.failure ?: classifiedPlayerError?.failure,
+            httpStatus = _state.value.httpStatus ?: classifiedPlayerError?.httpStatus,
             currentPosition = exoPlayer.currentPosition.coerceAtLeast(0L),
             duration = exoPlayer.duration.takeIf { it > 0L } ?: 0L,
             bufferedPosition = exoPlayer.bufferedPosition.coerceAtLeast(0L),
