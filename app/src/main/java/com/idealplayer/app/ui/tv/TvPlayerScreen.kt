@@ -1209,7 +1209,6 @@ fun TvPlayerScreen(
                 retryState = retryState,
                 onRetry = {
                     showOverlay(TvOverlayAction.PLAY_PAUSE)
-                    viewModel.clearLiveChannelSwitchError()
                     viewModel.retryCurrent(manual = true)
                 },
                 onOpenChannels = if (isLivePlayback && session.availableChannels.isNotEmpty()) {

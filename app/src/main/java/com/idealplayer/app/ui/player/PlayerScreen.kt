@@ -688,7 +688,6 @@ fun PlayerScreen(
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    viewModel.clearLiveChannelSwitchError()
                                     viewModel.retryCurrent(manual = true)
                                 },
                                 colors = ButtonDefaults.outlinedButtonColors(
@@ -735,7 +734,6 @@ fun PlayerScreen(
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    viewModel.clearLiveChannelSwitchError()
                                     viewModel.retryCurrent(manual = true)
                                 },
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
