@@ -3,6 +3,7 @@ package com.idealplayer.app.data.repository
 import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
+import com.idealplayer.app.core.common.InputSizeLimitExceededException
 import com.idealplayer.app.core.common.Resource
 import com.idealplayer.app.core.common.limitedTo
 import com.idealplayer.app.core.common.rethrowIfCancellation
@@ -420,8 +421,8 @@ class PlaylistRepository @Inject constructor(
                 throw Exception("Playlist request failed: HTTP ${response.code}")
             }
             val body = response.body ?: throw Exception("Empty response")
-            require(body.contentLength() <= MAX_PLAYLIST_BYTES || body.contentLength() < 0L) {
-                "Playlist is larger than the ${MAX_PLAYLIST_BYTES / MEBIBYTE} MiB limit"
+            if (body.contentLength() > MAX_PLAYLIST_BYTES) {
+                throw InputSizeLimitExceededException(MAX_PLAYLIST_BYTES)
             }
             val syncJob = currentCoroutineContext()[Job]
             return m3uParser.discoverEpgUrls(
@@ -451,8 +452,8 @@ class PlaylistRepository @Inject constructor(
                 throw Exception("Playlist request failed: HTTP ${response.code}")
             }
             val body = response.body ?: throw Exception("Empty response")
-            require(body.contentLength() <= MAX_PLAYLIST_BYTES || body.contentLength() < 0L) {
-                "Playlist is larger than the ${MAX_PLAYLIST_BYTES / MEBIBYTE} MiB limit"
+            if (body.contentLength() > MAX_PLAYLIST_BYTES) {
+                throw InputSizeLimitExceededException(MAX_PLAYLIST_BYTES)
             }
             val syncJob = currentCoroutineContext()[Job]
             var capturedEpgUrls = emptyList<String>()
@@ -964,13 +965,13 @@ class PlaylistRepository @Inject constructor(
         }
     }
 
-    private companion object {
-        const val INSERT_CHUNK_SIZE = 500
-        const val XTREAM_SHORT_EPG_CHANNEL_LIMIT = 160
-        const val MEBIBYTE = 1024L * 1024L
-        // Direct URL/file imports can be larger than a Connected setup payload, but parsing
-        // streams into isolated staging; the source still needs a clear byte bound.
-        const val MAX_PLAYLIST_BYTES = 10L * MEBIBYTE
+    internal companion object {
+        private const val INSERT_CHUNK_SIZE = 500
+        private const val XTREAM_SHORT_EPG_CHANNEL_LIMIT = 160
+        private const val MEBIBYTE = 1024L * 1024L
+        // Direct URL/file imports can be larger than a Connected setup payload, and parsing
+        // streams into isolated staging; 200 MiB accommodates very large live+VOD M3U catalogs.
+        const val MAX_PLAYLIST_BYTES = 200L * MEBIBYTE
     }
 }
 

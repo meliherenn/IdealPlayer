@@ -36,7 +36,9 @@ import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
 import com.idealplayer.app.core.designsystem.theme.LocalIdealPlayerDimens
 import com.idealplayer.app.core.designsystem.theme.A2Shape
 import com.idealplayer.app.core.designsystem.theme.A2Spacing
+import com.idealplayer.app.core.model.CatalogSyncFailure
 import com.idealplayer.app.core.model.CatalogSyncProgress
+import com.idealplayer.app.ui.catalog.catalogSyncErrorRes
 
 import com.idealplayer.app.core.player.AspectRatioMode
 import com.idealplayer.app.core.player.LiveLatencyMode
@@ -58,7 +60,8 @@ internal const val ACCOUNT_REFRESH_MAX_AGE_MS = 15 * 60_000L
 data class CatalogRefreshUiState(
     val isRefreshing: Boolean = false,
     val progress: CatalogSyncProgress? = null,
-    val failed: Boolean = false
+    val failed: Boolean = false,
+    val failure: CatalogSyncFailure? = null
 )
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -585,7 +588,12 @@ private fun SettingsContent(
 
             if (catalogRefresh.failed) {
                 Text(
-                    text = stringResource(R.string.catalog_sync_failed),
+                    text = stringResource(
+                        catalogSyncErrorRes(
+                            failure = catalogRefresh.failure ?: CatalogSyncFailure.UNKNOWN,
+                            hasExistingContent = true
+                        )
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = IdealPlayerColors.Error,
                     modifier = Modifier.padding(horizontal = A2Spacing.sm, vertical = A2Spacing.xs)
