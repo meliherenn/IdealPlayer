@@ -632,15 +632,11 @@ class VlcPlayerEngine @Inject constructor(
             val isLive = currentProfile == PlaybackProfile.LIVE ||
                 source.url.contains(".m3u8", ignoreCase = true) ||
                 source.url.contains(".ts", ignoreCase = true)
-            val cacheMs = if (isLive) {
-                when (configuredLatencyMode.uppercase()) {
-                    LiveLatencyMode.LOW_LATENCY.name -> 500L
-                    LiveLatencyMode.STABLE.name -> 3_000L
-                    else -> 1_500L
-                }
-            } else {
-                configuredBufferMs
-            }
+            val cacheMs = resolveVlcNetworkCachingMs(
+                isLive = isLive,
+                configuredLatencyMode = configuredLatencyMode,
+                configuredBufferMs = configuredBufferMs
+            )
 
             media.addOption(":network-caching=$cacheMs")
             media.addOption(":live-caching=$cacheMs")
@@ -1522,4 +1518,25 @@ internal fun readRetainedMediaTracks(media: IMedia?): Map<Int, VlcMediaTrackMeta
     } finally {
         media.release()
     }
+}
+
+internal const val VLC_VOD_MIN_NETWORK_CACHING_MS = 500L
+internal const val VLC_VOD_MAX_NETWORK_CACHING_MS = 5_000L
+
+/**
+ * LibVLC uses `:network-caching` as `pts-delay` and buffers that full duration before startup and
+ * after every seek. Cap VOD caching at 5s while leaving live latency modes untouched.
+ */
+internal fun resolveVlcNetworkCachingMs(
+    isLive: Boolean,
+    configuredLatencyMode: String,
+    configuredBufferMs: Long
+): Long = if (isLive) {
+    when (configuredLatencyMode.uppercase(java.util.Locale.ROOT)) {
+        LiveLatencyMode.LOW_LATENCY.name -> 500L
+        LiveLatencyMode.STABLE.name -> 3_000L
+        else -> 1_500L
+    }
+} else {
+    configuredBufferMs.coerceIn(VLC_VOD_MIN_NETWORK_CACHING_MS, VLC_VOD_MAX_NETWORK_CACHING_MS)
 }
