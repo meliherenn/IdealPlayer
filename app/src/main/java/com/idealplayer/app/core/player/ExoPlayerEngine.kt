@@ -1530,7 +1530,8 @@ class ExoPlayerEngine @Inject constructor(
                             role = role,
                             isDefault = isDefault,
                             isHearingImpaired = isHearingImpaired,
-                            isAudioDescription = isAudioDescription
+                            isAudioDescription = isAudioDescription,
+                            providerLabel = displayLabel.orEmpty()
                         )
                         if (group.isTrackSelected(trackIndex)) {
                             selectedAudioTrack = audioIndex
@@ -1573,7 +1574,8 @@ class ExoPlayerEngine @Inject constructor(
                             role = role,
                             isDefault = isDefault,
                             isForced = isForced,
-                            isHearingImpaired = isHearingImpaired
+                            isHearingImpaired = isHearingImpaired,
+                            providerLabel = displayLabel.orEmpty()
                         )
                         if (group.isTrackSelected(trackIndex)) {
                             selectedSubtitleTrack = subtitleIndex

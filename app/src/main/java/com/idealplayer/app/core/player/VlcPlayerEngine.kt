@@ -1033,7 +1033,8 @@ class VlcPlayerEngine @Inject constructor(
                     codec = metadata?.codec.orEmpty(),
                     channelCount = metadata?.channelCount?.coerceAtLeast(0) ?: 0,
                     isHearingImpaired = descriptor.hasHearingImpairedMarker(),
-                    isAudioDescription = descriptor.hasAudioDescriptionMarker()
+                    isAudioDescription = descriptor.hasAudioDescriptionMarker(),
+                    providerLabel = (track.name ?: metadata?.description).orEmpty()
                 )
             }.orEmpty()
         val subtitleTracks = player.spuTracks
@@ -1056,7 +1057,8 @@ class VlcPlayerEngine @Inject constructor(
                     isSelected = track.id == player.spuTrack,
                     codec = metadata?.codec.orEmpty(),
                     isForced = descriptor.contains("forced", ignoreCase = true),
-                    isHearingImpaired = descriptor.hasHearingImpairedMarker()
+                    isHearingImpaired = descriptor.hasHearingImpairedMarker(),
+                    providerLabel = (track.name ?: metadata?.description).orEmpty()
                 )
             }.orEmpty()
 

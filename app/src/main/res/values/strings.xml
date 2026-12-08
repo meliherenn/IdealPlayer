@@ -96,6 +96,13 @@
     <string name="player_not_active">Etkin değil</string>
     <string name="player_default_track">Varsayılan</string>
     <string name="player_subtitles_off">Kapalı</string>
+    <string name="player_track_audio_fallback">Ses %1$d</string>
+    <string name="player_track_subtitle_fallback">Altyazı %1$d</string>
+    <string name="player_track_qualifier_forced">Zorunlu</string>
+    <string name="player_track_qualifier_cc">İşitme engelli</string>
+    <string name="player_track_role_dub">Dublaj</string>
+    <string name="player_track_role_commentary">Yorum</string>
+    <string name="player_track_channels_format">%1$d kanal</string>
     <string name="player_retry_description">Yayını mevcut konumdan yeniden başlat</string>
     <string name="player_info_engine">Oynatıcı</string>
     <string name="player_info_playback">Oynatma</string>

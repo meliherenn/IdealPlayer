@@ -96,6 +96,13 @@
     <string name="player_not_active">Not active</string>
     <string name="player_default_track">Default</string>
     <string name="player_subtitles_off">Off</string>
+    <string name="player_track_audio_fallback">Audio %1$d</string>
+    <string name="player_track_subtitle_fallback">Subtitle %1$d</string>
+    <string name="player_track_qualifier_forced">Forced</string>
+    <string name="player_track_qualifier_cc">CC</string>
+    <string name="player_track_role_dub">Dub</string>
+    <string name="player_track_role_commentary">Commentary</string>
+    <string name="player_track_channels_format">%1$dch</string>
     <string name="player_retry_description">Restart playback from the current position</string>
     <string name="player_info_engine">Player</string>
     <string name="player_info_playback">Playback</string>

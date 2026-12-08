@@ -2283,6 +2283,14 @@ internal fun PlayerSettingsContent(
     onDisableSubtitles: () -> Unit,
     onCopyDiagnostics: () -> Unit
 ) {
+        val formattedAudioTracks = rememberFormattedTracks(
+            tracks = playerState.audioTracks,
+            kind = TrackKind.AUDIO
+        )
+        val formattedSubtitleTracks = rememberFormattedTracks(
+            tracks = playerState.subtitleTracks,
+            kind = TrackKind.SUBTITLE
+        )
         LazyColumn(modifier = Modifier.fillMaxWidth()
             .fillMaxHeight(if (LocalConfiguration.current.screenHeightDp < 480) 1f else 0.7f)
             .testTag("player-settings-list")) {
@@ -2328,13 +2336,13 @@ internal fun PlayerSettingsContent(
                     }
 
                     // Audio Track
-                    if (playerState.audioTracks.isNotEmpty()) {
+                    if (formattedAudioTracks.isNotEmpty()) {
                         item {
-                            val selectedAudio = playerState.audioTracks.find { it.isSelected }
+                            val selectedAudio = formattedAudioTracks.find { it.track.isSelected }
                             SettingsMenuItem(
                                 icon = Icons.Filled.Audiotrack,
                                 title = stringResource(R.string.setting_audio_track),
-                                subtitle = selectedAudio?.name
+                                subtitle = selectedAudio?.title
                                     ?: stringResource(R.string.player_default_track),
                                 isTv = isTv,
                                 onClick = { onSectionChange("audio") }
@@ -2344,11 +2352,11 @@ internal fun PlayerSettingsContent(
 
                     // Subtitle Track
                     item {
-                        val selectedSub = playerState.subtitleTracks.find { it.isSelected }
+                        val selectedSub = formattedSubtitleTracks.find { it.track.isSelected }
                         SettingsMenuItem(
                             icon = Icons.Filled.Subtitles,
                             title = stringResource(R.string.setting_subtitles),
-                            subtitle = selectedSub?.name
+                            subtitle = selectedSub?.title
                                 ?: stringResource(R.string.player_subtitles_off),
                             isTv = isTv,
                             onClick = { onSectionChange("subtitle") }
@@ -2497,14 +2505,13 @@ internal fun PlayerSettingsContent(
                             }
                         }
                         "audio" -> {
-                            items(playerState.audioTracks, key = { "audio-track:${it.index}" }) { track ->
+                            items(formattedAudioTracks, key = { "audio-track:${it.track.index}" }) { item ->
                                 SettingsOptionItem(
-                                    label = track.name,
-                                    subtitle = if (track.isAudioDescription) stringResource(R.string.player_audio_description)
-                                        else track.language.ifEmpty { null },
-                                    isSelected = track.isSelected,
+                                    label = item.title,
+                                    subtitle = item.subtitle,
+                                    isSelected = item.track.isSelected,
                                     isTv = isTv,
-                                    onClick = { onSelectAudio(track.index); onSectionChange(null) }
+                                    onClick = { onSelectAudio(item.track.index); onSectionChange(null) }
                                 )
                             }
                         }
@@ -2517,13 +2524,13 @@ internal fun PlayerSettingsContent(
                                     onClick = { onDisableSubtitles(); onSectionChange(null) }
                                 )
                             }
-                            items(playerState.subtitleTracks, key = { "subtitle-track:${it.index}" }) { track ->
+                            items(formattedSubtitleTracks, key = { "subtitle-track:${it.track.index}" }) { item ->
                                 SettingsOptionItem(
-                                    label = track.name,
-                                    subtitle = track.language.ifEmpty { null },
-                                    isSelected = track.isSelected,
+                                    label = item.title,
+                                    subtitle = item.subtitle,
+                                    isSelected = item.track.isSelected,
                                     isTv = isTv,
-                                    onClick = { onSelectSubtitle(track.index); onSectionChange(null) }
+                                    onClick = { onSelectSubtitle(item.track.index); onSectionChange(null) }
                                 )
                             }
                         }
