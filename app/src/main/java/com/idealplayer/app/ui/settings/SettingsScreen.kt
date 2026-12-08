@@ -261,14 +261,14 @@ private fun SettingsContent(
             )
 
             // Display mode
-            val displayModes = AspectRatioMode.entries.map { it.name to it.label }
+            val displayModes = AspectRatioMode.entries.map { it.name to stringResource(aspectRatioModeLabelRes(it)) }
             SettingsDropdown(
                 label = stringResource(R.string.setting_display_mode),
-                value = displayModes.find { it.first.equals(settings.defaultDisplayMode, ignoreCase = true) }?.second ?: "Fit to Screen",
+                value = stringResource(displayModeLabelRes(settings.defaultDisplayMode)),
                 options = displayModes.map { it.second },
                 isTv = isTv,
                 onSelect = { label ->
-                    val mode = displayModes.find { it.second == label }?.first ?: "FIT"
+                    val mode = displayModes.find { it.second == label }?.first ?: AspectRatioMode.FIT.name
                     viewModel.updateDisplayMode(mode)
                 }
             )
@@ -361,13 +361,19 @@ private fun SettingsContent(
             title = stringResource(R.string.settings_audio_subtitle),
             isTv = isTv
         ) {
-            val subtitleLangs = listOf("off", "tr", "en", "de", "fr", "ar", "system")
+            val subtitleLangs = listOf("off", "tr", "en", "de", "fr", "ar", "system").map { code ->
+                code to (trackLanguageLabelRes(code)?.let { stringResource(it) } ?: code)
+            }
             SettingsDropdown(
                 label = stringResource(R.string.setting_subtitles),
-                value = settings.defaultSubtitleLanguage,
-                options = subtitleLangs,
+                value = trackLanguageLabelRes(settings.defaultSubtitleLanguage)?.let { stringResource(it) }
+                    ?: settings.defaultSubtitleLanguage,
+                options = subtitleLangs.map { it.second },
                 isTv = isTv,
-                onSelect = { viewModel.updateSubtitleLang(it) }
+                onSelect = { label ->
+                    val code = subtitleLangs.find { it.second == label }?.first ?: "off"
+                    viewModel.updateSubtitleLang(code)
+                }
             )
 
             val subtitleSizes = listOf(
@@ -387,13 +393,19 @@ private fun SettingsContent(
                 }
             )
 
-            val audioLangs = listOf("system", "tr", "en", "de", "fr", "ar")
+            val audioLangs = listOf("system", "tr", "en", "de", "fr", "ar").map { code ->
+                code to (trackLanguageLabelRes(code)?.let { stringResource(it) } ?: code)
+            }
             SettingsDropdown(
                 label = stringResource(R.string.setting_audio_track),
-                value = settings.defaultAudioLanguage,
-                options = audioLangs,
+                value = trackLanguageLabelRes(settings.defaultAudioLanguage)?.let { stringResource(it) }
+                    ?: settings.defaultAudioLanguage,
+                options = audioLangs.map { it.second },
                 isTv = isTv,
-                onSelect = { viewModel.updateAudioLang(it) }
+                onSelect = { label ->
+                    val code = audioLangs.find { it.second == label }?.first ?: "system"
+                    viewModel.updateAudioLang(code)
+                }
             )
 
             SettingsSwitch(
@@ -421,14 +433,14 @@ private fun SettingsContent(
             title = stringResource(R.string.settings_video_quality),
             isTv = isTv
         ) {
-            val qualityModes = VideoQualityMode.entries.map { it.name to it.label }
+            val qualityModes = VideoQualityMode.entries.map { it.name to stringResource(videoQualityModeLabelRes(it)) }
             SettingsDropdown(
                 label = stringResource(R.string.setting_video_quality),
-                value = qualityModes.find { it.first.equals(settings.videoQualityMode, ignoreCase = true) }?.second ?: "Auto",
+                value = stringResource(videoQualityLabelRes(settings.videoQualityMode)),
                 options = qualityModes.map { it.second },
                 isTv = isTv,
                 onSelect = { label ->
-                    val mode = qualityModes.find { it.second == label }?.first ?: "AUTO"
+                    val mode = qualityModes.find { it.second == label }?.first ?: VideoQualityMode.AUTO.name
                     viewModel.updateQualityMode(mode)
                 }
             )
@@ -482,23 +494,22 @@ private fun SettingsContent(
             title = stringResource(R.string.settings_live_tv),
             isTv = isTv
         ) {
-            val latencyModes = LiveLatencyMode.entries.map { it.name to it.label }
+            val latencyModes = LiveLatencyMode.entries.map { it.name to stringResource(liveLatencyModeLabelRes(it)) }
             SettingsDropdown(
                 label = stringResource(R.string.settings_live_latency),
-                value = latencyModes.find { it.first.equals(settings.liveLatencyMode, ignoreCase = true) }?.second ?: "Balanced",
+                value = stringResource(liveLatencyLabelRes(settings.liveLatencyMode)),
                 options = latencyModes.map { it.second },
                 isTv = isTv,
                 onSelect = { label ->
-                    val mode = latencyModes.find { it.second == label }?.first ?: "BALANCED"
+                    val mode = latencyModes.find { it.second == label }?.first ?: LiveLatencyMode.BALANCED.name
                     viewModel.updateLiveMode(mode)
                 }
             )
 
-            val streamFormats = LiveStreamFormat.entries.map { it.name to it.label }
+            val streamFormats = LiveStreamFormat.entries.map { it.name to stringResource(liveStreamFormatLabelRes(it)) }
             SettingsDropdown(
                 label = stringResource(R.string.settings_live_stream_format),
-                value = streamFormats.find { it.first.equals(settings.preferredLiveStreamFormat, ignoreCase = true) }?.second
-                    ?: LiveStreamFormat.AUTO.label,
+                value = stringResource(liveStreamFormatLabelRes(settings.preferredLiveStreamFormat)),
                 options = streamFormats.map { it.second },
                 isTv = isTv,
                 onSelect = { label ->

@@ -152,6 +152,9 @@
     <string name="language_english">English</string>
     <string name="language_system">Sistem Dili</string>
     <string name="language_off">Kapalı / Yok</string>
+    <string name="language_german">Almanca</string>
+    <string name="language_french">Fransızca</string>
+    <string name="language_arabic">Arapça</string>
 
     <!-- UI Strings -->
     <string name="nav_home">Ana Sayfa</string>
@@ -234,7 +237,13 @@
     <string name="copy_playback_diagnostics">Tanılama Raporunu Kopyala</string>
     <string name="playback_diagnostics_copied">Tanılama raporu kopyalandı</string>
     <string name="settings_live_latency">Canlı Yayın Gecikmesi</string>
+    <string name="live_latency_low">Düşük Gecikme</string>
+    <string name="live_latency_balanced">Dengeli</string>
+    <string name="live_latency_stable">Kararlı</string>
     <string name="settings_live_stream_format">Tercih Edilen Canlı Yayın Formatı</string>
+    <string name="live_stream_format_auto">Otomatik</string>
+    <string name="live_stream_format_hls">HLS (.m3u8)</string>
+    <string name="live_stream_format_ts">MPEG-TS (.ts)</string>
     <string name="settings_live_reconnect">Hatada Otomatik Yeniden Bağlan</string>
     <string name="settings_remember_channel">Son Kanalı Hatırla</string>
     <string name="settings_start_fullscreen">Tam Ekranda Başla</string>
