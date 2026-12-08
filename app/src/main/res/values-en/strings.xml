@@ -75,6 +75,7 @@
     <string name="player_sleep_timer">Sleep Timer</string>
     <string name="player_cancel_sleep_timer">Cancel Timer</string>
     <string name="player_retry_now">Try Now</string>
+    <string name="player_open_channel_list">Open channel list</string>
     <string name="player_switching_channel">Switching channel</string>
     <string name="player_sleep_timer_badge">Timer • %1$s</string>
     <string name="player_sleep_timer_remaining">Remaining: %1$s</string>

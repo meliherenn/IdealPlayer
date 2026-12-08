@@ -82,7 +82,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import kotlin.math.abs
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PlayerScreen(
     url: String,
@@ -340,13 +340,8 @@ fun PlayerScreen(
         viewModel.loadEpgForChannel(currentChannel)
     }
 
-    LaunchedEffect(liveChannelSwitch.errorMessage, isLivePlayback, session.availableChannels) {
-        if (
-            !liveChannelSwitch.errorMessage.isNullOrBlank() &&
-            isLivePlayback &&
-            session.availableChannels.isNotEmpty()
-        ) {
-            openSheet(PlayerModalSheet.CHANNELS, null)
+    LaunchedEffect(liveChannelSwitch.errorMessage) {
+        if (!liveChannelSwitch.errorMessage.isNullOrBlank()) {
             controlsVisible = true
         }
     }
@@ -648,10 +643,11 @@ fun PlayerScreen(
         }
 
         // Error state — with StreamRetryManager auto-retry countdown
-        if (
-            playerState.playbackState == PlaybackState.ERROR &&
-            !isChannelSwitching
-        ) {
+        val showPlaybackError =
+            (playerState.playbackState == PlaybackState.ERROR || !liveChannelSwitch.errorMessage.isNullOrBlank()) &&
+                !isChannelSwitching
+        val canOpenChannelsFromError = isLivePlayback && session.availableChannels.isNotEmpty()
+        if (showPlaybackError) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -686,17 +682,31 @@ fun PlayerScreen(
                                 style = MaterialTheme.typography.headlineMedium
                             )
                         }
-                        // Allow manual cancel of auto-retry
-                        OutlinedButton(
-                            onClick = { viewModel.retryCurrent(manual = true) },
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = Color.White
-                            ),
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp, Color.White.copy(alpha = 0.4f)
-                            )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(stringResource(R.string.player_retry_now))
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.clearLiveChannelSwitchError()
+                                    viewModel.retryCurrent(manual = true)
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = Color.White
+                                ),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f))
+                            ) {
+                                Text(stringResource(R.string.player_retry_now))
+                            }
+                            if (canOpenChannelsFromError) {
+                                OutlinedButton(
+                                    onClick = { openSheet(PlayerModalSheet.CHANNELS, null) },
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f))
+                                ) {
+                                    Text(stringResource(R.string.player_open_channel_list))
+                                }
+                            }
                         }
                     } else {
                         // Manual retry controls
@@ -706,7 +716,11 @@ fun PlayerScreen(
                             tint = IdealPlayerColors.Error,
                             modifier = Modifier.size(44.dp)
                         )
-                        val failureText = playbackFailureText(playerState.displayFailure())
+                        val failureText = if (!liveChannelSwitch.errorMessage.isNullOrBlank()) {
+                            playbackFailureText(liveChannelSwitch.failure, liveChannelSwitch.targetTitle)
+                        } else {
+                            playbackFailureText(playerState.displayFailure())
+                        }
                         val displayError = retryState.userMessage.ifBlank { failureText }
                         Text(
                             text = displayError,
@@ -715,11 +729,28 @@ fun PlayerScreen(
                             modifier = Modifier.padding(horizontal = 16.dp)
                         )
 
-                        OutlinedButton(
-                            onClick = { viewModel.retryCurrent(manual = true) },
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(stringResource(R.string.retry))
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.clearLiveChannelSwitchError()
+                                    viewModel.retryCurrent(manual = true)
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                            ) {
+                                Text(stringResource(R.string.retry))
+                            }
+                            if (canOpenChannelsFromError) {
+                                OutlinedButton(
+                                    onClick = { openSheet(PlayerModalSheet.CHANNELS, null) },
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f))
+                                ) {
+                                    Text(stringResource(R.string.player_open_channel_list))
+                                }
+                            }
                         }
                     }
                 }

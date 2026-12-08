@@ -75,6 +75,7 @@
     <string name="player_sleep_timer">Uyku Zamanlayıcısı</string>
     <string name="player_cancel_sleep_timer">Zamanlayıcıyı iptal et</string>
     <string name="player_retry_now">Şimdi dene</string>
+    <string name="player_open_channel_list">Kanal listesini aç</string>
     <string name="player_switching_channel">Kanal değiştiriliyor</string>
     <string name="player_sleep_timer_badge">Zamanlayıcı • %1$s</string>
     <string name="player_sleep_timer_remaining">Kalan: %1$s</string>

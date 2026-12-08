@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Pause
@@ -102,9 +103,11 @@ internal fun TvErrorState(
     message: String,
     retryState: RetryState = RetryState(),
     onRetry: () -> Unit,
+    onOpenChannels: (() -> Unit)? = null,
     onExit: () -> Unit
 ) {
     val retryRequester = remember { FocusRequester() }
+    val channelsRequester = remember { FocusRequester() }
     val exitRequester = remember { FocusRequester() }
     val displayMessage = retryState.userMessage.ifBlank { message }
 
@@ -176,17 +179,30 @@ internal fun TvErrorState(
                         ),
                         focusRequester = retryRequester,
                         leftFocusRequester = FocusRequester.Cancel,
-                        rightFocusRequester = exitRequester,
+                        rightFocusRequester = if (onOpenChannels != null) channelsRequester else exitRequester,
                         upFocusRequester = FocusRequester.Cancel,
                         downFocusRequester = FocusRequester.Cancel,
                         onFocused = {},
                         onClick = onRetry
                     )
+                    if (onOpenChannels != null) {
+                        TvActionChip(
+                            icon = Icons.AutoMirrored.Filled.List,
+                            label = stringResource(R.string.player_open_channel_list),
+                            focusRequester = channelsRequester,
+                            leftFocusRequester = retryRequester,
+                            rightFocusRequester = exitRequester,
+                            upFocusRequester = FocusRequester.Cancel,
+                            downFocusRequester = FocusRequester.Cancel,
+                            onFocused = {},
+                            onClick = onOpenChannels
+                        )
+                    }
                     TvActionChip(
                         icon = Icons.AutoMirrored.Filled.ArrowBack,
                         label = stringResource(R.string.player_exit),
                         focusRequester = exitRequester,
-                        leftFocusRequester = retryRequester,
+                        leftFocusRequester = if (onOpenChannels != null) channelsRequester else retryRequester,
                         rightFocusRequester = FocusRequester.Cancel,
                         upFocusRequester = FocusRequester.Cancel,
                         downFocusRequester = FocusRequester.Cancel,
