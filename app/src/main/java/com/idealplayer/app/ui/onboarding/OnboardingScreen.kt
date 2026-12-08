@@ -1540,6 +1540,14 @@ internal fun MobileAddPlaylistDialog(
         )
     }
 
+    val testFeedbackBringIntoView = remember { BringIntoViewRequester() }
+    LaunchedEffect(isTesting, testSuccessful) {
+        if (!isTesting && testSuccessful != null) {
+            withFrameNanos { }
+            testFeedbackBringIntoView.bringIntoView()
+        }
+    }
+
     A2Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -1656,33 +1664,36 @@ internal fun MobileAddPlaylistDialog(
                         keyboardType = KeyboardType.Uri,
                         imeAction = ImeAction.Done
                     )
-
-                    testSuccessful?.let { succeeded ->
-                        Surface(
-                            shape = A2Shape.medium,
-                            color = if (succeeded) {
-                                IdealPlayerColors.Success.copy(alpha = 0.12f)
-                            } else {
-                                IdealPlayerColors.Error.copy(alpha = 0.12f)
-                            }
-                        ) {
-                            Text(
-                                text = stringResource(if (succeeded) R.string.connection_success else R.string.connection_failed),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (succeeded) {
-                                    IdealPlayerColors.Success
-                                } else {
-                                    IdealPlayerColors.Error
-                                },
-                                modifier = Modifier
-                                    .semantics { liveRegion = LiveRegionMode.Polite }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                            )
-                        }
-                    }
                 }
             },
             actions = {
+                testSuccessful?.let { succeeded ->
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bringIntoViewRequester(testFeedbackBringIntoView),
+                        shape = A2Shape.medium,
+                        color = if (succeeded) {
+                            IdealPlayerColors.Success.copy(alpha = 0.12f)
+                        } else {
+                            IdealPlayerColors.Error.copy(alpha = 0.12f)
+                        }
+                    ) {
+                        Text(
+                            text = stringResource(if (succeeded) R.string.connection_success else R.string.connection_failed),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (succeeded) {
+                                IdealPlayerColors.Success
+                            } else {
+                                IdealPlayerColors.Error
+                            },
+                            modifier = Modifier
+                                .semantics { liveRegion = LiveRegionMode.Polite }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(A2Spacing.sm))
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(A2Spacing.sm)
