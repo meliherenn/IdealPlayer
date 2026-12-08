@@ -2,6 +2,7 @@ package com.idealplayer.app.di
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.RoomDatabase
 import com.idealplayer.app.core.database.*
 import dagger.Module
 import dagger.Provides
@@ -22,6 +23,7 @@ object DatabaseModule {
             IdealPlayerDatabase::class.java,
             "idealplayer.db"
         )
+            .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
             .addMigrations(
                 IdealPlayerDatabase.MIGRATION_1_2,
                 IdealPlayerDatabase.MIGRATION_2_3,

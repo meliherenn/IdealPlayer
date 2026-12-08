@@ -1,6 +1,10 @@
 package com.idealplayer.app.core.worker
 
 import com.google.common.truth.Truth.assertThat
+import com.idealplayer.app.core.database.MetadataCacheDao
+import io.mockk.coVerify
+import io.mockk.mockk
+import kotlinx.coroutines.test.runTest
 import org.junit.Test
 
 class CatalogRefreshWorkerTest {
@@ -23,5 +27,22 @@ class CatalogRefreshWorkerTest {
         assertThat(catalogRefreshInitialDelaySeconds(isTv = true)).isAtMost(5L)
         assertThat(catalogRefreshInitialDelaySeconds(isTv = true))
             .isGreaterThan(catalogRefreshInitialDelaySeconds(isTv = false))
+    }
+
+    @Test
+    fun `metadata cache eviction cutoff targets 30 days ago and never goes negative`() {
+        val now = 1_750_000_000_000L
+        assertThat(metadataCacheEvictionCutoff(now)).isEqualTo(now - METADATA_CACHE_RETENTION_MS)
+        assertThat(metadataCacheEvictionCutoff(1_000L)).isEqualTo(0L)
+    }
+
+    @Test
+    fun `pruneExpiredMetadataCache deletes rows older than 30 days`() = runTest {
+        val dao = mockk<MetadataCacheDao>(relaxed = true)
+        val now = 1_750_000_000_000L
+
+        pruneExpiredMetadataCache(dao, now)
+
+        coVerify(exactly = 1) { dao.deleteOld(now - METADATA_CACHE_RETENTION_MS) }
     }
 }
