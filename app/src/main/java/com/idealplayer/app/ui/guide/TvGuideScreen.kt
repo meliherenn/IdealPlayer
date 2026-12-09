@@ -66,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
@@ -654,6 +655,8 @@ internal fun GuideContent(
     // Survives Player round trips: on re-entry, restore the last focused guide row instead of
     // jumping back to the refresh action.
     var hasFocusedGuideBefore by rememberSaveable { mutableStateOf(false) }
+    var lastFocusedGuideChannelId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val restoreRowFocusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
     CatalogScrollResetEffect(state.selectedGroup) { listState.requestScrollToItem(0) }
 
@@ -672,8 +675,22 @@ internal fun GuideContent(
     LaunchedEffect(isTv, state.isLoading, state.isSyncing) {
         if (isTv && !state.isLoading && !state.isSyncing && !hasRequestedInitialFocus) {
             withFrameNanos { }
-            val restored = hasFocusedGuideBefore && state.rows.isNotEmpty() &&
-                runCatching { guideListFocusRequester.requestFocus() }.getOrDefault(false)
+            var restored = false
+            if (hasFocusedGuideBefore && state.rows.isNotEmpty()) {
+                val targetId = lastFocusedGuideChannelId
+                val rowIndex = targetId?.let { id -> state.rows.indexOfFirst { it.channel.id == id } } ?: -1
+                if (rowIndex >= 0) {
+                    if (listState.layoutInfo.visibleItemsInfo.none { it.key == targetId }) {
+                        // Item 0 is the sticky time header.
+                        listState.scrollToItem(rowIndex + 1)
+                        withFrameNanos { }
+                    }
+                    restored = runCatching { restoreRowFocusRequester.requestFocus() }.getOrDefault(false)
+                }
+                if (!restored) {
+                    restored = runCatching { guideListFocusRequester.requestFocus() }.getOrDefault(false)
+                }
+            }
             if (!restored) runCatching { refreshFocusRequester.requestFocus() }
             hasRequestedInitialFocus = true
             hasFocusedGuideBefore = true
@@ -837,7 +854,16 @@ internal fun GuideContent(
 
             items(state.rows, key = { row -> row.channel.id }) { row ->
                 val rowNowMs = System.currentTimeMillis()
-                Row(modifier = Modifier.height(rowHeight)) {
+                Row(modifier = Modifier.height(rowHeight)
+                    .onFocusChanged { if (it.hasFocus) lastFocusedGuideChannelId = row.channel.id }
+                    .then(
+                        if (isTv && row.channel.id == lastFocusedGuideChannelId) {
+                            Modifier.focusRequester(restoreRowFocusRequester)
+                        } else {
+                            Modifier
+                        }
+                    )
+                ) {
                     GuideChannelCell(
                         channel = row.channel,
                         width = channelWidth,
