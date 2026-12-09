@@ -83,4 +83,13 @@ class StringUtilsTest {
             "Synthetic Road"
         ).inOrder()
     }
+
+    @Test
+    fun `metadata variants also try a numbered first installment without its number`() {
+        assertThat(StringUtils.metadataSearchTitleVariants("Sentetik Yol 1 (2017)"))
+            .containsExactly("Sentetik Yol 1", "Sentetik Yol")
+            .inOrder()
+        assertThat(StringUtils.metadataSearchTitleVariants("Sentetik Yol 2 (2017)"))
+            .containsExactly("Sentetik Yol 2")
+    }
 }

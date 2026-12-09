@@ -841,6 +841,52 @@ class ContentRepository @Inject constructor(
         }
     }
 
+    /** Detail-page metadata: TMDB first, then the provider's own VOD info (see [resolveDetailMetadata]). */
+    suspend fun enrichMovieDetails(movie: Movie): MetadataResult? = withContext(Dispatchers.IO) {
+        resolveDetailMetadata(
+            knownTmdbId = movie.tmdbId,
+            lookupTmdb = { tmdbId -> enrichMetadata(movie.name, movie.year, ContentType.MOVIE, tmdbId) },
+            loadProvider = {
+                val playlist = xtreamPlaylistFor(movie.playlistId)
+                if (playlist == null || movie.streamId <= 0) {
+                    null
+                } else {
+                    xtreamClient.loadVodMetadata(
+                        serverUrl = playlist.serverUrl,
+                        username = playlist.username,
+                        password = playlist.password,
+                        vodId = movie.streamId
+                    )?.toMetadataResult()
+                }
+            }
+        )
+    }
+
+    /** Detail-page metadata: TMDB first, then the provider's own series info. */
+    suspend fun enrichSeriesDetails(series: Series): MetadataResult? = withContext(Dispatchers.IO) {
+        resolveDetailMetadata(
+            knownTmdbId = series.tmdbId,
+            lookupTmdb = { tmdbId -> enrichMetadata(series.name, series.year, ContentType.SERIES, tmdbId) },
+            loadProvider = {
+                val playlist = xtreamPlaylistFor(series.playlistId)
+                if (playlist == null || series.seriesId <= 0) {
+                    null
+                } else {
+                    xtreamClient.loadSeriesMetadata(
+                        serverUrl = playlist.serverUrl,
+                        username = playlist.username,
+                        password = playlist.password,
+                        seriesId = series.seriesId
+                    )?.toMetadataResult()
+                }
+            }
+        )
+    }
+
+    private suspend fun xtreamPlaylistFor(playlistId: Long): Playlist? =
+        playlistDao.getById(playlistId)?.toModel(secretCodec)
+            ?.takeIf { it.type == PlaylistType.XTREAM_CODES }
+
     suspend fun getCachedMetadata(title: String, year: Int, contentType: ContentType): MetadataResult? {
         return withContext(Dispatchers.IO) {
             try {
