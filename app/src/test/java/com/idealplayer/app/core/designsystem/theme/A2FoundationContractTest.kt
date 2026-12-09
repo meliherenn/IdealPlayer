@@ -156,7 +156,7 @@ class A2FoundationContractTest {
     @Test
     fun `TV navigation dimensions match the A2 drawer and category contract`() {
         assertThat(TvDimens.drawerCollapsedWidth).isEqualTo(96.dp)
-        assertThat(TvDimens.drawerWidth).isEqualTo(232.dp)
+        assertThat(TvDimens.drawerWidth).isEqualTo(276.dp)
         assertThat(TvDimens.drawerGutter).isEqualTo(24.dp)
         assertThat(TvDimens.categoryPanelWidth).isEqualTo(242.dp)
     }

@@ -334,6 +334,7 @@ private fun A2IconButtonImpl(
     )
     val borderColor by animateColorAsState(
         targetValue = when {
+            focused && variant == A2ActionVariant.Primary && !selected && enabled -> IdealPlayerColors.FocusBorderOnAccent
             focused -> IdealPlayerColors.FocusBorder
             selected -> IdealPlayerColors.SelectedBorder
             variant == A2ActionVariant.Secondary -> IdealPlayerColors.CardBorder
@@ -412,6 +413,8 @@ internal fun resolveA2ActionBorder(
     isTv: Boolean,
     focusBorderWidth: Dp
 ): A2ActionBorderStyle = when {
+    focused && variant == A2ActionVariant.Primary && !selected ->
+        A2ActionBorderStyle(IdealPlayerColors.FocusBorderOnAccent, focusBorderWidth)
     focused -> A2ActionBorderStyle(IdealPlayerColors.FocusBorder, focusBorderWidth)
     selected -> if (isTv) {
         A2ActionBorderStyle(IdealPlayerColors.SelectedBorder, 2.dp)

@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -135,15 +136,25 @@ internal fun TvSearchContent(
         runCatching { searchFocusRequester.requestFocus() }
     }
 
+    // First entry focuses the query field. Coming back from a result must not refocus the field
+    // (that reopens the TV keyboard over the results); enter the grid so its restorer picks the
+    // card the user opened.
+    val resultsFocusRequester = remember { FocusRequester() }
+    var hasEnteredSearch by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         withFrameNanos { }
-        runCatching { searchFocusRequester.requestFocus() }
+        val restored = hasEnteredSearch && state.results.isNotEmpty() &&
+            runCatching { resultsFocusRequester.requestFocus() }.getOrDefault(false)
+        if (!restored) runCatching { searchFocusRequester.requestFocus() }
+        hasEnteredSearch = true
     }
 
     SearchResults(
         state, dimens.gridColumns, true, onContentClick, onPlayContent,
         modifier = Modifier
             .fillMaxSize()
+            .focusRequester(resultsFocusRequester)
+            .tvRememberedScrollFocus()
             .padding(start = dimens.screenPadding, top = 40.dp, end = dimens.screenPadding)
     ) {
       Column {

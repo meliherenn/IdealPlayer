@@ -223,7 +223,8 @@ private fun TvMoviesContent(
                     state = gridState,
                     columns = GridCells.Fixed(dimens.gridColumns),
                     modifier = Modifier.fillMaxSize().tvRememberedScrollFocus(),
-                    contentPadding = PaddingValues(bottom = 32.dp),
+                    // Top inset leaves room for the focused card's scale + 4dp ring on the first row.
+                    contentPadding = PaddingValues(top = 16.dp, bottom = 32.dp),
                     horizontalArrangement = Arrangement.spacedBy(24.dp),
                     verticalArrangement = Arrangement.spacedBy(24.dp)
                 ) {
