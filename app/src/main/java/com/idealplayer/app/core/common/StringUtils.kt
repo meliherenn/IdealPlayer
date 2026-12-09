@@ -272,10 +272,10 @@ object StringUtils {
         }
     }
 
-    fun formatDurationMinutes(minutes: Int): String {
-        val h = minutes / 60
-        val m = minutes % 60
-        return if (h > 0) "${h}h ${m}m" else "${m}m"
+    /** Splits a runtime in minutes into whole hours and remaining minutes; negative input counts as zero. */
+    fun splitHoursMinutes(minutes: Int): Pair<Int, Int> {
+        val safe = minutes.coerceAtLeast(0)
+        return safe / 60 to safe % 60
     }
 
     fun extractYear(text: String?): Int? {

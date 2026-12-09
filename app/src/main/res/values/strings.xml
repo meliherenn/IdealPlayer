@@ -137,6 +137,7 @@
     <string name="app_version">Uygulama Sürümü</string>
     <string name="no_results">Sonuç bulunamadı</string>
     <string name="search_hint">Film, dizi veya kanal ara…</string>
+    <string name="live_search_hint">Kanal ara…</string>
     <string name="all_categories">Tüm Kategoriler</string>
     <string name="refresh">Yenile</string>
     <string name="categories">Kategoriler</string>
@@ -304,6 +305,8 @@
         <item quantity="one">%1$d dakika</item>
         <item quantity="other">%1$d dakika</item>
     </plurals>
+    <string name="duration_hours_minutes">%1$d sa %2$d dk</string>
+    <string name="duration_minutes_only">%1$d dk</string>
     <string name="error_playlist_add">Liste eklenemedi. Bilgileri denetleyip yeniden deneyin.</string>
     <string name="error_playlist_edit">Liste güncellenemedi. Yeniden deneyin.</string>
     <string name="error_playlist_unavailable">Bu liste artık kullanılamıyor.</string>

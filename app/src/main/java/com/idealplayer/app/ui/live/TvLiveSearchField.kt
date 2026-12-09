@@ -113,7 +113,7 @@ internal fun TvLiveSearchField(
         textStyle = MaterialTheme.typography.bodyLarge,
         placeholder = {
             Text(
-                stringResource(R.string.search_hint), color = IdealPlayerColors.TextSecondary,
+                stringResource(R.string.live_search_hint), color = IdealPlayerColors.TextSecondary,
                 maxLines = 1, overflow = TextOverflow.Ellipsis
             )
         },

@@ -239,14 +239,8 @@ internal fun TvDetailContent(
                             lineHeight = 24.sp,
                             modifier = Modifier.widthIn(max = 640.dp)
                         )
-                    } else if (state.isEnrichingMetadata) {
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            text = stringResource(R.string.loading_details),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = IdealPlayerColors.TextTertiary
-                        )
                     }
+                    // The indicator carries the "loading details" label; a second plain copy duplicated it.
                     MetadataLoadingIndicator(state.isEnrichingMetadata)
                     Spacer(modifier = Modifier.height(22.dp))
                     DetailActionButtons(state, onToggleFavorite, onPlay, isTv = true)
@@ -622,7 +616,7 @@ private fun TvDetailMetaRow(
         }
         if (year > 0) TvDetailPill(text = year.toString())
         if (runtimeMinutes > 0) {
-            TvDetailPill(text = com.idealplayer.app.core.common.StringUtils.formatDurationMinutes(runtimeMinutes))
+            TvDetailPill(text = com.idealplayer.app.ui.components.runtimeLabel(runtimeMinutes))
         }
         if (seasonCount > 1) {
             TvDetailPill(text = pluralStringResource(R.plurals.detail_season_count, seasonCount, seasonCount))
@@ -1123,7 +1117,7 @@ private fun DetailMetaRow(year: Int, rating: Double, genre: String, runtime: Int
         if (runtime > 0) {
             Surface(shape = RoundedCornerShape(6.dp), color = IdealPlayerColors.SurfaceVariant) {
                 Text(
-                    com.idealplayer.app.core.common.StringUtils.formatDurationMinutes(runtime),
+                    com.idealplayer.app.ui.components.runtimeLabel(runtime),
                     style = MaterialTheme.typography.labelMedium, 
                     color = IdealPlayerColors.TextSecondary,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1427,8 +1421,8 @@ private fun EpisodeRow(
                 Text(episode.plot, style = MaterialTheme.typography.bodySmall, color = IdealPlayerColors.TextTertiary,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            if (episode.duration > 0) {
-                Text(com.idealplayer.app.core.common.StringUtils.formatDurationMinutes(episode.duration),
+            if (episode.durationMinutes > 0) {
+                Text(com.idealplayer.app.ui.components.runtimeLabel(episode.durationMinutes),
                     style = MaterialTheme.typography.labelSmall, color = IdealPlayerColors.TextTertiary)
             }
         }
@@ -1545,15 +1539,15 @@ private fun TvEpisodeRow(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (episode.duration > 0) {
+                    if (episode.durationMinutes > 0) {
                         Text(
-                            text = com.idealplayer.app.core.common.StringUtils.formatDurationMinutes(episode.duration),
+                            text = com.idealplayer.app.ui.components.runtimeLabel(episode.durationMinutes),
                             style = MaterialTheme.typography.labelMedium,
                             color = focusState.secondaryContentColor
                         )
                     }
                     if (episode.lastPosition > 0) {
-                        if (episode.duration > 0) Spacer(modifier = Modifier.width(10.dp))
+                        if (episode.durationMinutes > 0) Spacer(modifier = Modifier.width(10.dp))
                         Text(
                             text = stringResource(R.string.action_resume),
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
