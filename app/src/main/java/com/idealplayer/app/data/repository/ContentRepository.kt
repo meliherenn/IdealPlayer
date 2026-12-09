@@ -856,7 +856,7 @@ class ContentRepository @Inject constructor(
                         username = playlist.username,
                         password = playlist.password,
                         vodId = movie.streamId
-                    )?.toMetadataResult()
+                    ).let { info -> (info?.toMetadataResult()).also { logProviderDetailFallback(it) } }
                 }
             }
         )
@@ -877,9 +877,21 @@ class ContentRepository @Inject constructor(
                         username = playlist.username,
                         password = playlist.password,
                         seriesId = series.seriesId
-                    )?.toMetadataResult()
+                    ).let { info -> (info?.toMetadataResult()).also { logProviderDetailFallback(it) } }
                 }
             }
+        )
+    }
+
+    private fun logProviderDetailFallback(result: MetadataResult?) {
+        Timber.d(
+            "Provider detail fallback: found=%b plot=%b genre=%b cast=%b poster=%b tmdbId=%b",
+            result != null,
+            result?.overview?.isNotBlank() == true,
+            result?.genre?.isNotBlank() == true,
+            result?.cast?.isNotBlank() == true,
+            result?.posterUrl?.isNotBlank() == true,
+            (result?.tmdbId ?: 0) > 0
         )
     }
 
