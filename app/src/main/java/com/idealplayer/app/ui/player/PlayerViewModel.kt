@@ -569,17 +569,31 @@ class PlayerViewModel @Inject constructor(
 
     fun extendSleepTimer(minutes: Int) = sleepTimer.extend(minutes)
 
+    private var currentChannelEpgJob: Job? = null
+    private var currentChannelEpgOwnerId: Long? = null
+
     fun loadEpgForChannel(channel: Channel?) {
+        currentChannelEpgJob?.cancel()
         if (channel == null) {
+            currentChannelEpgOwnerId = null
             _currentEpgProgram.value = null
             _nextEpgProgram.value = null
             _currentChannelEpgPrograms.value = emptyList()
             return
         }
 
-        viewModelScope.launch {
-            _currentEpgProgram.value = epgRepository.getCurrentProgram(channel)
-            _nextEpgProgram.value = epgRepository.getNextProgram(channel)
+        if (currentChannelEpgOwnerId != channel.id) {
+            // Zapping must never show the previous channel's now/next while the new lookup runs
+            // (or when it resolves empty).
+            currentChannelEpgOwnerId = channel.id
+            _currentEpgProgram.value = null
+            _nextEpgProgram.value = null
+        }
+        currentChannelEpgJob = viewModelScope.launch {
+            val current = epgRepository.getCurrentProgram(channel)
+            val next = epgRepository.getNextProgram(channel)
+            _currentEpgProgram.value = current
+            _nextEpgProgram.value = next
         }
     }
 
@@ -2205,6 +2219,9 @@ class PlayerViewModel @Inject constructor(
         _channelListEpgPrograms.value = emptyMap()
         _currentChannelEpgPrograms.value = emptyList()
         _currentEpgProgram.value = null
+        _nextEpgProgram.value = null
+        currentChannelEpgJob?.cancel()
+        currentChannelEpgOwnerId = null
         liveNavigationChannels = emptyList()
         currentTitle = ""
         _liveChannelSwitch.value = LiveChannelSwitchState()
