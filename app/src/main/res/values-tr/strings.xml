@@ -259,6 +259,8 @@
     <string name="category_all">Tümü</string>
     <string name="action_browse_all">Tümüne Göz At</string>
     <string name="loading_details">Detaylar yükleniyor…</string>
+    <string name="detail_no_overview">Bu içerik için açıklama bulunamadı.</string>
+    <string name="detail_category">Kategori</string>
     <string name="loading_episodes">Bölümler yükleniyor…</string>
     <string name="no_episodes_available">Bölüm bulunamadı</string>
     <string name="season_format">%1$d. Sezon</string>

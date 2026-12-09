@@ -153,6 +153,8 @@ internal fun TvDetailContent(
     val genre = movie?.genre ?: series?.genre ?: ""
     val cast = movie?.cast ?: series?.cast ?: ""
     val director = movie?.director ?: series?.director ?: ""
+    // Without a genre the provider category is the only hint of what the title is.
+    val categoryName = (movie?.categoryName ?: series?.categoryName).orEmpty().takeIf { genre.isBlank() }.orEmpty()
     val heroArtworkUrl = backdropUrl.takeIf(::isUsableArtworkUrl) ?: posterUrl
     val onArtworkError: () -> Unit = { movie?.id?.let(onRepairMovieArtwork) }
     val scrollState = rememberScrollState()
@@ -239,6 +241,14 @@ internal fun TvDetailContent(
                             lineHeight = 24.sp,
                             modifier = Modifier.widthIn(max = 640.dp)
                         )
+                    } else if (!state.isEnrichingMetadata) {
+                        // Neither TMDB nor the provider had a description; say so instead of a blank gap.
+                        Spacer(modifier = Modifier.height(16.dp))
+                        Text(
+                            text = stringResource(R.string.detail_no_overview),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = IdealPlayerColors.TextTertiary
+                        )
                     }
                     // The indicator carries the "loading details" label; a second plain copy duplicated it.
                     MetadataLoadingIndicator(state.isEnrichingMetadata)
@@ -246,9 +256,16 @@ internal fun TvDetailContent(
                     DetailActionButtons(state, onToggleFavorite, onPlay, isTv = true)
                     // With TMDB cast photos the cast strip below replaces the plain name list.
                     val showCastText = cast.isNotBlank() && state.castMembers.isEmpty()
-                    if (showCastText || director.isNotBlank()) {
+                    if (showCastText || director.isNotBlank() || categoryName.isNotBlank()) {
                         Spacer(modifier = Modifier.height(20.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                            if (categoryName.isNotBlank()) {
+                                TvDetailCredit(
+                                    label = stringResource(R.string.detail_category),
+                                    value = categoryName,
+                                    modifier = Modifier.widthIn(max = 260.dp)
+                                )
+                            }
                             if (director.isNotBlank()) {
                                 TvDetailCredit(
                                     label = stringResource(R.string.director),

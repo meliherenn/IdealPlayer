@@ -259,6 +259,8 @@
     <string name="category_all">All</string>
     <string name="action_browse_all">Browse All</string>
     <string name="loading_details">Loading details…</string>
+    <string name="detail_no_overview">No description is available for this title.</string>
+    <string name="detail_category">Category</string>
     <string name="loading_episodes">Loading episodes…</string>
     <string name="no_episodes_available">No episodes available</string>
     <string name="season_format">Season %1$d</string>

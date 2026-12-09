@@ -71,4 +71,52 @@ class MetadataIdentityMatchTest {
         assertThat(resolveMetadataLanguageTag(appLanguage = "system", systemLanguage = "tr")).isEqualTo("tr-TR")
         assertThat(resolveMetadataLanguageTag(appLanguage = "de", systemLanguage = "en")).isEqualTo("de-DE")
     }
+
+    @Test
+    fun `cross media match accepts an exact title once the provider day tag is stripped`() {
+        assertThat(
+            isExactCrossMediaMatch(
+                requestedTitle = "Sentetik Teşkilat [PAZAR]",
+                requestedYear = 0,
+                candidateTitle = "Sentetik Teşkilat",
+                candidateOriginalTitle = "Sentetik Teşkilat",
+                candidateYear = 2021
+            )
+        ).isTrue()
+    }
+
+    @Test
+    fun `cross media match rejects fuzzy titles and series that start after the requested year`() {
+        assertThat(
+            isExactCrossMediaMatch(
+                requestedTitle = "Synthetic Road",
+                requestedYear = 0,
+                candidateTitle = "Synthetic Roads",
+                candidateOriginalTitle = null,
+                candidateYear = null
+            )
+        ).isFalse()
+        assertThat(
+            isExactCrossMediaMatch(
+                requestedTitle = "Synthetic Road (2015)",
+                requestedYear = 2015,
+                candidateTitle = "Synthetic Road",
+                candidateOriginalTitle = null,
+                candidateYear = 2022
+            )
+        ).isFalse()
+    }
+
+    @Test
+    fun `cross media match never trusts very short titles`() {
+        assertThat(
+            isExactCrossMediaMatch(
+                requestedTitle = "Ağ",
+                requestedYear = 0,
+                candidateTitle = "Ag",
+                candidateOriginalTitle = null,
+                candidateYear = null
+            )
+        ).isFalse()
+    }
 }
