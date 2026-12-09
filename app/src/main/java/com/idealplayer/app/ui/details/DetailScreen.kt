@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -685,7 +686,8 @@ private fun TvDetailPill(
 private fun TvDetailCredit(label: String, value: String, modifier: Modifier = Modifier) {
     Column(modifier = modifier) {
         Text(
-            text = label.uppercase(),
+            // Locale-aware so Turkish "Kategori" becomes "KATEGORİ", not "KATEGORI".
+            text = label.uppercase(LocalConfiguration.current.locales[0]),
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
             color = IdealPlayerColors.TextTertiary,
             letterSpacing = 1.5.sp
