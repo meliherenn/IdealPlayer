@@ -153,6 +153,9 @@ fun TvPlayerScreen(
     )
     val isLivePlayback = playbackKind == TvPlaybackKind.LIVE
     val isSeriesPlayback = playbackKind == TvPlaybackKind.SERIES
+    // Up-next card: dismissed per next-episode id, so the following episode offers its own card.
+    var upNextDismissedForId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var upNextVisible by remember { mutableStateOf(false) }
     val isChannelSwitching = liveChannelSwitch.isSwitching
     val liveChannelAnchorId = liveChannelSwitch.targetChannelId ?: session.currentChannel?.id ?: contentId
     val previousLiveChannel = remember(session.availableChannels, liveChannelAnchorId) {
@@ -895,6 +898,21 @@ fun TvPlayerScreen(
                     // toggle playback twice. D-pad channel/seek navigation remains repeatable.
                     event.isTvBackKey() && isRepeatedKeyDown -> true
 
+                    // The up-next card never holds focus; while it shows over a bare picture,
+                    // OK starts the next episode and Back cancels the countdown.
+                    upNextVisible && !overlayVisible && activePanel == TvPlayerPanel.NONE &&
+                        event.isTvBackKey() -> {
+                        upNextDismissedForId = session.nextEpisode?.id
+                        viewModel.cancelAutoPlayNext()
+                        true
+                    }
+
+                    upNextVisible && !overlayVisible && activePanel == TvPlayerPanel.NONE &&
+                        isConfirmKey && !isRepeatedKeyDown -> {
+                        viewModel.playNextEpisode()
+                        true
+                    }
+
                     event.isTvBackKey() -> handleBack()
 
                     event.isTvPlayPauseToggleKey() && isRepeatedKeyDown -> true
@@ -1197,6 +1215,25 @@ fun TvPlayerScreen(
                     )
                 }
             }
+        }
+
+        val upNextEpisode = session.nextEpisode
+        if (isSeriesPlayback && upNextEpisode != null && upNextDismissedForId != upNextEpisode.id) {
+            TvUpNextCard(
+                states = viewModel.state,
+                nextEpisodeLabel = buildString {
+                    append("S${upNextEpisode.seasonNumber}:E${upNextEpisode.episodeNumber}")
+                    if (upNextEpisode.name.isNotBlank()) append(" • ").append(upNextEpisode.name)
+                },
+                autoPlay = settings.autoPlayNextEpisode,
+                suppressed = showPlaybackError || overlayVisible || activePanel != TvPlayerPanel.NONE,
+                onVisibleChange = { upNextVisible = it },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 56.dp, bottom = 64.dp)
+            )
+        } else if (upNextVisible) {
+            SideEffect { upNextVisible = false }
         }
 
         if (showPlaybackError) {

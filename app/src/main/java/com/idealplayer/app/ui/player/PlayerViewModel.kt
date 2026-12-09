@@ -1212,6 +1212,11 @@ class PlayerViewModel @Inject constructor(
         session.value.nextEpisode?.let(::playEpisode)
     }
 
+    /** The viewer declined the up-next countdown: let this episode end without starting the next. */
+    fun cancelAutoPlayNext() {
+        autoPlayNextTriggeredContentId = currentContentId.takeIf { it > 0L }
+    }
+
     fun playPreviousEpisode() {
         session.value.previousEpisode?.let(::playEpisode)
     }
