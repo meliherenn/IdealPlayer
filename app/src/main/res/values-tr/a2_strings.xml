@@ -54,7 +54,7 @@
     </plurals>
     <string name="a2_no_playlists_title">Henüz liste yok</string>
     <string name="a2_no_playlists_message">M3U, dosya veya Xtream hesabınızı ekleyerek başlayın. IdealPlayer kanal veya oynatma listesi sağlamaz.</string>
-    <string name="a2_brand_prefix">IdealPlayer</string>
+    <string name="a2_brand_prefix">Ideal</string>
     <string name="a2_brand_suffix">\u0020Player</string>
     <string name="a2_tv_add_media_sources">TV için medya kaynaklarını ekleyin</string>
     <string name="a2_tv_playlist_center">TV liste merkezi</string>
