@@ -41,6 +41,7 @@ import javax.inject.Inject
 data class HomeState(
     val playlist: PlaylistSummary? = null,
     val continueWatching: List<WatchHistoryItem> = emptyList(),
+    val upNext: List<WatchHistoryItem> = emptyList(),
     val favoriteChannels: List<Channel> = emptyList(),
     val recentChannels: List<Channel> = emptyList(),
     val previewChannels: List<Channel> = emptyList(),
@@ -113,6 +114,16 @@ class HomeViewModel @Inject constructor(
                 if (settings.continueWatching) items else emptyList()
             }.collect { items ->
                 _state.update { it.copy(continueWatching = items) }
+            }
+        }
+        launch {
+            combine(
+                contentRepository.getUpNextEpisodes(playlistId),
+                settingsDataStore.settings
+            ) { items, settings ->
+                if (settings.continueWatching) items else emptyList()
+            }.collect { items ->
+                _state.update { it.copy(upNext = items) }
             }
         }
         launch {

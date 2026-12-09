@@ -226,7 +226,7 @@ class HomeSectionsTest {
     }
 
     @Test
-    fun `mixed playlist orders continue watching, live sections, then VOD shelves and combines favorites`() {
+    fun `mixed playlist orders personal shelves first, discovery next, channel groups last`() {
         val resume = history(id = 7L, title = "Active Show")
         val favChannel = channel(id = 1L, name = "Fav Channel", favorite = true)
         val recentChannel = channel(id = 2L, name = "Recent Channel")
@@ -253,13 +253,13 @@ class HomeSectionsTest {
             HomeSection.ContinueWatching::class,
             HomeSection.LiveEntry::class,
             HomeSection.FavoriteChannels::class,
+            HomeSection.FavoriteVod::class,
             HomeSection.RecentChannels::class,
-            HomeSection.ChannelGroups::class,
             HomeSection.LatestMovies::class,
             HomeSection.LatestSeries::class,
-            HomeSection.FavoriteVod::class
+            HomeSection.ChannelGroups::class
         ).inOrder()
-        val favVod = (layout.sections.last() as HomeSection.FavoriteVod).items
+        val favVod = layout.sections.filterIsInstance<HomeSection.FavoriteVod>().single().items
         assertThat(favVod).containsExactly(
             HomeVodFavorite.FavoriteMovie(mov),
             HomeVodFavorite.FavoriteSeries(ser)
@@ -365,5 +365,64 @@ class HomeSectionsTest {
         position = 120_000L,
         totalDuration = 600_000L,
         progress = 0.2f
+    )
+
+    @Test
+    fun `up next follows continue watching and skips series that are already resuming`() {
+        val resume = history(id = 7L, title = "Episode 3").copy(contentType = ContentType.SERIES, seriesName = "Synthetic Show A")
+        val nextA = upNextItem(id = 31L, series = "Synthetic Show A")
+        val nextB = upNextItem(id = 41L, series = "Synthetic Show B")
+
+        val layout = buildHomeLayout(
+            HomeSectionsInput(
+                playlist = summary(channels = 10, movies = 10, series = 10),
+                continueWatching = listOf(resume),
+                upNext = listOf(nextA, nextB),
+                channelGroups = listOf(ChannelGroupEntry("News", 3))
+            )
+        )
+
+        assertThat(layout.sections.map { it::class }.take(3)).containsExactly(
+            HomeSection.ContinueWatching::class,
+            HomeSection.UpNext::class,
+            HomeSection.LiveEntry::class
+        ).inOrder()
+        assertThat(layout.sections.filterIsInstance<HomeSection.UpNext>().single().items).containsExactly(nextB)
+    }
+
+    @Test
+    fun `vod only playlist without resume focuses the first up next card`() {
+        val next = upNextItem(id = 51L, series = "Synthetic Show C")
+
+        val layout = buildHomeLayout(
+            HomeSectionsInput(
+                playlist = summary(channels = 0, movies = 0, series = 5),
+                upNext = listOf(next)
+            )
+        )
+
+        assertThat(layout.sections.first()).isEqualTo(HomeSection.UpNext(listOf(next)))
+        assertThat(resolveInitialTvFocusKey(layout)).isEqualTo(HomeFocusKeys.upNext(next))
+    }
+
+    @Test
+    fun `ambient art prefers a backdrop, falls back to a poster, and ignores channels`() {
+        assertThat(homeAmbientArt(movie(id = 1L, poster = "https://example.test/p.jpg", backdrop = "https://example.test/b.jpg")))
+            .isEqualTo(HomeAmbientArt("https://example.test/b.jpg", isPoster = false))
+        assertThat(homeAmbientArt(series(id = 2L, poster = "https://example.test/p.jpg")))
+            .isEqualTo(HomeAmbientArt("https://example.test/p.jpg", isPoster = true))
+        assertThat(homeAmbientArt(movie(id = 3L))).isNull()
+        assertThat(homeAmbientArt(channel(id = 4L, name = "Synthetic"))).isNull()
+        assertThat(homeAmbientArt(null)).isNull()
+    }
+
+    private fun upNextItem(id: Long, series: String) = WatchHistoryItem(
+        contentId = id,
+        contentType = ContentType.SERIES,
+        title = "Next episode",
+        streamUrl = "https://example.test/series/$id.mp4",
+        seasonNumber = 1,
+        episodeNumber = 2,
+        seriesName = series
     )
 }

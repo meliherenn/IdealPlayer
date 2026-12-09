@@ -1,6 +1,7 @@
 package com.idealplayer.app.ui.home
 
 import android.widget.Toast
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -68,6 +69,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -117,7 +119,11 @@ import com.idealplayer.app.ui.components.rememberClockTimeFormat
 import com.idealplayer.app.ui.components.rememberTvFocusVisualState
 import com.idealplayer.app.ui.components.tvRememberedScrollFocus
 import com.idealplayer.app.ui.navigation.Routes
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.util.Date
 
 @Composable
@@ -169,7 +175,8 @@ fun HomeScreen(
                 onContentClick = onContentClick,
                 onPlayContent = onPlayContent,
                 onMoviePosterError = viewModel::repairMovieArtwork,
-                onFocusChange = viewModel::selectContent
+                onFocusChange = viewModel::selectContent,
+                focusedContent = viewModel.focusedContent
             )
         }
     } else {
@@ -207,7 +214,8 @@ private fun TvHomeContent(
     onContentClick: (Long, String) -> Unit,
     onPlayContent: (String, String, Long, String, Long) -> Unit,
     onMoviePosterError: (Long) -> Unit,
-    onFocusChange: (Any?) -> Unit
+    onFocusChange: (Any?) -> Unit,
+    focusedContent: StateFlow<Any?>
 ) {
     val dimens = LocalIdealPlayerDimens.current
     val layout = remember(state) { buildHomeLayout(state) }
@@ -259,6 +267,7 @@ private fun TvHomeContent(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(IdealPlayerColors.Background)) {
+        TvFocusAmbientBackdrop(focusedContent = focusedContent, modifier = Modifier.fillMaxSize())
         LazyColumn(
             modifier = Modifier.fillMaxSize()
                 .focusRequester(contentFocusRequester)
@@ -329,6 +338,72 @@ private fun TvHomeContent(
         }
     }
 }
+
+/**
+ * Full-screen artwork of the focused movie or series, dimmed behind the rails (TV only).
+ * It collects focus itself so browsing recomposes this layer, never the whole home (TV-03).
+ */
+@Composable
+private fun TvFocusAmbientBackdrop(
+    focusedContent: StateFlow<Any?>,
+    modifier: Modifier = Modifier
+) {
+    var art by remember { mutableStateOf<HomeAmbientArt?>(null) }
+    LaunchedEffect(focusedContent) {
+        focusedContent
+            .map(::homeAmbientArt)
+            .distinctUntilChanged()
+            .collectLatest { next ->
+                // A fast D-pad sweep across a rail should not decode every backdrop on the way.
+                delay(HOME_AMBIENT_SETTLE_MS)
+                art = next
+            }
+    }
+    Crossfade(
+        targetState = art,
+        animationSpec = tween(HOME_AMBIENT_FADE_MS),
+        label = "homeAmbientBackdrop",
+        modifier = modifier
+    ) { target ->
+        if (target == null) return@Crossfade
+        Box(modifier = Modifier.fillMaxSize()) {
+            PosterImage(
+                url = target.url,
+                contentDescription = "",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    // A portrait poster stretched to 16:9 only works as soft colour, not as a picture.
+                    .then(if (target.isPoster) Modifier.blur(28.dp) else Modifier)
+                    .graphicsLayer { alpha = if (target.isPoster) 0.30f else 0.42f }
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            0f to IdealPlayerColors.Background,
+                            0.42f to IdealPlayerColors.Background.copy(alpha = 0.80f),
+                            1f to IdealPlayerColors.Background.copy(alpha = 0.18f)
+                        )
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.5f to Color.Transparent,
+                            1f to IdealPlayerColors.Background
+                        )
+                    )
+            )
+        }
+    }
+}
+
+private const val HOME_AMBIENT_SETTLE_MS = 280L
+private const val HOME_AMBIENT_FADE_MS = 450
 
 @Composable
 private fun TvHomeLoadingState() {
@@ -507,6 +582,39 @@ private fun LazyListScope.renderHomeSections(
                 }
             }
 
+            is HomeSection.UpNext -> {
+                item(key = "$prefix-${section.key}") {
+                    ContentRail(
+                        title = stringResource(R.string.section_up_next),
+                        horizontalPad = horizontalPad,
+                        isTv = isTv
+                    ) {
+                        items(
+                            items = section.items,
+                            key = { "up-next-${it.contentId}" }
+                        ) { item ->
+                            val itemKey = HomeFocusKeys.upNext(item)
+                            ContinueWatchingCard(
+                                item = item,
+                                isTv = isTv,
+                                upNext = true,
+                                modifier = focusModifierIfMatches(itemKey, initialFocusKey, initialFocusRequester),
+                                onClick = {
+                                    onPlayContent(
+                                        item.streamUrl,
+                                        item.title,
+                                        item.contentId,
+                                        item.contentType.name,
+                                        0L
+                                    )
+                                },
+                                onFocus = { onFocusChange(item) }
+                            )
+                        }
+                    }
+                }
+            }
+
             is HomeSection.FavoriteChannels -> {
                 item(key = "$prefix-${section.key}") {
                     ContentRail(
@@ -611,6 +719,7 @@ private fun LazyListScope.renderHomeSections(
                                 isTv = isTv,
                                 modifier = focusModifierIfMatches(itemKey, initialFocusKey, initialFocusRequester),
                                 onArtworkError = { onMoviePosterError(movie.id) },
+                                onFocus = { onFocusChange(movie) },
                                 onClick = { onContentClick(movie.id, "MOVIE") }
                             )
                         }
@@ -635,6 +744,7 @@ private fun LazyListScope.renderHomeSections(
                                 isSeries = true,
                                 isTv = isTv,
                                 modifier = focusModifierIfMatches(itemKey, initialFocusKey, initialFocusRequester),
+                                onFocus = { onFocusChange(series) },
                                 onClick = { onContentClick(series.id, "SERIES") }
                             )
                         }
@@ -662,6 +772,7 @@ private fun LazyListScope.renderHomeSections(
                                         isTv = isTv,
                                         modifier = focusModifierIfMatches(itemKey, initialFocusKey, initialFocusRequester),
                                         onArtworkError = { onMoviePosterError(fav.movie.id) },
+                                        onFocus = { onFocusChange(fav.movie) },
                                         onClick = { onContentClick(fav.movie.id, "MOVIE") }
                                     )
                                 }
@@ -675,6 +786,7 @@ private fun LazyListScope.renderHomeSections(
                                         isSeries = true,
                                         isTv = isTv,
                                         modifier = focusModifierIfMatches(itemKey, initialFocusKey, initialFocusRequester),
+                                        onFocus = { onFocusChange(fav.series) },
                                         onClick = { onContentClick(fav.series.id, "SERIES") }
                                     )
                                 }
@@ -1396,11 +1508,12 @@ private fun HomePosterMediaCard(
     isTv: Boolean,
     modifier: Modifier = Modifier,
     onArtworkError: () -> Unit = {},
+    onFocus: () -> Unit = {},
     onClick: () -> Unit
 ) {
     val dimens = LocalIdealPlayerDimens.current
     val cardModifier = if (isTv) {
-        modifier
+        modifier.onFocusChanged { if (it.hasFocus) onFocus() }
     } else {
         modifier.width(if (dimens.cardWidth >= 200.dp) 148.dp else 112.dp)
     }
@@ -1455,6 +1568,7 @@ private fun ContinueWatchingCard(
     item: WatchHistoryItem,
     isTv: Boolean,
     onClick: () -> Unit,
+    upNext: Boolean = false,
     onFocus: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1480,7 +1594,10 @@ private fun ContinueWatchingCard(
     }
     val title = remember(item) { item.seriesName.ifBlank { item.title } }
     val subtitle = remember(item) { continueWatchingSubtitle(item) }
-    val progressLabel = remember(item) { continueWatchingProgressLabel(item) }
+    // Up Next cards have not been started: show the runtime instead of a position.
+    val progressLabel = remember(item, upNext) {
+        if (upNext) upNextRuntimeLabel(item) else continueWatchingProgressLabel(item)
+    }
     val progress = item.progress.coerceIn(0f, 1f)
 
     val tvFocusState = if (isTv) {
@@ -1602,25 +1719,27 @@ private fun ContinueWatchingCard(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = stringResource(R.string.action_resume),
+                        text = stringResource(if (upNext) R.string.action_up_next else R.string.action_resume),
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White
                     )
                 }
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp)
-                    .align(Alignment.BottomCenter)
-                    .background(IdealPlayerColors.SurfaceVariant)
-            ) {
+            if (!upNext) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(progress)
-                        .fillMaxHeight()
-                        .background(IdealPlayerColors.Primary)
-                )
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(IdealPlayerColors.SurfaceVariant)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progress)
+                            .fillMaxHeight()
+                            .background(IdealPlayerColors.Primary)
+                    )
+                }
             }
         }
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -1652,11 +1771,13 @@ private fun ContinueWatchingCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = "${(progress * 100).toInt()}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = IdealPlayerColors.Primary
-                )
+                if (!upNext) {
+                    Text(
+                        text = "${(progress * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = IdealPlayerColors.Primary
+                    )
+                }
             }
         }
     }
@@ -1677,6 +1798,9 @@ private fun continueWatchingSubtitle(item: WatchHistoryItem): String {
         else -> ""
     }
 }
+
+private fun upNextRuntimeLabel(item: WatchHistoryItem): String =
+    if (item.totalDuration > 0L) StringUtils.formatDuration(item.totalDuration) else ""
 
 private fun continueWatchingProgressLabel(item: WatchHistoryItem): String {
     return if (item.totalDuration > 0L) {

@@ -1,6 +1,8 @@
 package com.idealplayer.app.ui.home
 
+import com.idealplayer.app.core.common.isUsableArtworkUrl
 import com.idealplayer.app.core.model.Channel
+import com.idealplayer.app.core.model.ContentType
 import com.idealplayer.app.core.model.Movie
 import com.idealplayer.app.core.model.PlaylistSummary
 import com.idealplayer.app.core.model.Series
@@ -60,6 +62,13 @@ sealed interface HomeSection {
         override val key: String = "home-continue-watching"
     }
 
+    /** Next unwatched episode of each series whose latest episode was finished. */
+    data class UpNext(
+        val items: List<WatchHistoryItem>
+    ) : HomeSection {
+        override val key: String = "home-up-next"
+    }
+
     data class FavoriteChannels(
         val channels: List<Channel>
     ) : HomeSection {
@@ -106,6 +115,7 @@ sealed interface HomeSection {
 data class HomeSectionsInput(
     val playlist: PlaylistSummary? = null,
     val continueWatching: List<WatchHistoryItem> = emptyList(),
+    val upNext: List<WatchHistoryItem> = emptyList(),
     val favoriteChannels: List<Channel> = emptyList(),
     val recentChannels: List<Channel> = emptyList(),
     val previewChannels: List<Channel> = emptyList(),
@@ -133,6 +143,7 @@ internal object HomeFocusKeys {
     const val EMPTY_ACTION = "empty-action"
 
     fun continueWatching(item: WatchHistoryItem): String = "continue-${item.contentType.name}-${item.id}"
+    fun upNext(item: WatchHistoryItem): String = "up-next-${item.contentId}"
     fun favoriteChannel(channel: Channel): String = "fav-channel-${channel.id}"
     fun recentChannel(channel: Channel): String = "channel-${channel.id}"
     fun liveChannel(channel: Channel): String = "live-channel-${channel.id}"
@@ -163,6 +174,7 @@ fun resolveHomeContentMix(input: HomeSectionsInput): HomeContentMix {
     val hasVod = (input.playlist?.movieCount ?: 0) > 0 ||
         (input.playlist?.seriesCount ?: 0) > 0 ||
         input.continueWatching.isNotEmpty() ||
+        input.upNext.isNotEmpty() ||
         input.latestMovies.isNotEmpty() ||
         input.allMovies.isNotEmpty() ||
         input.latestSeries.isNotEmpty() ||
@@ -238,6 +250,11 @@ fun buildHomeLayout(
         input.favoriteMovies.forEach { add(HomeVodFavorite.FavoriteMovie(it)) }
         input.favoriteSeries.forEach { add(HomeVodFavorite.FavoriteSeries(it)) }
     }.take(maxRailItems)
+    // A series already resuming in Continue Watching does not also need an Up Next card.
+    val resumingSeries = input.continueWatching
+        .filter { it.contentType == ContentType.SERIES && it.seriesName.isNotBlank() }
+        .mapTo(HashSet()) { it.seriesName }
+    val upNext = input.upNext.filterNot { it.seriesName in resumingSeries }.take(maxRailItems)
 
     val hero = selectHomeHero(
         continueWatching = input.continueWatching,
@@ -278,18 +295,23 @@ fun buildHomeLayout(
             }
 
             HomeContentMix.MIXED -> {
+                // Personal shelves first (resume, up next, favourites), then discovery; the
+                // channel-group shortcuts are navigation and close the page.
                 if (input.continueWatching.isNotEmpty()) {
                     add(HomeSection.ContinueWatching(input.continueWatching))
+                }
+                if (upNext.isNotEmpty()) {
+                    add(HomeSection.UpNext(upNext))
                 }
                 add(HomeSection.LiveEntry(channelCount = effectiveChannelCount, playlistName = playlistName))
                 if (favoriteChannels.isNotEmpty()) {
                     add(HomeSection.FavoriteChannels(favoriteChannels))
                 }
+                if (favoriteVod.isNotEmpty()) {
+                    add(HomeSection.FavoriteVod(favoriteVod))
+                }
                 if (recentChannels.isNotEmpty()) {
                     add(HomeSection.RecentChannels(recentChannels))
-                }
-                if (channelGroups.isNotEmpty()) {
-                    add(HomeSection.ChannelGroups(channelGroups))
                 }
                 if (latestMovies.isNotEmpty()) {
                     add(HomeSection.LatestMovies(latestMovies))
@@ -297,14 +319,17 @@ fun buildHomeLayout(
                 if (latestSeries.isNotEmpty()) {
                     add(HomeSection.LatestSeries(latestSeries))
                 }
-                if (favoriteVod.isNotEmpty()) {
-                    add(HomeSection.FavoriteVod(favoriteVod))
+                if (channelGroups.isNotEmpty()) {
+                    add(HomeSection.ChannelGroups(channelGroups))
                 }
             }
 
             HomeContentMix.VOD_ONLY -> {
                 if (input.continueWatching.isNotEmpty()) {
                     add(HomeSection.ContinueWatching(input.continueWatching))
+                }
+                if (upNext.isNotEmpty()) {
+                    add(HomeSection.UpNext(upNext))
                 }
                 if (latestMovies.isNotEmpty()) {
                     add(HomeSection.LatestMovies(latestMovies))
@@ -331,6 +356,7 @@ fun buildHomeLayout(
 fun HomeState.toSectionsInput(): HomeSectionsInput = HomeSectionsInput(
     playlist = playlist,
     continueWatching = continueWatching,
+    upNext = upNext,
     favoriteChannels = favoriteChannels,
     recentChannels = recentChannels,
     previewChannels = previewChannels,
@@ -368,6 +394,7 @@ fun resolveInitialTvFocusKey(layout: HomeLayout): String? {
         when (section) {
             is HomeSection.LiveEntry -> HomeFocusKeys.LIVE_ENTRY_PRIMARY
             is HomeSection.ContinueWatching -> section.items.firstOrNull()?.let(HomeFocusKeys::continueWatching)
+            is HomeSection.UpNext -> section.items.firstOrNull()?.let(HomeFocusKeys::upNext)
             is HomeSection.FavoriteChannels -> section.channels.firstOrNull()?.let(HomeFocusKeys::favoriteChannel)
             is HomeSection.RecentChannels -> section.channels.firstOrNull()?.let(HomeFocusKeys::recentChannel)
             is HomeSection.LiveChannels -> section.channels.firstOrNull()?.let(HomeFocusKeys::liveChannel)
@@ -399,4 +426,21 @@ fun remainingMinutes(positionMs: Long, totalDurationMs: Long): Int? {
     val remainingMs = totalDurationMs - positionMs
     if (remainingMs <= 0L) return null
     return ((remainingMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+}
+
+/** Artwork behind the TV home rails for the focused item; [isPoster] marks a portrait fallback. */
+data class HomeAmbientArt(val url: String, val isPoster: Boolean)
+
+/** Movies and series only: channels, groups and resume cards keep the plain background. */
+fun homeAmbientArt(focused: Any?): HomeAmbientArt? {
+    val (backdrop, poster) = when (focused) {
+        is Movie -> focused.backdropUrl to focused.posterUrl
+        is Series -> focused.backdropUrl to focused.posterUrl
+        else -> return null
+    }
+    return when {
+        isUsableArtworkUrl(backdrop) -> HomeAmbientArt(backdrop, isPoster = false)
+        isUsableArtworkUrl(poster) -> HomeAmbientArt(poster, isPoster = true)
+        else -> null
+    }
 }
