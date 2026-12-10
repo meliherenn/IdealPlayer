@@ -189,6 +189,7 @@
     
     <string name="action_play">Oynat</string>
     <string name="action_play_episode">Oynat S%1$dE%2$d</string>
+    <string name="episode_watched">İzlendi</string>
     <string name="action_resume_episode">Devam Et S%1$dE%2$d</string>
     <string name="action_pause">Duraklat</string>
     <string name="action_details">Detaylar</string>

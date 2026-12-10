@@ -1452,7 +1452,7 @@ private fun EpisodeRow(
                 color = IdealPlayerColors.SurfaceSelected,
                 border = BorderStroke(1.dp, IdealPlayerColors.SelectedBorder)
             ) {
-                Text(stringResource(R.string.action_resume), style = MaterialTheme.typography.labelSmall, color = IdealPlayerColors.Secondary,
+                Text(stringResource(if (episode.isWatchedToEnd) R.string.episode_watched else R.string.action_resume), style = MaterialTheme.typography.labelSmall, color = IdealPlayerColors.Secondary,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
             }
         }
@@ -1568,7 +1568,9 @@ private fun TvEpisodeRow(
                     if (episode.lastPosition > 0) {
                         if (episode.durationMinutes > 0) Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = stringResource(R.string.action_resume),
+                            text = stringResource(
+                                if (episode.isWatchedToEnd) R.string.episode_watched else R.string.action_resume
+                            ),
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                             color = IdealPlayerColors.Secondary
                         )
