@@ -771,11 +771,20 @@ class ContentRepository @Inject constructor(
         val lastWatchedEpisodeId = series?.lastWatchedEpisodeId ?: 0L
         if (lastWatchedEpisodeId > 0) {
             episodeDao.getById(lastWatchedEpisodeId)?.takeIf { it.seriesId == seriesId }
-                ?.toCatalogModel()?.let { return it }
+                ?.let { return advancePastFinishedEpisode(it).toCatalogModel() }
         }
 
-        episodeDao.getLastWatched(seriesId)?.toCatalogModel()?.let { return it }
+        episodeDao.getLastWatched(seriesId)?.let { return advancePastFinishedEpisode(it).toCatalogModel() }
         return getAllEpisodes(seriesId).firstOrNull()
+    }
+
+    /** A finished episode resumes as the next one, matching the Home "Up Next" rail. */
+    private suspend fun advancePastFinishedEpisode(episode: EpisodeEntity): EpisodeEntity {
+        val progress = watchHistoryDao.getByContent(episode.id, ContentType.SERIES.name)?.progress ?: return episode
+        if (progress < UP_NEXT_FINISHED_PROGRESS) return episode
+        return episodeDao.getEpisode(episode.seriesId, episode.seasonNumber, episode.episodeNumber + 1)
+            ?: episodeDao.getEpisode(episode.seriesId, episode.seasonNumber + 1, 1)
+            ?: episode
     }
 
     suspend fun updateSeriesLastWatchedEpisode(seriesId: Long, episodeId: Long) = withContext(Dispatchers.IO) {
