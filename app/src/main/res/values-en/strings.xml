@@ -393,6 +393,7 @@
     <string name="category_editor_empty">There are no categories of this type.</string>
     <string name="close">Close</string>
     <string name="settings_watch_next">Show unfinished titles on the Android TV home screen</string>
+    <string name="home_hero_up_next_badge">UP NEXT</string>
     <string name="home_hero_continue_badge">CONTINUE WATCHING</string>
     <string name="home_hero_new_badge">NEWLY ADDED</string>
     <string name="home_hero_last_channel_badge">LAST WATCHED</string>

@@ -37,7 +37,8 @@ sealed interface HomeVodFavorite {
 }
 
 sealed interface HomeHero {
-    data class ContinueWatching(val item: WatchHistoryItem) : HomeHero
+    /** [isUpNext]: a not-yet-started next episode from the Up Next rail rather than a resume. */
+    data class ContinueWatching(val item: WatchHistoryItem, val isUpNext: Boolean = false) : HomeHero
     data class FeaturedMovie(val movie: Movie) : HomeHero
     data class FeaturedSeries(val series: Series) : HomeHero
     data class RecentChannel(
@@ -194,9 +195,11 @@ fun selectHomeHero(
     latestMovies: List<Movie>,
     latestSeries: List<Series>,
     recentChannels: List<Channel>,
-    nowPlaying: Map<Long, EpgProgram>
+    nowPlaying: Map<Long, EpgProgram>,
+    upNext: List<WatchHistoryItem> = emptyList()
 ): HomeHero? {
     continueWatching.firstOrNull()?.let { return HomeHero.ContinueWatching(it) }
+    upNext.firstOrNull()?.let { return HomeHero.ContinueWatching(it, isUpNext = true) }
 
     val backdropMovie = latestMovies.firstOrNull { it.backdropUrl.isNotBlank() }
     val backdropSeries = latestSeries.firstOrNull { it.backdropUrl.isNotBlank() }
@@ -261,7 +264,8 @@ fun buildHomeLayout(
         latestMovies = latestMovies,
         latestSeries = latestSeries,
         recentChannels = recentChannels,
-        nowPlaying = input.nowPlaying
+        nowPlaying = input.nowPlaying,
+        upNext = upNext
     )
 
     val effectiveChannelCount = maxOf(

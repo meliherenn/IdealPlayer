@@ -180,6 +180,29 @@ class HomeSectionsTest {
             )
         ).isEqualTo(HomeHero.ContinueWatching(resume))
 
+        // 1b. With nothing to resume, an Up Next episode wins over new content
+        val next = upNextItem(id = 98L, series = "Next Show")
+        assertThat(
+            selectHomeHero(
+                continueWatching = emptyList(),
+                latestMovies = listOf(backdropMovie),
+                latestSeries = listOf(newerBackdropSeries),
+                recentChannels = listOf(recent),
+                nowPlaying = mapOf(3L to program),
+                upNext = listOf(next)
+            )
+        ).isEqualTo(HomeHero.ContinueWatching(next, isUpNext = true))
+        assertThat(
+            selectHomeHero(
+                continueWatching = listOf(resume),
+                latestMovies = emptyList(),
+                latestSeries = emptyList(),
+                recentChannels = emptyList(),
+                nowPlaying = emptyMap(),
+                upNext = listOf(next)
+            )
+        ).isEqualTo(HomeHero.ContinueWatching(resume))
+
         // 2. Newer backdrop series wins over older backdrop movie when no continue watching
         assertThat(
             selectHomeHero(
@@ -391,7 +414,7 @@ class HomeSectionsTest {
     }
 
     @Test
-    fun `vod only playlist without resume focuses the first up next card`() {
+    fun `vod only playlist without resume features the up next episode in the hero`() {
         val next = upNextItem(id = 51L, series = "Synthetic Show C")
 
         val layout = buildHomeLayout(
@@ -402,7 +425,8 @@ class HomeSectionsTest {
         )
 
         assertThat(layout.sections.first()).isEqualTo(HomeSection.UpNext(listOf(next)))
-        assertThat(resolveInitialTvFocusKey(layout)).isEqualTo(HomeFocusKeys.upNext(next))
+        assertThat(layout.hero).isEqualTo(HomeHero.ContinueWatching(next, isUpNext = true))
+        assertThat(resolveInitialTvFocusKey(layout)).isEqualTo(HomeFocusKeys.HERO)
     }
 
     @Test

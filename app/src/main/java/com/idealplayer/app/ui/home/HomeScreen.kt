@@ -1287,7 +1287,9 @@ private fun HeroCopy(
 ) {
     val timeFormat = rememberClockTimeFormat()
     val badgeText = when (hero) {
-        is HomeHero.ContinueWatching -> stringResource(R.string.home_hero_continue_badge)
+        is HomeHero.ContinueWatching -> stringResource(
+            if (hero.isUpNext) R.string.home_hero_up_next_badge else R.string.home_hero_continue_badge
+        )
         is HomeHero.FeaturedMovie,
         is HomeHero.FeaturedSeries -> stringResource(R.string.home_hero_new_badge)
         is HomeHero.RecentChannel -> stringResource(R.string.home_hero_last_channel_badge)
@@ -1301,7 +1303,7 @@ private fun HeroCopy(
     val subtitleLine = when (hero) {
         is HomeHero.ContinueWatching -> {
             val base = continueWatchingSubtitle(hero.item)
-            val minsLeft = remainingMinutes(hero.item.position, hero.item.totalDuration)
+            val minsLeft = if (hero.isUpNext) null else remainingMinutes(hero.item.position, hero.item.totalDuration)
             val leftLabel = minsLeft?.let { pluralStringResource(R.plurals.home_minutes_left, it, it) }
             listOfNotNull(base.takeIf(String::isNotBlank), leftLabel).joinToString(" • ")
         }
@@ -1333,7 +1335,7 @@ private fun HeroCopy(
         else -> ""
     }
     val progress = when (hero) {
-        is HomeHero.ContinueWatching -> hero.item.progress.coerceIn(0f, 1f)
+        is HomeHero.ContinueWatching -> if (hero.isUpNext) null else hero.item.progress.coerceIn(0f, 1f)
         is HomeHero.RecentChannel -> epgProgramProgress(hero.currentProgram)
         else -> null
     }
@@ -1406,7 +1408,7 @@ private fun HeroCopy(
             when (hero) {
                 is HomeHero.ContinueWatching -> {
                     GradientButton(
-                        text = stringResource(R.string.action_resume),
+                        text = stringResource(if (hero.isUpNext) R.string.action_play else R.string.action_resume),
                         icon = Icons.Filled.PlayArrow,
                         isTv = isTv,
                         focusRequester = initialFocusRequester,

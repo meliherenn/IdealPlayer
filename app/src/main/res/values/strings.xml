@@ -394,6 +394,7 @@
     <string name="category_editor_empty">Bu türde kategori yok.</string>
     <string name="close">Kapat</string>
     <string name="settings_watch_next">Android TV ana ekranında \"İzlemeye devam et\"</string>
+    <string name="home_hero_up_next_badge">SIRADAKİ BÖLÜM</string>
     <string name="home_hero_continue_badge">KALDIĞIN YERDEN</string>
     <string name="home_hero_new_badge">YENİ EKLENDİ</string>
     <string name="home_hero_last_channel_badge">SON İZLEDİĞİN</string>
