@@ -430,6 +430,16 @@ class HomeSectionsTest {
     }
 
     @Test
+    fun `history detail opens the owning series, the movie itself, and nothing for live`() {
+        val episode = upNextItem(id = 31L, series = "Synthetic Show").copy(seriesId = 7L)
+        assertThat(episode.detailTarget()).isEqualTo(7L to "SERIES")
+        assertThat(episode.copy(seriesId = 0L).detailTarget()).isNull()
+        val film = history(id = 12L, title = "Film")
+        assertThat(film.copy(contentType = ContentType.MOVIE).detailTarget()).isEqualTo(12L to "MOVIE")
+        assertThat(film.copy(contentType = ContentType.LIVE).detailTarget()).isNull()
+    }
+
+    @Test
     fun `ambient art prefers a backdrop, falls back to a poster, and ignores channels`() {
         assertThat(homeAmbientArt(movie(id = 1L, poster = "https://example.test/p.jpg", backdrop = "https://example.test/b.jpg")))
             .isEqualTo(HomeAmbientArt("https://example.test/b.jpg", isPoster = false))

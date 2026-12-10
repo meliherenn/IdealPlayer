@@ -1422,12 +1422,13 @@ private fun HeroCopy(
                             )
                         }
                     )
-                    if (hero.item.contentType != ContentType.LIVE) {
+                    val detailTarget = hero.item.detailTarget()
+                    if (detailTarget != null) {
                         IdealPlayerOutlinedButton(
                             text = stringResource(R.string.action_details),
                             icon = Icons.Filled.Info,
                             isTv = isTv,
-                            onClick = { onDetail(hero.item.contentId, hero.item.contentType.name) }
+                            onClick = { onDetail(detailTarget.first, detailTarget.second) }
                         )
                     }
                 }

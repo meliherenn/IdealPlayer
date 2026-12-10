@@ -1048,7 +1048,8 @@ class ContentRepository @Inject constructor(
                     timestamp = finished.timestamp,
                     seasonNumber = next.seasonNumber,
                     episodeNumber = next.episodeNumber,
-                    seriesName = series.name
+                    seriesName = series.name,
+                    seriesId = series.id
                 ))
             }
         }
@@ -1056,17 +1057,20 @@ class ContentRepository @Inject constructor(
 
     private fun allowedHistory(source: Flow<List<WatchHistoryEntity>>, playlistId: Long? = null): Flow<List<WatchHistoryItem>> =
         combine(source, access.changes) { list, policy ->
-            list.filter {
+            list.mapNotNull {
                 val type = runCatching { ContentType.valueOf(it.contentType) }.getOrNull()
+                // History stores the episode id; keep its series so Detail opens the right show.
+                val seriesId = if (type == ContentType.SERIES) episodeDao.getById(it.contentId)?.seriesId ?: 0L else 0L
                 val owner = if (playlistId == null) null else when (type) {
                     ContentType.LIVE -> channelDao.getById(it.contentId)?.playlistId
                     ContentType.MOVIE -> movieDao.getById(it.contentId)?.playlistId
-                    ContentType.SERIES -> episodeDao.getById(it.contentId)?.seriesId?.let { id -> seriesDao.getById(id)?.playlistId }
+                    ContentType.SERIES -> seriesId.takeIf { id -> id > 0L }?.let { id -> seriesDao.getById(id)?.playlistId }
                     null -> null
                 }
-                (playlistId == null || owner == playlistId) && type != null &&
+                val allowed = (playlistId == null || owner == playlistId) && type != null &&
                     access.allows(policy, it.contentId, type, episode = type == ContentType.SERIES)
-            }.map { it.toCatalogModel() }
+                if (allowed) it.toCatalogModel().copy(seriesId = seriesId) else null
+            }
         }.flowOn(Dispatchers.IO)
 
     suspend fun addWatchHistory(item: WatchHistoryItem) {

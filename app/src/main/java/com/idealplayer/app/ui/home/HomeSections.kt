@@ -36,6 +36,16 @@ sealed interface HomeVodFavorite {
     }
 }
 
+/**
+ * Detail route for a history row: series rows open their series (the row id is an episode),
+ * movies open themselves, and live rows or series with an unknown owner have no detail page.
+ */
+fun WatchHistoryItem.detailTarget(): Pair<Long, String>? = when (contentType) {
+    ContentType.LIVE -> null
+    ContentType.MOVIE -> contentId to ContentType.MOVIE.name
+    ContentType.SERIES -> seriesId.takeIf { it > 0L }?.let { it to ContentType.SERIES.name }
+}
+
 sealed interface HomeHero {
     /** [isUpNext]: a not-yet-started next episode from the Up Next rail rather than a resume. */
     data class ContinueWatching(val item: WatchHistoryItem, val isUpNext: Boolean = false) : HomeHero

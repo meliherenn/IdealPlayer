@@ -218,7 +218,9 @@ data class WatchHistoryItem(
     val timestamp: Long = System.currentTimeMillis(),
     val seasonNumber: Int = 0,
     val episodeNumber: Int = 0,
-    val seriesName: String = ""
+    val seriesName: String = "",
+    /** Owning series for SERIES rows (contentId is the episode); 0 when unknown. Not persisted. */
+    val seriesId: Long = 0
 )
 
 data class SearchResult(
