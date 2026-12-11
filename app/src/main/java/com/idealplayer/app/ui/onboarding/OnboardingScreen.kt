@@ -83,6 +83,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -2129,7 +2130,13 @@ private fun TvDialogTextField(
     visualTransformation: VisualTransformation = VisualTransformation.None
 ) {
     val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val imeVisible = WindowInsets.isImeVisible
+    // Moving through the form with the D-pad must not pop the IME on every field: it swallows
+    // D-pad input and makes the buttons below unreachable without a Back press per field. A
+    // focused text field always starts an input session (and shows the IME), so the field stays
+    // read-only until OK is pressed on it and goes back to read-only when focus leaves.
+    var editing by remember { mutableStateOf(false) }
     A2TextField(
         value = value,
         onValueChange = onValueChange,
@@ -2138,16 +2145,26 @@ private fun TvDialogTextField(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .onFocusChanged { if (!it.isFocused) editing = false }
             .onPreviewKeyEvent { event ->
                 // Single-line fields otherwise consume vertical D-pad input after the IME closes.
                 // Keep horizontal keys for cursor movement and let an open IME navigate.
-                if (imeVisible || event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                if (imeVisible) return@onPreviewKeyEvent false
                 when (event.key) {
-                    Key.DirectionDown -> focusManager.moveFocus(FocusDirection.Next)
-                    Key.DirectionUp -> focusManager.moveFocus(FocusDirection.Previous)
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                        if (event.type == KeyEventType.KeyUp) {
+                            if (editing) keyboardController?.show() else editing = true
+                        }
+                        true
+                    }
+                    Key.DirectionDown -> event.type == KeyEventType.KeyDown &&
+                        focusManager.moveFocus(FocusDirection.Next)
+                    Key.DirectionUp -> event.type == KeyEventType.KeyDown &&
+                        focusManager.moveFocus(FocusDirection.Previous)
                     else -> false
                 }
             },
+        readOnly = !editing,
         singleLine = true,
         visualTransformation = visualTransformation,
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = ImeAction.Next)
