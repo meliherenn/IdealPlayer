@@ -19,6 +19,8 @@ object IdealPlayerColors {
     val CardBorder = Color(0xFF2A2A3E)
 
     val Primary = Color(0xFFFF1744)
+    /** WCAG AA (>= 4.5:1) filled container for white primary button and badge text. */
+    val PrimaryAction = Color(0xFFE11D48)
     val PrimaryPressed = Color(0xFFC41136)
     val PrimaryVariant = PrimaryPressed
     val Secondary = Color(0xFF2979FF)

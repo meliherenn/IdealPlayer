@@ -202,7 +202,13 @@ private fun TvSeriesContent(
             } else if (contentState == CatalogListUiState.Failed) {
                 com.idealplayer.app.ui.catalog.CatalogPageRetry(viewModel::retryPage)
             } else if (contentState == CatalogListUiState.Empty) {
-                EmptyScreen(message = stringResource(R.string.no_content))
+                SeriesEmptyState(
+                    selectedCategory = state.selectedCategory,
+                    onShowAll = {
+                        gridFocus.navigator.cancelMove()
+                        viewModel.selectCategory(null)
+                    }
+                )
             } else {
                 LazyVerticalGrid(
                     state = gridState,
@@ -330,7 +336,10 @@ private fun MobileSeriesContent(
         } else if (contentState == CatalogListUiState.Failed) {
             com.idealplayer.app.ui.catalog.CatalogPageRetry(viewModel::retryPage)
         } else if (contentState == CatalogListUiState.Empty) {
-            EmptyScreen(message = stringResource(R.string.no_content))
+            SeriesEmptyState(
+                selectedCategory = state.selectedCategory,
+                onShowAll = { viewModel.selectCategory(null) }
+            )
         } else {
             LazyVerticalGrid(
                 state = gridState,
@@ -421,6 +430,25 @@ private fun SeriesPosterCard(
             )
         }
     )
+}
+
+@Composable
+private fun SeriesEmptyState(
+    selectedCategory: String?,
+    onShowAll: () -> Unit
+) {
+    when (resolveVodEmptyReason(selectedCategory)) {
+        VodEmptyReason.CATEGORY_EMPTY -> EmptyScreen(
+            title = stringResource(R.string.empty_series_category_title),
+            message = stringResource(R.string.empty_series_category_message),
+            actionLabel = stringResource(R.string.empty_action_show_all),
+            onAction = onShowAll
+        )
+        VodEmptyReason.NO_ITEMS -> EmptyScreen(
+            title = stringResource(R.string.empty_series_catalog_title),
+            message = stringResource(R.string.empty_series_catalog_message)
+        )
+    }
 }
 
 @Composable

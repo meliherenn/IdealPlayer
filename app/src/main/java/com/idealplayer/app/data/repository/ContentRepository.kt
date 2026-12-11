@@ -113,6 +113,15 @@ class ContentRepository @Inject constructor(
 
     /** Home rows apply permissions before SQL LIMIT; never materialize the full catalog. */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun getChannelPreview(playlistId: Long, limit: Int = 16): Flow<List<Channel>> = combine(
+        database.invalidationTracker.createFlow("channels", CATEGORY_PREFERENCES_TABLE), access.policy
+    ) { _, _ -> Unit }.mapLatest {
+        channelDao.browse(catalogQuery(CatalogTable.CHANNELS, playlistId, null,
+            permittedCategories(CatalogTable.CHANNELS, playlistId), limit = limit))
+            .map { it.toCatalogModel() }
+    }.flowOn(Dispatchers.IO)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun getMoviePreview(playlistId: Long, limit: Int = 50): Flow<List<Movie>> = combine(
         database.invalidationTracker.createFlow("movies", CATEGORY_PREFERENCES_TABLE), access.policy
     ) { _, _ -> Unit }.mapLatest {

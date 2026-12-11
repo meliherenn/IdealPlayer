@@ -927,6 +927,8 @@ fun PlayerScreen(
                 onOpenAspectRatio = { openSheet(PlayerModalSheet.SETTINGS, "aspect") },
                 onOpenSpeed = { openSheet(PlayerModalSheet.SETTINGS, "speed") },
                 onOpenOptions = { openSheet(PlayerModalSheet.SETTINGS, null) },
+                hasAvailableChannels = session.availableChannels.isNotEmpty(),
+                onOpenChannels = { openSheet(PlayerModalSheet.CHANNELS, null) },
                 hasSeasonEpisodes = session.seasonEpisodes.isNotEmpty(),
                 onOpenEpisodes = { openSheet(PlayerModalSheet.EPISODES, null) },
                 hasLastChannel = isLivePlayback && session.lastWatchedChannel != null,
@@ -1517,6 +1519,8 @@ private fun A2TouchPlaybackOverlay(
     onOpenAspectRatio: () -> Unit,
     onOpenSpeed: () -> Unit,
     onOpenOptions: () -> Unit,
+    hasAvailableChannels: Boolean = false,
+    onOpenChannels: () -> Unit = {},
     hasSeasonEpisodes: Boolean = false,
     onOpenEpisodes: () -> Unit = {},
     hasLastChannel: Boolean = false,
@@ -1545,6 +1549,15 @@ private fun A2TouchPlaybackOverlay(
         val isTablet = maxWidth >= 600.dp
         val useExpandedTransportLayout = MobilePlayerLayoutPolicy.usesExpandedTransport(
             maxWidth.value
+        )
+        val showTopBarChannelList = MobilePlayerLayoutPolicy.showsTopBarChannelListAction(
+            widthDp = maxWidth.value,
+            isLandscape = isLandscape,
+            isLivePlayback = isLivePlayback,
+            hasAvailableChannels = hasAvailableChannels
+        )
+        val showTopBarOptions = MobilePlayerLayoutPolicy.showsTopBarOptionsAction(
+            widthDp = maxWidth.value
         )
         val edgePadding = if (isTablet) 32.dp else 16.dp
 
@@ -1594,6 +1607,16 @@ private fun A2TouchPlaybackOverlay(
                     iconSize = if (isTablet) 28.dp else 24.dp
                 )
             }
+            if (showTopBarChannelList) {
+                A2IconButton(
+                    icon = Icons.AutoMirrored.Filled.List,
+                    contentDescription = stringResource(R.string.channel_list),
+                    onClick = onOpenChannels,
+                    variant = A2ActionVariant.Ghost,
+                    size = 48.dp,
+                    iconSize = if (isTablet) 28.dp else 24.dp
+                )
+            }
             if (showOrientationToggle) {
                 A2IconButton(
                     icon = Icons.Filled.ScreenRotation,
@@ -1604,6 +1627,16 @@ private fun A2TouchPlaybackOverlay(
                     variant = A2ActionVariant.Ghost,
                     size = 48.dp,
                     iconSize = 24.dp
+                )
+            }
+            if (showTopBarOptions) {
+                A2IconButton(
+                    icon = Icons.Filled.Tune,
+                    contentDescription = stringResource(R.string.player_options),
+                    onClick = onOpenOptions,
+                    variant = A2ActionVariant.Ghost,
+                    size = 48.dp,
+                    iconSize = if (isTablet) 28.dp else 24.dp
                 )
             }
         }
@@ -2250,6 +2283,14 @@ internal fun PlayerSettingsContent(
     onDisableSubtitles: () -> Unit,
     onCopyDiagnostics: () -> Unit
 ) {
+        val formattedAudioTracks = rememberFormattedTracks(
+            tracks = playerState.audioTracks,
+            kind = TrackKind.AUDIO
+        )
+        val formattedSubtitleTracks = rememberFormattedTracks(
+            tracks = playerState.subtitleTracks,
+            kind = TrackKind.SUBTITLE
+        )
         LazyColumn(modifier = Modifier.fillMaxWidth()
             .fillMaxHeight(if (LocalConfiguration.current.screenHeightDp < 480) 1f else 0.7f)
             .testTag("player-settings-list")) {
@@ -2295,13 +2336,13 @@ internal fun PlayerSettingsContent(
                     }
 
                     // Audio Track
-                    if (playerState.audioTracks.isNotEmpty()) {
+                    if (formattedAudioTracks.isNotEmpty()) {
                         item {
-                            val selectedAudio = playerState.audioTracks.find { it.isSelected }
+                            val selectedAudio = formattedAudioTracks.find { it.track.isSelected }
                             SettingsMenuItem(
                                 icon = Icons.Filled.Audiotrack,
                                 title = stringResource(R.string.setting_audio_track),
-                                subtitle = selectedAudio?.name
+                                subtitle = selectedAudio?.title
                                     ?: stringResource(R.string.player_default_track),
                                 isTv = isTv,
                                 onClick = { onSectionChange("audio") }
@@ -2311,11 +2352,11 @@ internal fun PlayerSettingsContent(
 
                     // Subtitle Track
                     item {
-                        val selectedSub = playerState.subtitleTracks.find { it.isSelected }
+                        val selectedSub = formattedSubtitleTracks.find { it.track.isSelected }
                         SettingsMenuItem(
                             icon = Icons.Filled.Subtitles,
                             title = stringResource(R.string.setting_subtitles),
-                            subtitle = selectedSub?.name
+                            subtitle = selectedSub?.title
                                 ?: stringResource(R.string.player_subtitles_off),
                             isTv = isTv,
                             onClick = { onSectionChange("subtitle") }
@@ -2464,14 +2505,13 @@ internal fun PlayerSettingsContent(
                             }
                         }
                         "audio" -> {
-                            items(playerState.audioTracks, key = { "audio-track:${it.index}" }) { track ->
+                            items(formattedAudioTracks, key = { "audio-track:${it.track.index}" }) { item ->
                                 SettingsOptionItem(
-                                    label = track.name,
-                                    subtitle = if (track.isAudioDescription) stringResource(R.string.player_audio_description)
-                                        else track.language.ifEmpty { null },
-                                    isSelected = track.isSelected,
+                                    label = item.title,
+                                    subtitle = item.subtitle,
+                                    isSelected = item.track.isSelected,
                                     isTv = isTv,
-                                    onClick = { onSelectAudio(track.index); onSectionChange(null) }
+                                    onClick = { onSelectAudio(item.track.index); onSectionChange(null) }
                                 )
                             }
                         }
@@ -2484,13 +2524,13 @@ internal fun PlayerSettingsContent(
                                     onClick = { onDisableSubtitles(); onSectionChange(null) }
                                 )
                             }
-                            items(playerState.subtitleTracks, key = { "subtitle-track:${it.index}" }) { track ->
+                            items(formattedSubtitleTracks, key = { "subtitle-track:${it.track.index}" }) { item ->
                                 SettingsOptionItem(
-                                    label = track.name,
-                                    subtitle = track.language.ifEmpty { null },
-                                    isSelected = track.isSelected,
+                                    label = item.title,
+                                    subtitle = item.subtitle,
+                                    isSelected = item.track.isSelected,
                                     isTv = isTv,
-                                    onClick = { onSelectSubtitle(track.index); onSectionChange(null) }
+                                    onClick = { onSelectSubtitle(item.track.index); onSectionChange(null) }
                                 )
                             }
                         }

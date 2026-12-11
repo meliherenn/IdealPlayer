@@ -797,6 +797,11 @@ private fun MobileBottomNavigation(
                 animationSpec = tween(A2Motion.FastMillis),
                 label = "mobileNavIconColor"
             )
+            val labelColor by animateColorAsState(
+                targetValue = if (isSelected) IdealPlayerColors.TextPrimary else IdealPlayerColors.TextSecondary,
+                animationSpec = tween(A2Motion.FastMillis),
+                label = "mobileNavLabelColor"
+            )
             val backgroundColor by animateColorAsState(
                 targetValue = if (isSelected) IdealPlayerColors.SurfaceSelected else Color.Transparent,
                 animationSpec = tween(A2Motion.FastMillis),
@@ -830,7 +835,7 @@ private fun MobileBottomNavigation(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = item.label,
-                    color = iconColor,
+                    color = labelColor,
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
@@ -937,10 +942,15 @@ private fun TabletNavigationItem(
     isSelected: Boolean,
     onClick: () -> Unit
 ) {
-    val contentColor by animateColorAsState(
+    val iconColor by animateColorAsState(
         targetValue = if (isSelected) IdealPlayerColors.Secondary else IdealPlayerColors.TextSecondary,
         animationSpec = tween(A2Motion.FastMillis),
-        label = "tabletRailContent"
+        label = "tabletRailIcon"
+    )
+    val labelColor by animateColorAsState(
+        targetValue = if (isSelected) IdealPlayerColors.TextPrimary else IdealPlayerColors.TextSecondary,
+        animationSpec = tween(A2Motion.FastMillis),
+        label = "tabletRailLabel"
     )
     val backgroundColor by animateColorAsState(
         targetValue = if (isSelected) IdealPlayerColors.SurfaceSelected else Color.Transparent,
@@ -972,12 +982,12 @@ private fun TabletNavigationItem(
         Icon(
             imageVector = if (isSelected) item.selectedIcon else item.icon,
             contentDescription = null,
-            tint = contentColor,
+            tint = iconColor,
             modifier = Modifier.size(22.dp)
         )
         Text(
             text = item.label,
-            color = contentColor,
+            color = labelColor,
             style = MaterialTheme.typography.labelSmall,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis

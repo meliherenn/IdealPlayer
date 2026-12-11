@@ -138,13 +138,16 @@ fun A2StatusSurface(
             style = MaterialTheme.typography.headlineSmall,
             textAlign = TextAlign.Center
         )
-        Spacer(Modifier.height(A2Spacing.xs))
-        Text(
-            text = message,
-            color = IdealPlayerColors.TextSecondary,
-            style = MaterialTheme.typography.bodyMedium,
-            textAlign = TextAlign.Center
-        )
+        val distinctMessage = com.idealplayer.app.ui.components.deduplicateStatusMessage(title, message)
+        if (distinctMessage.isNotEmpty()) {
+            Spacer(Modifier.height(A2Spacing.xs))
+            Text(
+                text = distinctMessage,
+                color = IdealPlayerColors.TextSecondary,
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center
+            )
+        }
         if (progressContentDescription != null) {
             Spacer(Modifier.height(A2Spacing.md))
             A2ProgressIndicator(
@@ -189,7 +192,7 @@ fun A2Badge(
 ) {
     val (container, foreground) = when (tone) {
         A2BadgeTone.Neutral -> IdealPlayerColors.SurfaceElevated to IdealPlayerColors.TextSecondary
-        A2BadgeTone.Primary -> IdealPlayerColors.Primary to IdealPlayerColors.TextOnPrimary
+        A2BadgeTone.Primary -> IdealPlayerColors.PrimaryAction to IdealPlayerColors.TextOnPrimary
         A2BadgeTone.Selected -> IdealPlayerColors.SurfaceSelected to IdealPlayerColors.TextPrimary
         A2BadgeTone.Success -> IdealPlayerColors.Success.copy(alpha = 0.18f) to IdealPlayerColors.Success
         A2BadgeTone.Warning -> IdealPlayerColors.Warning.copy(alpha = 0.18f) to IdealPlayerColors.Warning

@@ -77,12 +77,14 @@ import com.idealplayer.app.core.model.Episode
 import com.idealplayer.app.core.player.AspectRatioMode
 import com.idealplayer.app.core.player.PlaybackDiagnostics
 import com.idealplayer.app.core.player.PlayerState
+import com.idealplayer.app.core.player.TrackKind
 import com.idealplayer.app.core.player.VideoQualityMode
 import com.idealplayer.app.core.player.formatNetworkSpeed
 import com.idealplayer.app.core.player.videoResolutionBadge
 import com.idealplayer.app.ui.components.TvFocusContract
 import com.idealplayer.app.ui.components.rememberTvFocusVisualState
 import com.idealplayer.app.ui.components.resolveTvFocusTarget
+import com.idealplayer.app.ui.player.rememberFormattedTracks
 
 @Composable
 internal fun TvPlayerPanelHost(
@@ -136,6 +138,14 @@ internal fun TvPlayerPanelHost(
 ) {
     val panelClockFormat = rememberClockTimeFormat()
     val playerState by playerStates.collectAsStateWithLifecycle()
+    val formattedAudioTracks = rememberFormattedTracks(
+        tracks = playerState.audioTracks,
+        kind = TrackKind.AUDIO
+    )
+    val formattedSubtitleTracks = rememberFormattedTracks(
+        tracks = playerState.subtitleTracks,
+        kind = TrackKind.SUBTITLE
+    )
     val panelDismissLabel = stringResource(
         if (hasParentPanel || activePanel == TvPlayerPanel.CATEGORIES) {
             R.string.player_back
@@ -425,15 +435,14 @@ internal fun TvPlayerPanelHost(
             }
 
             TvPlayerPanel.AUDIO -> {
-                val options = if (playerState.audioTracks.isNotEmpty()) {
-                    playerState.audioTracks.map { track ->
+                val options = if (formattedAudioTracks.isNotEmpty()) {
+                    formattedAudioTracks.map { item ->
                         TvPanelOption(
-                            key = "audio:${track.index}",
-                            title = track.name,
-                            subtitle = if (track.isAudioDescription) stringResource(R.string.player_audio_description)
-                                else track.language.ifBlank { null },
-                            selected = track.isSelected,
-                            onClick = { onSelectAudio(track.index) }
+                            key = "audio:${item.track.index}",
+                            title = item.title,
+                            subtitle = item.subtitle,
+                            selected = item.track.isSelected,
+                            onClick = { onSelectAudio(item.track.index) }
                         )
                     }
                 } else {
@@ -466,13 +475,13 @@ internal fun TvPlayerPanelHost(
                         )
                     )
                     addAll(
-                        playerState.subtitleTracks.map { track ->
+                        formattedSubtitleTracks.map { item ->
                             TvPanelOption(
-                                key = "subtitle:${track.index}",
-                                title = track.name,
-                                subtitle = track.language.ifBlank { null },
-                                selected = track.isSelected,
-                                onClick = { onSelectSubtitle(track.index) }
+                                key = "subtitle:${item.track.index}",
+                                title = item.title,
+                                subtitle = item.subtitle,
+                                selected = item.track.isSelected,
+                                onClick = { onSelectSubtitle(item.track.index) }
                             )
                         }
                     )
@@ -636,9 +645,9 @@ internal fun TvPlayerPanelHost(
                             TvPanelOption(
                                 key = "settings:audio",
                                 title = stringResource(R.string.setting_audio_track),
-                                subtitle = playerState.audioTracks.firstOrNull { it.isSelected }?.name
+                                subtitle = formattedAudioTracks.firstOrNull { it.track.isSelected }?.title
                                     ?: stringResource(R.string.player_not_available),
-                                enabled = playerState.audioTracks.isNotEmpty(),
+                                enabled = formattedAudioTracks.isNotEmpty(),
                                 onClick = onOpenAudioPanel
                             )
                         )
@@ -646,7 +655,7 @@ internal fun TvPlayerPanelHost(
                             TvPanelOption(
                                 key = "settings:subtitle",
                                 title = stringResource(R.string.setting_subtitles),
-                                subtitle = playerState.subtitleTracks.firstOrNull { it.isSelected }?.name
+                                subtitle = formattedSubtitleTracks.firstOrNull { it.track.isSelected }?.title
                                     ?: stringResource(R.string.language_off),
                                 onClick = onOpenSubtitlePanel
                             )

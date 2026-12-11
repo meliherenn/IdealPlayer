@@ -65,6 +65,7 @@ class ActivePlaylistSubscriptionsTest {
             every { content.getLatestAddedSeries(id) } returns tracked(id, seriesRows.getValue(id))
             every { content.getFavoriteSeries(id) } returns tracked(id, seriesRows.getValue(id))
             every { content.getChannels(id) } returns tracked(id, channelRows.getValue(id))
+            every { content.getChannelPreview(id, any()) } returns tracked(id, channelRows.getValue(id))
             every { content.getFavoriteChannels(id) } returns tracked(id, channelRows.getValue(id))
             every { content.getRecentlyWatchedChannels(id) } returns tracked(id, channelRows.getValue(id))
             // Room observers remain subscribed; finite flows complete during a page emission.
@@ -109,9 +110,9 @@ class ActivePlaylistSubscriptionsTest {
         fun source(id: Long, revision: Long = 0) = Playlist(id = id, name = "Source $id", type = PlaylistType.M3U_URL, sourceRevision = revision).toSummary()
         active.value = source(1); awaitRows(listOf(1))
         // Row state can arrive before flatMapLatest attaches the four window observers.
-        // Await all 16 existing + 4 revision + 4 window subscriptions, plus Live TV's favorite and
-        // recent channel counts for its virtual groups, not a timing snapshot.
-        awaitOwnership(1, 26)
+        // Await all 16 existing + 4 revision + 4 window subscriptions + Home's channel preview
+        // + Live TV's favorite and recent channel counts for its virtual groups.
+        awaitOwnership(1, 27)
         val subscriptions = collectors[1]!!
         assertThat(subscriptions).isGreaterThan(0)
         active.value = source(2); awaitRows(listOf(2))

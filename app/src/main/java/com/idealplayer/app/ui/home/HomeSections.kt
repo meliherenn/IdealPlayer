@@ -72,6 +72,12 @@ sealed interface HomeSection {
         override val key: String = "home-recent-channels"
     }
 
+    data class LiveChannels(
+        val channels: List<Channel>
+    ) : HomeSection {
+        override val key: String = "home-live-channels"
+    }
+
     data class ChannelGroups(
         val groups: List<ChannelGroupEntry>
     ) : HomeSection {
@@ -102,6 +108,7 @@ data class HomeSectionsInput(
     val continueWatching: List<WatchHistoryItem> = emptyList(),
     val favoriteChannels: List<Channel> = emptyList(),
     val recentChannels: List<Channel> = emptyList(),
+    val previewChannels: List<Channel> = emptyList(),
     val channelGroups: List<ChannelGroupEntry> = emptyList(),
     val nowPlaying: Map<Long, EpgProgram> = emptyMap(),
     val latestMovies: List<Movie> = emptyList(),
@@ -128,6 +135,7 @@ internal object HomeFocusKeys {
     fun continueWatching(item: WatchHistoryItem): String = "continue-${item.contentType.name}-${item.id}"
     fun favoriteChannel(channel: Channel): String = "fav-channel-${channel.id}"
     fun recentChannel(channel: Channel): String = "channel-${channel.id}"
+    fun liveChannel(channel: Channel): String = "live-channel-${channel.id}"
     fun channelGroup(groupName: String): String = "channel-group-$groupName"
     fun movie(movie: Movie): String = "movie-${movie.id}"
     fun series(series: Series): String = "series-${series.id}"
@@ -150,6 +158,7 @@ fun resolveHomeContentMix(input: HomeSectionsInput): HomeContentMix {
     val hasLive = (input.playlist?.channelCount ?: 0) > 0 ||
         input.favoriteChannels.isNotEmpty() ||
         input.recentChannels.isNotEmpty() ||
+        input.previewChannels.isNotEmpty() ||
         input.channelGroups.any { it.name.isNotBlank() && it.count > 0 }
     val hasVod = (input.playlist?.movieCount ?: 0) > 0 ||
         (input.playlist?.seriesCount ?: 0) > 0 ||
@@ -221,6 +230,7 @@ fun buildHomeLayout(
         .take(maxRailItems)
     val favoriteChannels = input.favoriteChannels.take(maxChannelItems)
     val recentChannels = input.recentChannels.take(maxChannelItems)
+    val previewChannels = input.previewChannels.take(maxChannelItems)
     val channelGroups = input.channelGroups
         .filter { it.name.isNotBlank() && it.count > 0 }
         .take(maxChannelGroups)
@@ -241,7 +251,8 @@ fun buildHomeLayout(
         input.playlist?.channelCount ?: 0,
         input.channelGroups.sumOf { it.count.coerceAtLeast(0) },
         input.favoriteChannels.size,
-        input.recentChannels.size
+        input.recentChannels.size,
+        input.previewChannels.size
     )
     val playlistName = input.playlist?.name.orEmpty()
 
@@ -257,6 +268,9 @@ fun buildHomeLayout(
                 }
                 if (recentChannels.isNotEmpty()) {
                     add(HomeSection.RecentChannels(recentChannels))
+                }
+                if (favoriteChannels.isEmpty() && recentChannels.isEmpty() && previewChannels.isNotEmpty()) {
+                    add(HomeSection.LiveChannels(previewChannels))
                 }
                 if (channelGroups.isNotEmpty()) {
                     add(HomeSection.ChannelGroups(channelGroups))
@@ -319,6 +333,7 @@ fun HomeState.toSectionsInput(): HomeSectionsInput = HomeSectionsInput(
     continueWatching = continueWatching,
     favoriteChannels = favoriteChannels,
     recentChannels = recentChannels,
+    previewChannels = previewChannels,
     channelGroups = channelGroups,
     nowPlaying = nowPlaying,
     latestMovies = latestMovies,
@@ -355,6 +370,7 @@ fun resolveInitialTvFocusKey(layout: HomeLayout): String? {
             is HomeSection.ContinueWatching -> section.items.firstOrNull()?.let(HomeFocusKeys::continueWatching)
             is HomeSection.FavoriteChannels -> section.channels.firstOrNull()?.let(HomeFocusKeys::favoriteChannel)
             is HomeSection.RecentChannels -> section.channels.firstOrNull()?.let(HomeFocusKeys::recentChannel)
+            is HomeSection.LiveChannels -> section.channels.firstOrNull()?.let(HomeFocusKeys::liveChannel)
             is HomeSection.ChannelGroups -> section.groups.firstOrNull()?.let { HomeFocusKeys.channelGroup(it.name) }
             is HomeSection.LatestMovies -> section.movies.firstOrNull()?.let(HomeFocusKeys::movie)
             is HomeSection.LatestSeries -> section.series.firstOrNull()?.let(HomeFocusKeys::series)

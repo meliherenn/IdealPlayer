@@ -138,7 +138,22 @@ fun TvContinueWatchingScreen(
     ) {
         when {
             state.isLoading -> LoadingScreen()
-            state.items.isEmpty() -> EmptyScreen(message = stringResource(R.string.no_content))
+            state.items.isEmpty() -> {
+                val emptyActionFocusRequester = remember { FocusRequester() }
+                LaunchedEffect(isDrawerExpanded) {
+                    if (!isDrawerExpanded) {
+                        withFrameNanos { }
+                        emptyActionFocusRequester.requestFocusSafely()
+                    }
+                }
+                EmptyScreen(
+                    title = stringResource(R.string.continue_watching_empty_title),
+                    message = stringResource(R.string.continue_watching_empty_message),
+                    actionLabel = stringResource(R.string.continue_watching_empty_action),
+                    onAction = { onNavigate(Routes.HOME) },
+                    actionModifier = Modifier.focusRequester(emptyActionFocusRequester)
+                )
+            }
             else -> TvContinueWatchingContent(
                 state = state,
                 onResume = onResume,
@@ -489,7 +504,20 @@ fun TvFavoritesScreen(
         when {
             state.isLoading -> LoadingScreen()
             state.movies.isEmpty() && state.series.isEmpty() && state.channels.isEmpty() -> {
-                EmptyScreen(message = stringResource(R.string.no_content))
+                val emptyActionFocusRequester = remember { FocusRequester() }
+                LaunchedEffect(isDrawerExpanded) {
+                    if (!isDrawerExpanded) {
+                        withFrameNanos { }
+                        emptyActionFocusRequester.requestFocusSafely()
+                    }
+                }
+                EmptyScreen(
+                    title = stringResource(R.string.favorites_empty_title),
+                    message = stringResource(R.string.favorites_empty_message_tv),
+                    actionLabel = stringResource(R.string.favorites_empty_action_live_tv),
+                    onAction = { onNavigate(Routes.LIVE_TV) },
+                    actionModifier = Modifier.focusRequester(emptyActionFocusRequester)
+                )
             }
 
             else -> TvFavoritesContent(

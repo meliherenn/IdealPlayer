@@ -87,7 +87,8 @@ data class TrackInfo(
     val isDefault: Boolean = false,
     val isForced: Boolean = false,
     val isHearingImpaired: Boolean = false,
-    val isAudioDescription: Boolean = false
+    val isAudioDescription: Boolean = false,
+    val providerLabel: String = ""
 )
 
 /**

@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -139,26 +140,21 @@ private fun A2ActionButtonImpl(
         animationSpec = tween(A2Motion.FastMillis),
         label = "a2ActionContainer"
     )
+    val isTv = dimens.isTv
+    val targetBorder = resolveA2ActionBorder(
+        variant = variant,
+        focused = focused,
+        selected = selected,
+        isTv = isTv,
+        focusBorderWidth = dimens.focusBorderWidth
+    )
     val borderColor by animateColorAsState(
-        targetValue = when {
-            focused -> IdealPlayerColors.FocusBorder
-            selected -> IdealPlayerColors.SelectedBorder
-            variant == A2ActionVariant.Secondary -> IdealPlayerColors.Secondary
-            variant == A2ActionVariant.Ghost -> IdealPlayerColors.GlassBorder
-            variant == A2ActionVariant.Destructive -> IdealPlayerColors.Error.copy(alpha = 0.72f)
-            else -> Color.Transparent
-        },
+        targetValue = targetBorder.color,
         animationSpec = tween(A2Motion.FastMillis),
         label = "a2ActionBorder"
     )
     val borderWidth by animateDpAsState(
-        targetValue = when {
-            focused -> dimens.focusBorderWidth
-            selected -> 2.dp
-            variant == A2ActionVariant.Primary -> 0.dp
-            variant == A2ActionVariant.Secondary -> 2.dp
-            else -> 1.dp
-        },
+        targetValue = targetBorder.width,
         animationSpec = tween(A2Motion.FastMillis),
         label = "a2ActionBorderWidth"
     )
@@ -248,6 +244,15 @@ private fun A2ActionButtonImpl(
             style = MaterialTheme.typography.labelLarge,
             textAlign = TextAlign.Center
         )
+        if (selected && !loading) {
+            Spacer(Modifier.width(A2Spacing.xs))
+            Icon(
+                imageVector = Icons.Filled.Check,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = foreground
+            )
+        }
     }
 }
 
@@ -395,6 +400,30 @@ private fun A2IconButtonImpl(
     }
 }
 
+internal data class A2ActionBorderStyle(
+    val color: Color,
+    val width: Dp
+)
+
+internal fun resolveA2ActionBorder(
+    variant: A2ActionVariant,
+    focused: Boolean,
+    selected: Boolean,
+    isTv: Boolean,
+    focusBorderWidth: Dp
+): A2ActionBorderStyle = when {
+    focused -> A2ActionBorderStyle(IdealPlayerColors.FocusBorder, focusBorderWidth)
+    selected -> if (isTv) {
+        A2ActionBorderStyle(IdealPlayerColors.SelectedBorder, 2.dp)
+    } else {
+        A2ActionBorderStyle(IdealPlayerColors.SelectedBorder.copy(alpha = 0.45f), 1.dp)
+    }
+    variant == A2ActionVariant.Secondary -> A2ActionBorderStyle(IdealPlayerColors.GlassBorder, 1.dp)
+    variant == A2ActionVariant.Ghost -> A2ActionBorderStyle(IdealPlayerColors.GlassBorder, 1.dp)
+    variant == A2ActionVariant.Destructive -> A2ActionBorderStyle(IdealPlayerColors.Error.copy(alpha = 0.72f), 1.dp)
+    else -> A2ActionBorderStyle(Color.Transparent, 0.dp)
+}
+
 private fun actionContainerColor(
     variant: A2ActionVariant,
     selected: Boolean,
@@ -411,7 +440,7 @@ private fun actionContainerColor(
         }
     }
     return when (variant) {
-        A2ActionVariant.Primary -> if (pressed) IdealPlayerColors.PrimaryPressed else IdealPlayerColors.Primary
+        A2ActionVariant.Primary -> if (pressed) IdealPlayerColors.PrimaryPressed else IdealPlayerColors.PrimaryAction
         A2ActionVariant.Secondary -> if (pressed) IdealPlayerColors.SurfaceVariant else IdealPlayerColors.SurfaceElevated
         A2ActionVariant.Ghost -> if (pressed) IdealPlayerColors.GlassBackground else Color.Transparent
         A2ActionVariant.Destructive -> if (pressed) {

@@ -48,6 +48,7 @@ class HomeViewModelTest {
     private val settingsFlow = MutableStateFlow(AppSettings())
     private val favoriteChannelsFlow = MutableStateFlow<List<Channel>>(emptyList())
     private val recentChannelsFlow = MutableStateFlow<List<Channel>>(emptyList())
+    private val previewChannelsFlow = MutableStateFlow<List<Channel>>(emptyList())
     private val channelGroupCountsFlow = MutableStateFlow<Map<String, Int>>(emptyMap())
     private val favoriteMoviesFlow = MutableStateFlow<List<Movie>>(emptyList())
     private val favoriteSeriesFlow = MutableStateFlow<List<Series>>(emptyList())
@@ -78,6 +79,7 @@ class HomeViewModelTest {
         every { contentRepository.getContinueWatching(any()) } returns flowOf(emptyList())
         every { contentRepository.getFavoriteChannels(any()) } returns favoriteChannelsFlow
         every { contentRepository.getRecentlyWatchedChannels(any()) } returns recentChannelsFlow
+        every { contentRepository.getChannelPreview(any(), any()) } returns previewChannelsFlow
         every { contentRepository.getChannelGroupCounts(any()) } returns channelGroupCountsFlow
         every { contentRepository.getFavoriteMovies(any()) } returns favoriteMoviesFlow
         every { contentRepository.getFavoriteSeries(any()) } returns favoriteSeriesFlow
@@ -258,5 +260,29 @@ class HomeViewModelTest {
 
         assertThat(viewModel.state.value.recentChannels).isEmpty()
         assertThat(viewModel.state.value.favoriteChannels).containsExactly(fav)
+    }
+
+    @Test
+    fun `first-run live-only playlist populates previewChannels and loads nowPlaying EPG for them`() = viewModelTest {
+        val ch1 = Channel(id = 11L, playlistId = 1L, name = "News 1", streamUrl = "https://example.test/11.ts", epgChannelId = "news-1")
+        val program = EpgProgram(channelId = "news-1", title = "Evening Bulletin", startTime = 1_000L, endTime = 5_000L)
+        previewChannelsFlow.value = listOf(ch1)
+        coEvery { epgRepository.getCurrentProgramsForChannels(listOf(ch1)) } returns mapOf(11L to program)
+
+        activePlaylist.value = PlaylistSummary(
+            id = 1L,
+            name = "Live Only",
+            type = PlaylistType.M3U_URL,
+            isActive = true,
+            channelCount = 1,
+            movieCount = 0,
+            seriesCount = 0
+        )
+
+        val viewModel = createViewModel()
+        runCurrent()
+
+        assertThat(viewModel.state.value.previewChannels).containsExactly(ch1)
+        assertThat(viewModel.state.value.nowPlaying).containsEntry(11L, program)
     }
 }

@@ -632,8 +632,13 @@ fun ErrorScreen(
 @Composable
 fun EmptyScreen(
     message: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    title: String = stringResource(R.string.no_content),
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    actionModifier: Modifier = Modifier
 ) {
+    val distinctMessage = deduplicateStatusMessage(title, message)
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -642,8 +647,11 @@ fun EmptyScreen(
     ) {
         A2StatusSurface(
             type = A2StatusType.Empty,
-            title = stringResource(R.string.no_content),
-            message = message,
+            title = title,
+            message = distinctMessage,
+            actionLabel = actionLabel,
+            onAction = onAction,
+            actionModifier = actionModifier,
             modifier = Modifier
                 .fillMaxWidth(0.82f)
                 .widthIn(max = 560.dp)
@@ -750,7 +758,7 @@ fun QuickCategoryBar(
                 label = { Text(cat?.let(labelForCategory) ?: allLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = IdealPlayerColors.SurfaceSelected,
-                    selectedLabelColor = IdealPlayerColors.Secondary,
+                    selectedLabelColor = IdealPlayerColors.TextPrimary,
                     containerColor = IdealPlayerColors.SurfaceVariant,
                     labelColor = IdealPlayerColors.TextSecondary
                 ),

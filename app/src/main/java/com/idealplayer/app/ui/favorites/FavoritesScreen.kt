@@ -61,6 +61,7 @@ fun FavoritesScreen(
     onSeriesClick: (Long) -> Unit,
     onPlayChannel: (String, String, Long, String?) -> Unit,
     modifier: Modifier = Modifier,
+    onBrowseLiveTv: (() -> Unit)? = null,
     viewModel: TvFavoritesViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -70,6 +71,7 @@ fun FavoritesScreen(
         onMovieClick = onMovieClick,
         onSeriesClick = onSeriesClick,
         onPlayChannel = onPlayChannel,
+        onBrowseLiveTv = onBrowseLiveTv,
         modifier = modifier
     )
 }
@@ -81,7 +83,8 @@ internal fun FavoritesContent(
     onMovieClick: (Long) -> Unit,
     onSeriesClick: (Long) -> Unit,
     onPlayChannel: (String, String, Long, String?) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onBrowseLiveTv: (() -> Unit)? = null
 ) {
     val dimens = LocalIdealPlayerDimens.current
     val title = stringResource(R.string.favorites)
@@ -95,7 +98,7 @@ internal fun FavoritesContent(
             title = title,
             totalCount = totalCount,
             statusTitle = stringResource(R.string.loading),
-            statusMessage = stringResource(R.string.loading),
+            statusMessage = stringResource(R.string.favorites_loading_message),
             statusType = A2StatusType.Loading,
             modifier = modifier
         )
@@ -103,9 +106,11 @@ internal fun FavoritesContent(
         totalCount == 0 -> FavoritesStatusContent(
             title = title,
             totalCount = totalCount,
-            statusTitle = title,
-            statusMessage = stringResource(R.string.no_content),
+            statusTitle = stringResource(R.string.favorites_empty_title),
+            statusMessage = stringResource(R.string.favorites_empty_message),
             statusType = A2StatusType.Empty,
+            actionLabel = if (onBrowseLiveTv != null) stringResource(R.string.favorites_empty_action_live_tv) else null,
+            onAction = onBrowseLiveTv,
             modifier = modifier
         )
 
@@ -206,7 +211,9 @@ private fun FavoritesStatusContent(
     statusTitle: String,
     statusMessage: String,
     statusType: A2StatusType,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null
 ) {
     val dimens = LocalIdealPlayerDimens.current
 
@@ -228,6 +235,8 @@ private fun FavoritesStatusContent(
                 title = statusTitle,
                 message = statusMessage,
                 stateDescription = statusMessage,
+                actionLabel = actionLabel,
+                onAction = onAction,
                 modifier = Modifier
                     .widthIn(max = 520.dp)
                     .fillMaxWidth()
