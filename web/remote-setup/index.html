@@ -25,9 +25,21 @@
             <input id="pairingCode" class="code-input" inputmode="latin-prose" maxlength="8" autocomplete="one-time-code" placeholder="A7K9Q2BC" />
             <div class="status-chip" id="pairingState">Bekliyor</div>
           </div>
+
+          <div class="fingerprint-panel" id="fingerprintPanel" hidden>
+            <div class="fingerprint-header">
+              <span class="fingerprint-label">TV güvenlik parmak izi</span>
+              <strong class="fingerprint-code" id="fingerprintValue">------</strong>
+            </div>
+            <p class="fingerprint-hint" id="fingerprintHint"></p>
+            <label class="fingerprint-confirm" id="fingerprintConfirmRow" hidden>
+              <input id="fingerprintConfirm" type="checkbox" />
+              <span>TV ekranındaki 6 karakterli güvenlik koduyla eşleştiğini onaylıyorum.</span>
+            </label>
+          </div>
         </div>
 
-        <div class="summary-grid" aria-label="Kurulum ozeti">
+        <div class="summary-grid" aria-label="Kurulum özeti">
           <div>
             <strong>3</strong>
             <span>Giriş tipi</span>
@@ -37,8 +49,8 @@
             <span>QR hazır</span>
           </div>
           <div>
-            <strong>SSL</strong>
-            <span>Form güvenli</span>
+            <strong>E2EE</strong>
+            <span>Uçtan uca şifreli</span>
           </div>
         </div>
       </section>
@@ -67,13 +79,13 @@
 
             <label class="field optional-field">
               <span>EPG URL</span>
-              <input name="epgUrl" inputmode="url" autocomplete="url" placeholder="https://example.com/epg.xml" />
+              <input name="epgUrl" inputmode="url" autocomplete="url" placeholder="https://example.test/epg.xml" />
             </label>
 
             <div class="mode-fields active" data-fields="xtream">
               <label class="field wide">
                 <span>Sunucu URL</span>
-                <input name="serverUrl" inputmode="url" autocomplete="url" placeholder="https://portal.example.com" />
+                <input name="serverUrl" inputmode="url" autocomplete="url" placeholder="https://portal.example.test" />
               </label>
               <label class="field">
                 <span>Kullanıcı adı</span>
@@ -88,7 +100,7 @@
             <div class="mode-fields" data-fields="m3u">
               <label class="field wide">
                 <span>M3U / M3U8 URL</span>
-                <input name="m3uUrl" inputmode="url" autocomplete="url" placeholder="https://example.com/list.m3u" />
+                <input name="m3uUrl" inputmode="url" autocomplete="url" placeholder="https://example.test/list.m3u" />
               </label>
             </div>
 
@@ -97,7 +109,7 @@
                 <input id="m3uFile" name="m3uFile" type="file" accept=".m3u,.m3u8,.txt,application/vnd.apple.mpegurl,text/plain" />
                 <span class="file-icon">+</span>
                 <strong id="fileTitle">M3U dosyası seç</strong>
-                <small id="fileMeta">Dosya sadece bu oturumda okunur.</small>
+                <small id="fileMeta">Dosya tarayıcıda sıkıştırılıp şifrelenerek TV’ye gönderilir.</small>
               </label>
             </div>
           </div>
@@ -114,8 +126,7 @@
           </div>
 
           <div class="submit-row">
-            <button class="primary-button" type="submit">TV’ye gönder</button>
-            <button class="secondary-button" id="copyPayload" type="button">Payload kopyala</button>
+            <button class="primary-button" id="submitButton" type="submit">TV’ye gönder</button>
           </div>
         </form>
 
@@ -124,7 +135,7 @@
             <p class="eyebrow">Durum</p>
             <h3 id="resultTitle">Hazır</h3>
           </div>
-          <p id="resultText">TV kodu ve kaynak bilgileri girildiğinde kurulum paketi hazırlanır.</p>
+          <p id="resultText">TV kodu ve kaynak bilgileri girildiğinde şifreli kurulum paketi hazırlanır.</p>
         </aside>
       </section>
     </main>
@@ -134,6 +145,7 @@
       <a href="/review/licenses">Demo Lisansları / Demo Licenses</a>
     </footer>
 
+    <script src="./crypto.js" defer></script>
     <script src="./app.js" defer></script>
   </body>
 </html>

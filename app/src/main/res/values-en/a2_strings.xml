@@ -22,6 +22,8 @@
     <string name="a2_action_choose_playlist_file">Choose playlist file</string>
     <string name="a2_action_change_playlist_file">Change playlist file</string>
     <string name="a2_action_remote_add">Add Remotely with QR</string>
+    <string name="a2_action_add">Add</string>
+    <string name="a2_action_regenerate_code">Generate New Code</string>
     <string name="a2_action_cancel_close">Cancel / Close</string>
     <string name="a2_hint_ok_open">Press OK to open</string>
     <string name="a2_hint_ok_add">Press OK to add</string>
@@ -99,10 +101,21 @@
     <string name="a2_connected_idealplayer_description">Start a secure pairing session from your phone without typing lengthy playlist details with the remote.</string>
     <string name="a2_connected_idealplayer_qr_description">Connected IdealPlayer pairing QR code</string>
     <string name="a2_tv_pairing_code">TV Pairing Code</string>
+    <string name="a2_tv_pairing_fingerprint">Security Fingerprint</string>
     <string name="a2_address">Connection URL</string>
+    <string name="a2_pairing_opening">Opening secure pairing session…</string>
+    <string name="a2_pairing_saving">Saving playlist…</string>
     <string name="a2_pairing_completed">Pairing complete! Your playlist is transferring to the TV…</string>
+    <string name="a2_pairing_expired">The pairing session expired. Generate a new code to try again.</string>
     <string name="a2_pairing_error">An error occurred while pairing.</string>
+    <string name="a2_pairing_error_disabled">Connected IdealPlayer is not enabled in this build.</string>
+    <string name="a2_pairing_error_connect">Could not connect to the Connected IdealPlayer server.</string>
+    <string name="a2_pairing_error_invalid_payload">The received encrypted setup package could not be verified.</string>
+    <string name="a2_pairing_error_save">Could not save the playlist.</string>
     <string name="a2_pairing_pending">The session is open. Send the playlist to the TV from the Connected IdealPlayer form.</string>
+    <string name="a2_pairing_confirm_title">Add received playlist</string>
+    <string name="a2_pairing_confirm_message_with_host">Playlist: %1$s\nType: %2$s\nHost: %3$s\n\nDo you want to add this playlist to your TV?</string>
+    <string name="a2_pairing_confirm_message_without_host">Playlist: %1$s\nType: %2$s\n\nDo you want to add this playlist to your TV?</string>
 
     <!-- Parental control -->
     <string name="a2_child_lock">Child Lock</string>

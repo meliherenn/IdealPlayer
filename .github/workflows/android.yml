@@ -47,20 +47,16 @@ jobs:
       - name: Test verification tools
         run: python3 -m unittest discover -s scripts/tests -v
 
-      - name: Set up Node for companion security tests
+      - name: Set up Node for Connected IdealPlayer tests
         uses: actions/setup-node@v4
         with:
           node-version: "24"
+          cache: "npm"
 
-      - name: Set up Deno for edge security tests
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: "v2.9.7"
-
-      - name: Verify companion and edge privacy behavior
+      - name: Verify Connected IdealPlayer protocol and companion security
         run: |
-          node --test web/remote-setup/tests/security.test.cjs
-          deno test --allow-env=CONNECTED_IDEALPLAYER_ALLOWED_ORIGINS supabase/functions/idealplayer-remote-setup/index_test.ts
+          npm ci
+          npm test
 
       - name: Install checksum-pinned bundletool
         run: bash scripts/ensure_bundletool.sh

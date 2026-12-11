@@ -1,0 +1,16 @@
+{
+  "name": "idealplayer-connected-setup",
+  "private": true,
+  "version": "2.0.0",
+  "description": "Connected IdealPlayer v2 Netlify Functions and companion web tests",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test netlify/tests/*.test.mjs web/remote-setup/tests/*.test.cjs",
+    "generate:vector": "node scripts/generate_connected_v2_vector.mjs"
+  },
+  "dependencies": {
+    "@netlify/blobs": "^11.1.12"
+  }
+}
