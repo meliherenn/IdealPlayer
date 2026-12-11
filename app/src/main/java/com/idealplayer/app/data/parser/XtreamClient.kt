@@ -296,9 +296,13 @@ class XtreamClient @Inject constructor(
                 val seasonNum = seasonKey.toIntOrNull()
                     ?: Regex("""\d+""").find(seasonKey)?.value?.toIntOrNull()
                     ?: 1
+                val episodeNumbers = resolveXtreamEpisodeNumbers(
+                    seasonNum,
+                    episodeList.map { it.episodeNum to it.title }
+                )
                 episodeList.forEachIndexed { index, episode ->
                     val streamId = episode.id.ifBlank { episode.episodeNum.toString() }
-                    val episodeNumber = episode.episodeNum.takeIf { it > 0 } ?: (index + 1)
+                    val episodeNumber = episodeNumbers[index]
                     val streamUrl = episode.directSource
                         .trim()
                         .takeIf { it.isHttpStreamUrl() }
@@ -592,6 +596,26 @@ data class XtreamVodMetadata(
     val rating: Double = 0.0,
     val tmdbId: Int = 0
 )
+
+private val titleSeasonEpisodePattern = Regex("""(?i)\bS(\d{1,2})\s*\.?\s*E(\d{1,4})\b""")
+
+/**
+ * Episode numbers for one season. Providers usually send a usable `episode_num`; missing ones fall
+ * back to list position. Some reuse the same number for every episode of a weekly show, which
+ * makes "next episode" lookups ambiguous, so within such a season an explicit SxxEyy in the title
+ * for this season wins.
+ */
+internal fun resolveXtreamEpisodeNumbers(season: Int, episodes: List<Pair<Int, String>>): List<Int> {
+    val provided = episodes.mapIndexed { index, (number, _) -> number.takeIf { it > 0 } ?: (index + 1) }
+    if (provided.toSet().size == provided.size) return provided
+    return episodes.mapIndexed { index, (_, title) ->
+        titleSeasonEpisodePattern.find(title)
+            ?.takeIf { it.groupValues[1].toIntOrNull() == season }
+            ?.groupValues?.get(2)?.toIntOrNull()
+            ?.takeIf { it > 0 }
+            ?: provided[index]
+    }
+}
 
 internal fun parseXtreamVodMetadata(element: JsonElement, serverUrl: String): XtreamVodMetadata? {
     val root = element as? JsonObject ?: return null

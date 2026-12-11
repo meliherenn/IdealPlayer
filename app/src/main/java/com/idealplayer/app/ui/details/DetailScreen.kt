@@ -867,7 +867,14 @@ internal fun MobileDetailContent(
                                 color = IdealPlayerColors.TextTertiary, maxLines = 2)
                         }
                         Spacer(modifier = Modifier.height(8.dp))
-                        DetailMetaRow(year, rating, genre, movie?.duration ?: series?.episodeCount?.takeIf { it > 0 } ?: 0)
+                        DetailMetaRow(
+                            year = year,
+                            rating = rating,
+                            genre = genre,
+                            runtime = movie?.duration ?: 0,
+                            seasonCount = if (series != null) state.seasons.size else 0,
+                            episodeCount = series?.episodeCount ?: 0
+                        )
                         // Overview
                         if (plot.isNotBlank()) { 
                             Spacer(modifier = Modifier.height(8.dp))
@@ -920,7 +927,14 @@ internal fun MobileDetailContent(
                             )
                         }
                         Spacer(modifier = Modifier.height(6.dp))
-                        DetailMetaRow(year, rating, genre, movie?.duration ?: series?.episodeCount?.takeIf { it > 0 } ?: 0)
+                        DetailMetaRow(
+                            year = year,
+                            rating = rating,
+                            genre = genre,
+                            runtime = movie?.duration ?: 0,
+                            seasonCount = if (series != null) state.seasons.size else 0,
+                            episodeCount = series?.episodeCount ?: 0
+                        )
                     }
                 }
 
@@ -1100,7 +1114,26 @@ private fun MetadataLoadingIndicator(isLoading: Boolean, modifier: Modifier = Mo
 }
 
 @Composable
-private fun DetailMetaRow(year: Int, rating: Double, genre: String, runtime: Int = 0) {
+private fun DetailMetaChip(text: String) {
+    Surface(shape = RoundedCornerShape(6.dp), color = IdealPlayerColors.SurfaceVariant) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelMedium,
+            color = IdealPlayerColors.TextSecondary,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@Composable
+private fun DetailMetaRow(
+    year: Int,
+    rating: Double,
+    genre: String,
+    runtime: Int = 0,
+    seasonCount: Int = 0,
+    episodeCount: Int = 0
+) {
     Row(
         horizontalArrangement = Arrangement.spacedBy(8.dp), 
         verticalAlignment = Alignment.CenterVertically,
@@ -1133,15 +1166,12 @@ private fun DetailMetaRow(year: Int, rating: Double, genre: String, runtime: Int
                 }
             }
         }
-        if (runtime > 0) {
-            Surface(shape = RoundedCornerShape(6.dp), color = IdealPlayerColors.SurfaceVariant) {
-                Text(
-                    com.idealplayer.app.ui.components.runtimeLabel(runtime),
-                    style = MaterialTheme.typography.labelMedium, 
-                    color = IdealPlayerColors.TextSecondary,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-            }
+        if (runtime > 0) DetailMetaChip(com.idealplayer.app.ui.components.runtimeLabel(runtime))
+        if (seasonCount > 1) {
+            DetailMetaChip(pluralStringResource(R.plurals.detail_season_count, seasonCount, seasonCount))
+        }
+        if (episodeCount > 0) {
+            DetailMetaChip(pluralStringResource(R.plurals.detail_episode_count, episodeCount, episodeCount))
         }
         if (genre.isNotBlank()) {
             val shortGenre = genre.split(",").take(2).joinToString(", ") { it.trim() }
@@ -1340,13 +1370,15 @@ private fun DetailActionButtons(
             onClick = onToggleFavorite
         )
 
-        // Trailer (when TMDB has one). On TV it is a labelled action next to Play.
+        // Trailer (when TMDB has one). On TV it sits next to Play; on mobile it follows the
+        // heart, labelled, so it never reads as a second play button when the row wraps.
         if (!isTv && effectiveTrailerUrl.isNotBlank()) {
-            A2IconButton(
-                icon = Icons.Filled.PlayCircle,
-                contentDescription = stringResource(R.string.a2_trailer),
-                onClick = onOpenTrailer,
-                variant = A2ActionVariant.Ghost
+            A2ActionButton(
+                text = stringResource(R.string.a2_trailer),
+                icon = Icons.Filled.Movie,
+                modifier = Modifier.testTag("detail-trailer"),
+                variant = A2ActionVariant.Secondary,
+                onClick = onOpenTrailer
             )
         }
     }
@@ -1452,7 +1484,7 @@ private fun EpisodeRow(
                 color = IdealPlayerColors.SurfaceSelected,
                 border = BorderStroke(1.dp, IdealPlayerColors.SelectedBorder)
             ) {
-                Text(stringResource(R.string.action_resume), style = MaterialTheme.typography.labelSmall, color = IdealPlayerColors.Secondary,
+                Text(stringResource(if (episode.isWatchedToEnd) R.string.episode_watched else R.string.action_resume), style = MaterialTheme.typography.labelSmall, color = IdealPlayerColors.Secondary,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
             }
         }
@@ -1568,7 +1600,9 @@ private fun TvEpisodeRow(
                     if (episode.lastPosition > 0) {
                         if (episode.durationMinutes > 0) Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = stringResource(R.string.action_resume),
+                            text = stringResource(
+                                if (episode.isWatchedToEnd) R.string.episode_watched else R.string.action_resume
+                            ),
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                             color = IdealPlayerColors.Secondary
                         )

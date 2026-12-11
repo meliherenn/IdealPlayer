@@ -144,6 +144,8 @@
     <string name="channels">Kanallar</string>
     <string name="now_playing">Şu An Oynatılan</string>
     <string name="up_next">Sıradaki</string>
+    <string name="tv_up_next_countdown">%1$d sn içinde başlıyor</string>
+    <string name="tv_up_next_hint">OK: Şimdi izle  ·  Geri: İptal</string>
     <string name="epg">Yayın Akışı</string>
     <string name="buffering">Önbelleğe alınıyor…</string>
     <string name="retry_no_internet_attempt">İnternet bağlantınızı kontrol edin (%1$d/%2$d)</string>
@@ -187,11 +189,14 @@
     
     <string name="action_play">Oynat</string>
     <string name="action_play_episode">Oynat S%1$dE%2$d</string>
+    <string name="episode_watched">İzlendi</string>
     <string name="action_resume_episode">Devam Et S%1$dE%2$d</string>
     <string name="action_pause">Duraklat</string>
     <string name="action_details">Detaylar</string>
     <string name="action_resume">Devam Et</string>
     <string name="section_continue_watching">İzlemeye Devam Et</string>
+    <string name="section_up_next">Sıradaki Bölümler</string>
+    <string name="action_up_next">Sıradaki</string>
     <string name="section_favorites">Favoriler</string>
     <string name="section_recent_channels">Son Kanallar</string>
     <string name="section_latest_movies">Son Eklenen Filmler</string>
@@ -388,6 +393,7 @@
     <string name="category_editor_empty">Bu türde kategori yok.</string>
     <string name="close">Kapat</string>
     <string name="settings_watch_next">Android TV ana ekranında \"İzlemeye devam et\"</string>
+    <string name="home_hero_up_next_badge">SIRADAKİ BÖLÜM</string>
     <string name="home_hero_continue_badge">KALDIĞIN YERDEN</string>
     <string name="home_hero_new_badge">YENİ EKLENDİ</string>
     <string name="home_hero_last_channel_badge">SON İZLEDİĞİN</string>

@@ -181,6 +181,8 @@ fun PlayerScreen(
     val showSwitchingOverlay = isChannelSwitching && !playerState.isPlaybackConfirmed
     val showBufferingOverlay = playerState.playbackState == PlaybackState.BUFFERING &&
         !playerState.isPlaybackConfirmed
+    // Cancel hides the card for this next episode only; the following episode offers its own.
+    var upNextDismissedForId by rememberSaveable { mutableStateOf<Long?>(null) }
     val showUpNext by remember(isTv, isSeriesPlayback, session.nextEpisode, showSettingsSheet) {
         derivedStateOf {
         val progressState = rawPlayerState.value
@@ -188,6 +190,7 @@ fun PlayerScreen(
             !showSettingsSheet &&
             isSeriesPlayback &&
             session.nextEpisode != null &&
+            session.nextEpisode?.id != upNextDismissedForId &&
             (
                 progressState.playbackState == PlaybackState.ENDED ||
                     (
@@ -808,7 +811,7 @@ fun PlayerScreen(
                 ) {
                     Column(
                         modifier = Modifier
-                            .widthIn(max = 280.dp)
+                            .widthIn(max = 320.dp)
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -824,12 +827,17 @@ fun PlayerScreen(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             FilledTonalButton(
                                 onClick = {
                                     controlsVisible = false
                                     viewModel.playNextEpisode()
                                 },
+                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                 colors = ButtonDefaults.filledTonalButtonColors(
                                     containerColor = IdealPlayerColors.Primary,
                                     contentColor = Color.White
@@ -837,14 +845,22 @@ fun PlayerScreen(
                             ) {
                                 Icon(Icons.Filled.SkipNext, contentDescription = null)
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(stringResource(R.string.next_episode))
+                                Text(
+                                    text = stringResource(R.string.next_episode),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             OutlinedButton(
-                                onClick = { controlsVisible = true },
+                                onClick = {
+                                    upNextDismissedForId = nextEpisode.id
+                                    viewModel.cancelAutoPlayNext()
+                                },
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f))
                             ) {
-                                Text(stringResource(R.string.cancel))
+                                Text(stringResource(R.string.cancel), maxLines = 1, softWrap = false)
                             }
                         }
                     }

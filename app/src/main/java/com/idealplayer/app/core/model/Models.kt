@@ -179,6 +179,9 @@ data class Episode(
 ) {
     /** Provider runtime rounded to whole minutes for display. */
     val durationMinutes: Int get() = (duration.coerceAtLeast(0) + 30) / 60
+
+    /** Played to the end (same 95% threshold as Continue Watching and Up Next). */
+    val isWatchedToEnd: Boolean get() = totalDuration > 0L && lastPosition >= totalDuration * 0.95
 }
 
 data class Category(
@@ -215,7 +218,9 @@ data class WatchHistoryItem(
     val timestamp: Long = System.currentTimeMillis(),
     val seasonNumber: Int = 0,
     val episodeNumber: Int = 0,
-    val seriesName: String = ""
+    val seriesName: String = "",
+    /** Owning series for SERIES rows (contentId is the episode); 0 when unknown. Not persisted. */
+    val seriesId: Long = 0
 )
 
 data class SearchResult(

@@ -111,6 +111,21 @@ class ContentAccessRepositoryTest {
         assertThat(content.getSeriesResumeEpisode(13)?.id).isEqualTo(14L)
     }
 
+    @Test fun `series history rows carry their series id for the detail page`() = runBlocking<Unit> {
+        val series = content.getContinueWatching().first().single { it.contentType == ContentType.SERIES }
+        assertThat(series.contentId).isEqualTo(14L)
+        assertThat(series.seriesId).isEqualTo(13L)
+        assertThat(content.getContinueWatching().first().filter { it.contentType != ContentType.SERIES }.map { it.seriesId }).containsExactly(0L, 0L)
+    }
+
+    @Test fun `a finished last episode resumes at the next episode`() = runBlocking<Unit> {
+        db.episodeDao().insertAll(listOf(EpisodeEntity(id = 15, seriesId = 13, name = "Episode 2", seasonNumber = 1, episodeNumber = 2, streamUrl = "https://example.test/series/next")))
+        assertThat(content.getSeriesResumeEpisode(13)?.id).isEqualTo(14L)
+        db.watchHistoryDao().deleteAll()
+        db.watchHistoryDao().insert(WatchHistoryEntity(contentId = 14, contentType = "SERIES", title = "History", streamUrl = "https://example.test/history/finished", progress = 0.97f, position = 97, totalDuration = 100))
+        assertThat(content.getSeriesResumeEpisode(13)?.id).isEqualTo(15L)
+    }
+
     @Test fun `unlock restores access while missing category stays blocked under lock`() = runBlocking<Unit> {
         db.channelDao().insertAll(listOf(ChannelEntity(id = 31, playlistId = 1, name = "Unknown", streamUrl = "https://example.test/unknown")))
         assertThat(content.getChannel(31)).isNull()

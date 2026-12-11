@@ -771,11 +771,20 @@ class ContentRepository @Inject constructor(
         val lastWatchedEpisodeId = series?.lastWatchedEpisodeId ?: 0L
         if (lastWatchedEpisodeId > 0) {
             episodeDao.getById(lastWatchedEpisodeId)?.takeIf { it.seriesId == seriesId }
-                ?.toCatalogModel()?.let { return it }
+                ?.let { return advancePastFinishedEpisode(it).toCatalogModel() }
         }
 
-        episodeDao.getLastWatched(seriesId)?.toCatalogModel()?.let { return it }
+        episodeDao.getLastWatched(seriesId)?.let { return advancePastFinishedEpisode(it).toCatalogModel() }
         return getAllEpisodes(seriesId).firstOrNull()
+    }
+
+    /** A finished episode resumes as the next one, matching the Home "Up Next" rail. */
+    private suspend fun advancePastFinishedEpisode(episode: EpisodeEntity): EpisodeEntity {
+        val progress = watchHistoryDao.getByContent(episode.id, ContentType.SERIES.name)?.progress ?: return episode
+        if (progress < UP_NEXT_FINISHED_PROGRESS) return episode
+        return episodeDao.getEpisode(episode.seriesId, episode.seasonNumber, episode.episodeNumber + 1)
+            ?: episodeDao.getEpisode(episode.seriesId, episode.seasonNumber + 1, 1)
+            ?: episode
     }
 
     suspend fun updateSeriesLastWatchedEpisode(seriesId: Long, episodeId: Long) = withContext(Dispatchers.IO) {
@@ -1002,19 +1011,66 @@ class ContentRepository @Inject constructor(
     fun getContinueWatching(playlistId: Long? = null): Flow<List<WatchHistoryItem>> =
         allowedHistory(watchHistoryDao.getContinueWatching(), playlistId).map(::dedupeContinueWatching)
 
+    /**
+     * The next unwatched episode of every series whose most recent episode was watched to the end.
+     * Items reuse [WatchHistoryItem] so Home can render them with the Continue Watching card.
+     */
+    fun getUpNextEpisodes(playlistId: Long, limit: Int = 12): Flow<List<WatchHistoryItem>> =
+        allowedHistory(watchHistoryDao.getRecentByType(ContentType.SERIES.name, 100), playlistId)
+            .map { history -> buildUpNext(history, limit) }
+            .flowOn(Dispatchers.IO)
+
+    private suspend fun buildUpNext(history: List<WatchHistoryItem>, limit: Int): List<WatchHistoryItem> {
+        val episodes = history.mapNotNull { item -> episodeDao.getById(item.contentId) }.associateBy { it.id }
+        val startedEpisodeIds = history
+            .filter { it.progress > UP_NEXT_STARTED_PROGRESS }
+            .mapTo(HashSet()) { it.contentId }
+        val finishedEpisodes = selectFinishedSeriesEpisodes(history) { episodeId -> episodes[episodeId]?.seriesId }
+        return buildList {
+            for (finished in finishedEpisodes) {
+                if (size >= limit) break
+                val episode = episodes[finished.contentId] ?: continue
+                val next = episodeDao.getEpisode(episode.seriesId, episode.seasonNumber, episode.episodeNumber + 1)
+                    ?: episodeDao.getEpisode(episode.seriesId, episode.seasonNumber + 1, 1)
+                    ?: continue
+                if (next.id in startedEpisodeIds) continue
+                val series = seriesDao.getById(episode.seriesId) ?: continue
+                add(WatchHistoryItem(
+                    contentId = next.id,
+                    contentType = ContentType.SERIES,
+                    title = next.name,
+                    // Landscape card: prefer the wide series backdrop, then the episode still.
+                    posterUrl = series.backdropUrl.takeIf(::isUsableArtworkUrl)
+                        ?: next.posterUrl.takeIf(::isUsableArtworkUrl)
+                        ?: series.posterUrl,
+                    streamUrl = "",
+                    totalDuration = next.duration.coerceAtLeast(0) * 1000L,
+                    timestamp = finished.timestamp,
+                    seasonNumber = next.seasonNumber,
+                    episodeNumber = next.episodeNumber,
+                    seriesName = series.name,
+                    seriesId = series.id
+                ))
+            }
+        }
+    }
+
     private fun allowedHistory(source: Flow<List<WatchHistoryEntity>>, playlistId: Long? = null): Flow<List<WatchHistoryItem>> =
         combine(source, access.changes) { list, policy ->
-            list.filter {
+            list.mapNotNull {
                 val type = runCatching { ContentType.valueOf(it.contentType) }.getOrNull()
+                // History stores the episode id; keep its series so Detail opens the right show.
+                val seriesId = if (type == ContentType.SERIES) episodeDao.getById(it.contentId)?.seriesId ?: 0L else 0L
                 val owner = if (playlistId == null) null else when (type) {
                     ContentType.LIVE -> channelDao.getById(it.contentId)?.playlistId
                     ContentType.MOVIE -> movieDao.getById(it.contentId)?.playlistId
-                    ContentType.SERIES -> episodeDao.getById(it.contentId)?.seriesId?.let { id -> seriesDao.getById(id)?.playlistId }
+                    ContentType.SERIES -> seriesId.takeIf { id -> id > 0L }?.let { id -> seriesDao.getById(id)?.playlistId }
                     null -> null
                 }
-                (playlistId == null || owner == playlistId) && type != null &&
+                val allowed = (playlistId == null || owner == playlistId) && type != null &&
                     access.allows(policy, it.contentId, type, episode = type == ContentType.SERIES)
-            }.map { it.toCatalogModel() }
+                if (allowed) it.toCatalogModel().copy(seriesId = seriesId) else null
+            }
         }.flowOn(Dispatchers.IO)
 
     suspend fun addWatchHistory(item: WatchHistoryItem) {

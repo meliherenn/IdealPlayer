@@ -56,6 +56,7 @@ import com.idealplayer.app.core.model.ContentType
 import com.idealplayer.app.core.model.Movie
 import com.idealplayer.app.core.model.Series
 import com.idealplayer.app.core.model.WatchHistoryItem
+import com.idealplayer.app.ui.home.detailTarget
 import com.idealplayer.app.ui.components.EmptyScreen
 import com.idealplayer.app.ui.components.ArtworkFallbackStyle
 import com.idealplayer.app.ui.components.IdealPlayerDrawer
@@ -269,8 +270,9 @@ private fun TvContinueWatchingContent(
                 onResume = { onResume(featured) },
                 primaryFocusRequester = resumeFocusRequester,
                 onOpenDetail = {
-                    if (featured.contentType != ContentType.LIVE) {
-                        onOpenDetail(featured.contentId, featured.contentType.name)
+                    val target = featured.detailTarget()
+                    if (target != null) {
+                        onOpenDetail(target.first, target.second)
                     } else {
                         onResume(featured)
                     }

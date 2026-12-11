@@ -9,6 +9,7 @@ import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
@@ -58,7 +59,10 @@ class TvPlaylistInputFocusTest {
         }
     }
 
-    private fun field(label: Int) = rule.onNode(hasSetTextAction() and hasText(context.getString(label)))
+    // Fields stay read-only (no set-text action) until OK is pressed, so match on the editable text.
+    private fun field(label: Int) = rule.onNode(
+        SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText) and hasText(context.getString(label))
+    )
 
     private fun hideKeyboard() {
         // TV IMEs can reopen when focus enters a field. Hide the actual dialog's IME before
@@ -105,6 +109,19 @@ class TvPlaylistInputFocusTest {
         rule.onNodeWithText(context.getString(R.string.a2_action_save_continue))
             .assertIsFocused().assertIsDisplayed().performKeyInput { pressKey(Key.Enter) }
         rule.runOnIdle { assertThat(saves).isEqualTo(1) }
+    }
+
+    @Test fun fieldsOpenForEditingOnlyAfterOk() {
+        show()
+        val url = field(R.string.m3u_url)
+        url.performScrollTo().performSemanticsAction(SemanticsActions.RequestFocus) { it() }
+        hideKeyboard()
+        // D-pad focus alone keeps the field read-only, so the IME has no reason to open.
+        url.assertIsFocused().assert(SemanticsMatcher.keyNotDefined(SemanticsActions.SetText))
+        url.performKeyInput { pressKey(Key.DirectionCenter) }
+        url.assertIsFocused().assert(SemanticsMatcher.keyIsDefined(SemanticsActions.SetText))
+        url.performTextReplacement("https://example.invalid/edited.m3u")
+        url.assert(hasText("https://example.invalid/edited.m3u", substring = true))
     }
 
     @Test fun upReturnsToPreviousFieldAndHorizontalKeysKeepEditingFocus() {
