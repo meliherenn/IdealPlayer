@@ -70,7 +70,8 @@ class CatalogStagingStore(
                 streamUrl TEXT NOT NULL,
                 epgChannelId TEXT NOT NULL,
                 catchupSource TEXT NOT NULL,
-                sortOrder INTEGER NOT NULL
+                sortOrder INTEGER NOT NULL,
+                channelNumber INTEGER
             )
         """.trimIndent())
 
@@ -181,8 +182,8 @@ class CatalogStagingStore(
         database.beginTransaction()
         try {
             val stmt: SQLiteStatement = database.compileStatement("""
-                INSERT INTO channels (streamId, name, logoUrl, groupTitle, streamUrl, epgChannelId, catchupSource, sortOrder)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO channels (streamId, name, logoUrl, groupTitle, streamUrl, epgChannelId, catchupSource, sortOrder, channelNumber)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """.trimIndent())
             for (ch in channels) {
                 stmt.bindLong(1, ch.streamId.toLong())
@@ -193,6 +194,7 @@ class CatalogStagingStore(
                 stmt.bindString(6, ch.epgChannelId)
                 stmt.bindString(7, secretCodec.encrypt(ch.catchupSource))
                 stmt.bindLong(8, ch.sortOrder.toLong())
+                if (ch.channelNumber != null) stmt.bindLong(9, ch.channelNumber.toLong()) else stmt.bindNull(9)
                 stmt.executeInsert()
                 stmt.clearBindings()
             }
@@ -396,7 +398,7 @@ class CatalogStagingStore(
     fun readChannels(limit: Int, offset: Int): List<ChannelEntity> {
         val database = requireDb()
         val list = mutableListOf<ChannelEntity>()
-        database.rawQuery("SELECT streamId, name, logoUrl, groupTitle, streamUrl, epgChannelId, catchupSource, sortOrder FROM channels ORDER BY id LIMIT ? OFFSET ?",
+        database.rawQuery("SELECT streamId, name, logoUrl, groupTitle, streamUrl, epgChannelId, catchupSource, sortOrder, channelNumber FROM channels ORDER BY id LIMIT ? OFFSET ?",
             arrayOf(limit.toString(), offset.toString())).use { c ->
             while (c.moveToNext()) {
                 list.add(ChannelEntity(
@@ -408,7 +410,8 @@ class CatalogStagingStore(
                     streamUrl = secretCodec.decryptOrEmpty(c.getString(4)),
                     epgChannelId = c.getString(5),
                     catchupSource = secretCodec.decryptOrEmpty(c.getString(6)),
-                    sortOrder = c.getInt(7)
+                    sortOrder = c.getInt(7),
+                    channelNumber = if (c.isNull(8)) null else c.getInt(8)
                 ))
             }
         }

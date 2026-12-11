@@ -360,6 +360,26 @@ class XtreamClientTest {
         assertThat(result.categories).hasSize(3)
     }
 
+    @Test
+    fun `live streams map positive Xtream num to channelNumber and zero to null`() = runTest {
+        mockActiveAuthentication(allowedOutputFormats = listOf("ts"))
+        coEvery { api.getCatalog(any(), any(), any(), "get_live_categories") } returns
+            """[{"category_id":"1","category_name":"News"}]""".toResponseBody()
+        coEvery { api.getCatalog(any(), any(), any(), "get_live_streams") } returns
+            """[{"num":7,"stream_id":10,"name":"Live 7","category_id":"1"},{"num":0,"stream_id":11,"name":"Live Unnumbered","category_id":"1"}]""".toResponseBody()
+        coEvery { api.getCatalog(any(), any(), any(), "get_vod_categories") } throws unsupportedCatalogHttpException()
+        coEvery { api.getCatalog(any(), any(), any(), "get_series_categories") } throws unsupportedCatalogHttpException()
+
+        val result = client.loadContent(
+            serverUrl = "https://provider.example",
+            username = "user",
+            password = "pass",
+            playlistId = 1L
+        )
+
+        assertThat(result.channels.map { it.channelNumber }).containsExactly(7, null).inOrder()
+    }
+
     private fun mockActiveAuthentication(allowedOutputFormats: List<String> = listOf("m3u8", "ts")) {
         coEvery {
             api.authenticate(any(), "user", "pass")

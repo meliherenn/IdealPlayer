@@ -57,12 +57,14 @@ fun TvHomeScreen(
 @Composable
 fun TvLiveTvScreen(
     onNavigate: (String) -> Unit,
-    onPlayChannel: (String, String, Long, String?) -> Unit
+    onPlayChannel: (String, String, Long, String?) -> Unit,
+    onPlayCatchup: (com.idealplayer.app.ui.navigation.PlaybackDestination) -> Unit = {}
 ) {
     LiveTvScreen(
         isTv = true,
         onNavigate = onNavigate,
-        onPlayChannel = onPlayChannel
+        onPlayChannel = onPlayChannel,
+        onPlayCatchup = onPlayCatchup
     )
 }
 

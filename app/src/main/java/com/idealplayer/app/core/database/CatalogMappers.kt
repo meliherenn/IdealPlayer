@@ -6,7 +6,8 @@ fun ChannelEntity.toCatalogModel() = com.idealplayer.app.core.model.Channel(
     logoUrl = logoUrl, groupTitle = groupTitle, streamUrl = "",
     epgChannelId = epgChannelId, catchupSource = "",
     isFavorite = isFavorite, lastWatched = lastWatched, sortOrder = sortOrder,
-    playbackAvailable = streamUrl.isNotBlank(), supportsCatchup = catchupSource.isNotBlank()
+    playbackAvailable = streamUrl.isNotBlank(), supportsCatchup = catchupSource.isNotBlank(),
+    channelNumber = channelNumber
 )
 
 fun MovieEntity.toCatalogModel() = com.idealplayer.app.core.model.Movie(

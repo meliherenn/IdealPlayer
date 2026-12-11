@@ -39,6 +39,9 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -68,6 +71,8 @@ import com.idealplayer.app.ui.tv.TvPlaylistsScreen
 import com.idealplayer.app.ui.tv.TvSearchScreen
 import com.idealplayer.app.ui.tv.TvSeriesScreen
 import com.idealplayer.app.ui.tv.TvSettingsScreen
+import com.idealplayer.app.ui.tv.isTvGuideKeyCode
+import com.idealplayer.app.ui.tv.isTvSearchKeyCode
 import kotlinx.coroutines.android.awaitFrame
 import timber.log.Timber
 
@@ -91,6 +96,28 @@ internal fun shouldNavigateToTvTopLevel(
 ): Boolean = resolveTvTopLevelDestination(requestedRoute)
     ?.let { destination -> destination != currentDestinationRoute }
     ?: false
+
+/**
+ * Resolves global TV remote shortcut keys (GUIDE, SEARCH) to their top-level route outside
+ * startup and onboarding. Player handles GUIDE internally as its EPG panel.
+ */
+internal fun resolveTvGlobalShortcutRoute(
+    keyCode: Int,
+    currentDestinationRoute: String?
+): String? {
+    if (currentDestinationRoute == null ||
+        currentDestinationRoute == TV_STARTUP ||
+        currentDestinationRoute == Routes.PLAYLISTS
+    ) {
+        return null
+    }
+    val target = when {
+        isTvGuideKeyCode(keyCode) -> Routes.TV_GUIDE
+        isTvSearchKeyCode(keyCode) -> Routes.SEARCH
+        else -> null
+    } ?: return null
+    return target.takeIf { it != currentDestinationRoute }
+}
 
 @Composable
 fun TvNavGraph(
@@ -160,7 +187,25 @@ fun TvNavGraph(
     // decoder never has to switch surfaces (see SharedVideoLayer).
     val sharedVideoLayer = remember { SharedVideoLayerState() }
     CompositionLocalProvider(LocalSharedVideoLayer provides sharedVideoLayer) {
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onKeyEvent { event ->
+                if (showExitDialog || event.type != KeyEventType.KeyDown || event.nativeKeyEvent.repeatCount != 0) {
+                    return@onKeyEvent false
+                }
+                val shortcutRoute = resolveTvGlobalShortcutRoute(
+                    keyCode = event.nativeKeyEvent.keyCode,
+                    currentDestinationRoute = currentRoute
+                )
+                if (shortcutRoute != null) {
+                    navigateToTopLevel(shortcutRoute)
+                    true
+                } else {
+                    false
+                }
+            }
+    ) {
     SharedVideoLayer(sharedVideoLayer)
     NavHost(
         navController = navController,
@@ -211,6 +256,9 @@ fun TvNavGraph(
                 onNavigate = navigateToTopLevel,
                 onPlayChannel = { _, _, id, _ ->
                     navController.navigate(Routes.player(id, "LIVE"))
+                },
+                onPlayCatchup = { destination ->
+                    navController.navigate(Routes.player(destination))
                 }
             )
         }
@@ -329,6 +377,9 @@ fun TvNavGraph(
                 groupContext = "",
                 onBack = {
                     popBackOrResetToHome()
+                },
+                onOpenSearch = {
+                    navigateToTopLevel(Routes.SEARCH)
                 }
             )
         }

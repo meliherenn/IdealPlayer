@@ -85,7 +85,8 @@ data class Channel(
     val lastWatched: Long = 0,
     val sortOrder: Int = 0,
     val playbackAvailable: Boolean = streamUrl.isNotBlank(),
-    val supportsCatchup: Boolean = catchupSource.isNotBlank()
+    val supportsCatchup: Boolean = catchupSource.isNotBlank(),
+    val channelNumber: Int? = null
 )
 
 data class Movie(

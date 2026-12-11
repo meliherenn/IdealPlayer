@@ -101,6 +101,8 @@ internal fun TvPlayerPanelHost(
     epgPrograms: Map<Long, com.idealplayer.app.data.parser.EpgProgram>,
     currentChannelTitle: String,
     currentChannelEpgPrograms: List<com.idealplayer.app.data.parser.EpgProgram>,
+    channelSupportsCatchup: Boolean = false,
+    isCatchupPlayback: Boolean = false,
     seasonEpisodes: List<Episode>,
     currentEpisodeId: Long,
     seriesTitle: String,
@@ -128,7 +130,9 @@ internal fun TvPlayerPanelHost(
     onOpenSleepTimerPanel: () -> Unit,
     onOpenStreamInfoPanel: () -> Unit,
     onRetry: () -> Unit,
-    onCopyDiagnostics: () -> Unit
+    onCopyDiagnostics: () -> Unit,
+    onPlayCatchupProgram: (com.idealplayer.app.data.parser.EpgProgram) -> Unit = {},
+    onReturnToLive: () -> Unit = {}
 ) {
     val panelClockFormat = rememberClockTimeFormat()
     val playerState by playerStates.collectAsStateWithLifecycle()
@@ -167,8 +171,14 @@ internal fun TvPlayerPanelHost(
             }
 
             TvPlayerPanel.CHANNELS -> {
-                val panelTitle = selectedChannelGroup
-                    ?.takeIf { it.isNotBlank() }
+                val favoritesLabel = stringResource(R.string.live_group_favorites)
+                val recentLabel = stringResource(R.string.live_group_recent)
+                val groupTitleLabel = when (selectedChannelGroup) {
+                    com.idealplayer.app.core.model.VirtualLiveGroups.FAVORITES -> favoritesLabel
+                    com.idealplayer.app.core.model.VirtualLiveGroups.RECENT -> recentLabel
+                    else -> selectedChannelGroup?.takeIf { it.isNotBlank() }
+                }
+                val panelTitle = groupTitleLabel
                     ?.let { group -> "${stringResource(R.string.channels)} • $group" }
                     ?: stringResource(R.string.channel_list)
                 val latestOnDismiss by rememberUpdatedState(onDismiss)
@@ -181,7 +191,7 @@ internal fun TvPlayerPanelHost(
                         val isCurrentChannel = channel.id == currentChannelId
                         TvPanelOption(
                             key = "channel:${channel.id}",
-                            title = channel.name,
+                            title = formatChannelLabelWithNumber(channel),
                             subtitle = tvChannelPanelSubtitle(epgProgram, panelClockFormat),
                             progressFraction = epgProgram?.progressFraction,
                             selected = isCurrentChannel,
@@ -203,7 +213,26 @@ internal fun TvPlayerPanelHost(
             }
 
             TvPlayerPanel.CATEGORIES -> {
+                val favoritesLabel = stringResource(R.string.live_group_favorites)
+                val recentLabel = stringResource(R.string.live_group_recent)
+                val virtualGroups = channelGroups.filter(com.idealplayer.app.core.model.VirtualLiveGroups::isVirtual)
+                val providerGroups = channelGroups.filterNot(com.idealplayer.app.core.model.VirtualLiveGroups::isVirtual)
                 val categoryItems = buildList {
+                    virtualGroups.forEach { group ->
+                        val title = when (group) {
+                            com.idealplayer.app.core.model.VirtualLiveGroups.FAVORITES -> favoritesLabel
+                            com.idealplayer.app.core.model.VirtualLiveGroups.RECENT -> recentLabel
+                            else -> group
+                        }
+                        add(
+                            TvPanelOption(
+                                key = "channel-group:$group",
+                                title = title,
+                                selected = group == selectedChannelGroup,
+                                onClick = { onSelectChannelGroup(group) }
+                            )
+                        )
+                    }
                     add(
                         TvPanelOption(
                             key = "channel-group:all",
@@ -213,7 +242,7 @@ internal fun TvPlayerPanelHost(
                         )
                     )
                     addAll(
-                        channelGroups.map { group ->
+                        providerGroups.map { group ->
                             TvPanelOption(
                                 key = "channel-group:$group",
                                 title = group,
@@ -247,17 +276,114 @@ internal fun TvPlayerPanelHost(
             }
 
             TvPlayerPanel.EPG -> {
-                val nowMs = System.currentTimeMillis()
+                val nowMs = remember(currentChannelEpgPrograms) { System.currentTimeMillis() }
+                var focusedProgramIndex by remember(currentChannelEpgPrograms) { mutableStateOf<Int?>(null) }
+                var expandedProgram by remember(currentChannelEpgPrograms) {
+                    mutableStateOf<com.idealplayer.app.data.parser.EpgProgram?>(null)
+                }
+                val catchupBadge = stringResource(R.string.guide_catchup)
+                val focusedProgram = focusedProgramIndex?.let(currentChannelEpgPrograms::getOrNull)
+                    ?: currentChannelEpgPrograms.firstOrNull { it.startTime <= nowMs && it.endTime > nowMs }
+                    ?: currentChannelEpgPrograms.firstOrNull()
+                val displayedProgram = expandedProgram?.takeIf { it == focusedProgram } ?: focusedProgram
+                val isExpanded = displayedProgram != null && expandedProgram == displayedProgram
+
                 TvOptionPanel(
                     title = "${stringResource(R.string.epg)} • $currentChannelTitle",
                     onDismiss = onDismiss,
                     dismissLabel = panelDismissLabel,
                     edgeToEdge = true,
                     panelSide = TvPanelSide.END,
-                    width = 520.dp,
+                    width = 560.dp,
+                    onFocusedIndexChanged = { index ->
+                        focusedProgramIndex = index
+                        val newlyFocused = index?.let(currentChannelEpgPrograms::getOrNull)
+                        if (expandedProgram != null && expandedProgram != newlyFocused) {
+                            expandedProgram = null
+                        }
+                    },
+                    headerContent = displayedProgram?.let { program ->
+                        {
+                            val action = resolveTvEpgProgramAction(
+                                program = program,
+                                nowMs = nowMs,
+                                supportsCatchup = channelSupportsCatchup,
+                                isCurrentlyInCatchup = isCatchupPlayback
+                            )
+                            val hintText = when (action) {
+                                TvEpgProgramAction.PLAY_CATCHUP -> stringResource(R.string.epg_action_catchup_hint)
+                                TvEpgProgramAction.RETURN_LIVE -> stringResource(R.string.player_go_live)
+                                TvEpgProgramAction.SHOW_DETAILS -> when {
+                                    program.startTime > nowMs -> stringResource(R.string.epg_program_upcoming)
+                                    program.startTime <= nowMs && program.endTime > nowMs ->
+                                        stringResource(R.string.player_content_live)
+                                    else -> null
+                                }
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(IdealPlayerColors.SurfaceElevated.copy(alpha = 0.7f))
+                                    .padding(horizontal = 24.dp, vertical = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = program.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = IdealPlayerColors.TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (!hintText.isNullOrBlank()) {
+                                        Spacer(Modifier.width(10.dp))
+                                        Text(
+                                            text = hintText,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = IdealPlayerColors.Primary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = tvEpgPanelSubtitle(program, panelClockFormat),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = IdealPlayerColors.TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = program.description.trim()
+                                        .ifBlank { stringResource(R.string.epg_no_description) },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = IdealPlayerColors.TextSecondary,
+                                    maxLines = if (isExpanded) 8 else 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            HorizontalDivider(color = IdealPlayerColors.DividerColor)
+                        }
+                    },
                     items = if (currentChannelEpgPrograms.isNotEmpty()) {
                         currentChannelEpgPrograms.map { program ->
                             val isCurrent = program.startTime <= nowMs && program.endTime > nowMs
+                            val action = resolveTvEpgProgramAction(
+                                program = program,
+                                nowMs = nowMs,
+                                supportsCatchup = channelSupportsCatchup,
+                                isCurrentlyInCatchup = isCatchupPlayback
+                            )
+                            val baseSubtitle = tvEpgPanelSubtitle(program, panelClockFormat)
+                            val subtitle = if (action == TvEpgProgramAction.PLAY_CATCHUP) {
+                                "$baseSubtitle • $catchupBadge"
+                            } else {
+                                baseSubtitle
+                            }
                             TvPanelOption(
                                 key = "epg:${program.startTime}:${program.endTime}:${program.title}",
                                 title = if (isCurrent) {
@@ -265,10 +391,24 @@ internal fun TvPlayerPanelHost(
                                 } else {
                                     program.title
                                 },
-                                subtitle = tvEpgPanelSubtitle(program, panelClockFormat),
+                                subtitle = subtitle,
                                 progressFraction = program.progressFraction.takeIf { isCurrent },
                                 selected = isCurrent,
-                                onClick = {}
+                                onClick = {
+                                    when (action) {
+                                        TvEpgProgramAction.PLAY_CATCHUP -> {
+                                            onPlayCatchupProgram(program)
+                                            onDismiss()
+                                        }
+                                        TvEpgProgramAction.RETURN_LIVE -> {
+                                            onReturnToLive()
+                                            onDismiss()
+                                        }
+                                        TvEpgProgramAction.SHOW_DETAILS -> {
+                                            expandedProgram = if (expandedProgram == program) null else program
+                                        }
+                                    }
+                                }
                             )
                         }
                     } else {
@@ -607,7 +747,9 @@ internal fun TvOptionPanel(
     preferredFocusKey: String? = null,
     edgeToEdge: Boolean = false,
     panelSide: TvPanelSide = TvPanelSide.END,
-    width: Dp = 460.dp
+    width: Dp = 460.dp,
+    headerContent: (@Composable () -> Unit)? = null,
+    onFocusedIndexChanged: ((Int?) -> Unit)? = null
 ) {
     val optionKeys = tvStablePlayerPanelKeys(items.map(TvPanelOption::key))
     val rememberedRequesters = remember { mutableMapOf<String, FocusRequester>() }
@@ -645,6 +787,10 @@ internal fun TvOptionPanel(
     }
     var focusedOptionKey by remember(title) { mutableStateOf<String?>(null) }
     var entryFocusApplied by remember(title) { mutableStateOf(false) }
+
+    LaunchedEffect(visualFocusIndex) {
+        onFocusedIndexChanged?.invoke(visualFocusIndex)
+    }
 
     LaunchedEffect(optionKeys, enabledFocusKeys, focusContract) {
         val focusTarget = resolveTvFocusTarget(
@@ -737,6 +883,7 @@ internal fun TvOptionPanel(
                 )
             }
             HorizontalDivider(color = IdealPlayerColors.DividerColor)
+            headerContent?.invoke()
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),

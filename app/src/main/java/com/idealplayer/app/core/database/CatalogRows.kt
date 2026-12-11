@@ -17,7 +17,8 @@ data class ChannelCatalogRow(
     val lastWatched: Long,
     val sortOrder: Int,
     val playbackAvailable: Boolean,
-    val supportsCatchup: Boolean
+    val supportsCatchup: Boolean,
+    val channelNumber: Int? = null
 )
 
 fun ChannelCatalogRow.toCatalogModel() = Channel(
@@ -25,7 +26,8 @@ fun ChannelCatalogRow.toCatalogModel() = Channel(
     logoUrl = logoUrl, groupTitle = groupTitle, streamUrl = "",
     epgChannelId = epgChannelId, catchupSource = "",
     isFavorite = isFavorite, lastWatched = lastWatched, sortOrder = sortOrder,
-    playbackAvailable = playbackAvailable, supportsCatchup = supportsCatchup
+    playbackAvailable = playbackAvailable, supportsCatchup = supportsCatchup,
+    channelNumber = channelNumber
 )
 
 data class MovieCatalogRow(
@@ -75,7 +77,8 @@ fun MovieCatalogRow.toCatalogModel() = Movie(
 private const val BLANK_CHARS = "char(9,10,11,12,13,28,29,30,31,32,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)"
 internal const val CHANNEL_CATALOG_COLUMNS = "id, playlistId, streamId, name, logoUrl, groupTitle, epgChannelId, isFavorite, lastWatched, sortOrder, " +
     "(trim(streamUrl, $BLANK_CHARS) != '') AS playbackAvailable, " +
-    "(trim(catchupSource, $BLANK_CHARS) != '') AS supportsCatchup"
+    "(trim(catchupSource, $BLANK_CHARS) != '') AS supportsCatchup, " +
+    "channelNumber"
 private const val MOVIE_CATALOG_COLUMNS_PREFIX = "id, playlistId, streamId, name, posterUrl, backdropUrl, genre, "
 private const val MOVIE_CATALOG_COLUMNS_SUFFIX = " releaseDate, year, duration, rating, imdbId, tmdbId, containerExtension, categoryId, categoryName, isFavorite, lastPosition, lastWatched, totalDuration, addedAt, sourceOrder, " +
     "(trim(streamUrl, $BLANK_CHARS) != '') AS playbackAvailable"

@@ -47,14 +47,16 @@ fun ChannelEntity.toModel() = Channel(
     id = id, playlistId = playlistId, streamId = streamId, name = name,
     logoUrl = logoUrl, groupTitle = groupTitle, streamUrl = streamUrl,
     epgChannelId = epgChannelId, catchupSource = catchupSource,
-    isFavorite = isFavorite, lastWatched = lastWatched, sortOrder = sortOrder
+    isFavorite = isFavorite, lastWatched = lastWatched, sortOrder = sortOrder,
+    channelNumber = channelNumber
 )
 
 fun Channel.toEntity() = ChannelEntity(
     id = id, playlistId = playlistId, streamId = streamId, name = name,
     logoUrl = logoUrl, groupTitle = groupTitle, streamUrl = streamUrl,
     epgChannelId = epgChannelId, catchupSource = catchupSource,
-    isFavorite = isFavorite, lastWatched = lastWatched, sortOrder = sortOrder
+    isFavorite = isFavorite, lastWatched = lastWatched, sortOrder = sortOrder,
+    channelNumber = channelNumber
 )
 
 fun MovieEntity.toModel() = Movie(

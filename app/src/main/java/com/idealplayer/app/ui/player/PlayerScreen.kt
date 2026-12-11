@@ -2,6 +2,8 @@ package com.idealplayer.app.ui.player
 
 import android.app.Activity
 import android.content.ClipData
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -222,6 +224,31 @@ fun PlayerScreen(
         (activity as? com.idealplayer.app.MainActivity)?.isPlayerScreenActive = true
         onDispose {
             (activity as? com.idealplayer.app.MainActivity)?.isPlayerScreenActive = false
+        }
+    }
+
+    // Manual fullscreen/rotation toggle on phones (works even with system rotation lock enabled)
+    val configuration = LocalConfiguration.current
+    val isPhoneDevice = !isTv && configuration.smallestScreenWidthDp < 600
+    val isCurrentlyLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val previousOrientation = remember(activity) {
+        activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    }
+    var orientationOverride by rememberSaveable { mutableStateOf(MobileOrientationOverride.UNSPECIFIED) }
+
+    LaunchedEffect(activity, isPhoneDevice, orientationOverride) {
+        if (isPhoneDevice && activity != null && orientationOverride != MobileOrientationOverride.UNSPECIFIED) {
+            activity.requestedOrientation = MobilePlayerOrientationPolicy.activityOrientationFor(
+                override = orientationOverride,
+                previousOrientation = previousOrientation
+            )
+        }
+    }
+    DisposableEffect(activity, isPhoneDevice) {
+        onDispose {
+            if (isPhoneDevice && activity != null) {
+                activity.requestedOrientation = previousOrientation
+            }
         }
     }
 
@@ -890,6 +917,18 @@ fun PlayerScreen(
                 onOpenEpisodes = {
                     showEpisodesSheet = true
                 },
+                hasLastChannel = isLivePlayback && session.lastWatchedChannel != null,
+                onLastChannel = {
+                    viewModel.playLastChannel()
+                },
+                showOrientationToggle = isPhoneDevice,
+                isLandscape = isCurrentlyLandscape,
+                onToggleOrientation = {
+                    orientationOverride = MobilePlayerOrientationPolicy.toggle(
+                        currentOverride = orientationOverride,
+                        isCurrentlyLandscape = isCurrentlyLandscape
+                    )
+                },
                 onLock = {
                     isScreenLocked = true
                     controlsVisible = false
@@ -1470,6 +1509,11 @@ private fun A2TouchPlaybackOverlay(
     onOpenOptions: () -> Unit,
     hasSeasonEpisodes: Boolean = false,
     onOpenEpisodes: () -> Unit = {},
+    hasLastChannel: Boolean = false,
+    onLastChannel: () -> Unit = {},
+    showOrientationToggle: Boolean = false,
+    isLandscape: Boolean = false,
+    onToggleOrientation: () -> Unit = {},
     onLock: () -> Unit
 ) {
     val dimens = LocalIdealPlayerDimens.current
@@ -1529,6 +1573,28 @@ private fun A2TouchPlaybackOverlay(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+            if (isLivePlayback && hasLastChannel) {
+                A2IconButton(
+                    icon = Icons.Filled.History,
+                    contentDescription = stringResource(R.string.player_last_channel_description),
+                    onClick = onLastChannel,
+                    variant = A2ActionVariant.Ghost,
+                    size = 48.dp,
+                    iconSize = if (isTablet) 28.dp else 24.dp
+                )
+            }
+            if (showOrientationToggle) {
+                A2IconButton(
+                    icon = Icons.Filled.ScreenRotation,
+                    contentDescription = stringResource(
+                        if (isLandscape) R.string.player_rotate_portrait else R.string.player_rotate_landscape
+                    ),
+                    onClick = onToggleOrientation,
+                    variant = A2ActionVariant.Ghost,
+                    size = 48.dp,
+                    iconSize = 24.dp
+                )
             }
         }
 

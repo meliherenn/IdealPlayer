@@ -10,6 +10,7 @@ import com.idealplayer.app.core.model.CatalogPage
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.idealplayer.app.core.catchup.CatchupUrlResolver
+import com.idealplayer.app.core.catchup.supportsCatchupFor
 import com.idealplayer.app.core.model.Channel
 import com.idealplayer.app.core.model.ContentType
 import com.idealplayer.app.core.model.CatchupWindow
@@ -151,8 +152,7 @@ class TvGuideViewModel @Inject constructor(
             return
         }
 
-        val supported = channel.supportsCatchup ||
-            (_state.value.playlist?.type == PlaylistType.XTREAM_CODES && channel.streamId > 0)
+        val supported = channel.supportsCatchupFor(_state.value.playlist?.type)
         val window = runCatching { CatchupWindow(program.startTime, program.endTime) }.getOrNull()
         if (!supported || window == null) {
             _state.update { it.copy(status = GuideStatus.CATCHUP_UNAVAILABLE) }

@@ -161,11 +161,13 @@ fun A2ConfirmationDialog(
     stateDescription: String = title,
     dismissOnBackPress: Boolean = true,
     dismissOnClickOutside: Boolean = true,
-    requestInitialConfirmFocus: Boolean = true
+    requestInitialConfirmFocus: Boolean = true,
+    requestInitialDismissFocus: Boolean = false
 ) {
     if (!visible) return
 
     val confirmFocusRequester = remember { FocusRequester() }
+    val dismissFocusRequester = remember { FocusRequester() }
     A2Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -174,10 +176,11 @@ fun A2ConfirmationDialog(
             usePlatformDefaultWidth = false
         )
     ) {
-        if (requestInitialConfirmFocus) {
+        if (requestInitialDismissFocus || requestInitialConfirmFocus) {
             LaunchedEffect(Unit) {
                 withFrameNanos { }
-                runCatching { confirmFocusRequester.requestFocus() }
+                val target = if (requestInitialDismissFocus) dismissFocusRequester else confirmFocusRequester
+                runCatching { target.requestFocus() }
             }
         }
         A2DialogShell(
@@ -196,7 +199,9 @@ fun A2ConfirmationDialog(
                     A2ActionButton(
                         text = dismissLabel,
                         onClick = onDismiss,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(dismissFocusRequester),
                         variant = A2ActionVariant.Ghost,
                         contentDescription = dismissContentDescription
                     )

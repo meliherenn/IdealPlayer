@@ -59,7 +59,8 @@ fun MobileHomeScreen(
 @Composable
 fun MobileLiveTvScreen(
     onNavigate: (String) -> Unit,
-    onPlayChannel: (String, String, Long, String?) -> Unit
+    onPlayChannel: (String, String, Long, String?) -> Unit,
+    onPlayCatchup: (com.idealplayer.app.ui.navigation.PlaybackDestination) -> Unit = {}
 ) {
     // Use the space actually measured by the navigation host. Window-level metrics can
     // lag a rotation/resize on older Android versions and leave the inline owner hidden.
@@ -81,7 +82,8 @@ fun MobileLiveTvScreen(
                         onPlayChannel = { url, title, id, group ->
                             // Play inline instead of navigating away
                             inlineChannel = InlineChannel(url, title, id, group)
-                        }
+                        },
+                        onPlayCatchup = onPlayCatchup
                     )
                 }
                 // Right: inline player (65%)
@@ -119,7 +121,8 @@ fun MobileLiveTvScreen(
             LiveTvScreen(
                 isTv = false,
                 onNavigate = onNavigate,
-                onPlayChannel = onPlayChannel
+                onPlayChannel = onPlayChannel,
+                onPlayCatchup = onPlayCatchup
             )
         }
     }

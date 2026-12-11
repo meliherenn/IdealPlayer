@@ -52,6 +52,7 @@ internal enum class TvOverlayAction {
     SEEK_FORWARD,
     MAIN_NEXT,
     CHANNELS,
+    LAST_CHANNEL,
     EPISODES,
     EPG,
     PREVIOUS_EPISODE,
@@ -92,10 +93,12 @@ internal fun tvPlayerUtilityActions(
     hasNextEpisode: Boolean,
     hasAudioTracks: Boolean,
     hasSubtitleTracks: Boolean,
-    hasSeasonEpisodes: Boolean = false
+    hasSeasonEpisodes: Boolean = false,
+    hasLastChannel: Boolean = false
 ): List<TvOverlayAction> = buildList {
     if (playbackKind == TvPlaybackKind.LIVE) {
         if (hasChannels) add(TvOverlayAction.CHANNELS)
+        if (hasLastChannel) add(TvOverlayAction.LAST_CHANNEL)
         add(TvOverlayAction.EPG)
     }
     if (playbackKind == TvPlaybackKind.SERIES && hasSeasonEpisodes) {
@@ -259,6 +262,74 @@ internal fun shouldShowTvChannelNumberOverlay(
 ): Boolean = channelNumberInput.isNotBlank() &&
     activePanel == TvPlayerPanel.NONE &&
     !showPlaybackError
+
+internal const val TV_CHANNEL_BANNER_DURATION_MS = 3_500L
+
+internal fun isLiveZapFeedbackAction(
+    isLivePlayback: Boolean,
+    action: TvOverlayAction?
+): Boolean = isLivePlayback && (
+    action == TvOverlayAction.MAIN_PREVIOUS ||
+        action == TvOverlayAction.MAIN_NEXT ||
+        action == TvOverlayAction.LAST_CHANNEL
+    )
+
+internal fun tvTransientFeedbackDurationMs(
+    isLiveChannelZap: Boolean,
+    isSeekFeedback: Boolean
+): Long = when {
+    isLiveChannelZap -> TV_CHANNEL_BANNER_DURATION_MS
+    isSeekFeedback -> 1_600L
+    else -> 900L
+}
+
+internal fun shouldShowTvChannelZapBanner(
+    isLivePlayback: Boolean,
+    hasZapChannel: Boolean,
+    overlayVisible: Boolean,
+    activePanel: TvPlayerPanel,
+    showPlaybackError: Boolean
+): Boolean = isLivePlayback &&
+    hasZapChannel &&
+    !overlayVisible &&
+    activePanel == TvPlayerPanel.NONE &&
+    !showPlaybackError
+
+/**
+ * Resolves a remote-entered channel number against [channels].
+ * Matches explicit provider [Channel.channelNumber] first; falls back to 1-based list index only
+ * when the slot at that position has no explicit channel number.
+ */
+internal fun resolveChannelByRemoteNumber(
+    channels: List<com.idealplayer.app.core.model.Channel>,
+    enteredNumber: Int
+): com.idealplayer.app.core.model.Channel? {
+    if (enteredNumber <= 0 || channels.isEmpty()) return null
+    channels.firstOrNull { it.channelNumber == enteredNumber }?.let { return it }
+    return channels.getOrNull(enteredNumber - 1)?.takeIf { (it.channelNumber ?: 0) <= 0 }
+}
+
+internal fun formatChannelLabelWithNumber(channel: com.idealplayer.app.core.model.Channel): String =
+    channel.channelNumber?.takeIf { it > 0 }?.let { "$it · ${channel.name}" } ?: channel.name
+
+internal enum class TvEpgProgramAction {
+    PLAY_CATCHUP,
+    RETURN_LIVE,
+    SHOW_DETAILS
+}
+
+internal fun resolveTvEpgProgramAction(
+    program: com.idealplayer.app.data.parser.EpgProgram,
+    nowMs: Long,
+    supportsCatchup: Boolean,
+    isCurrentlyInCatchup: Boolean
+): TvEpgProgramAction = when {
+    program.startTime > 0L && program.endTime > program.startTime && program.endTime <= nowMs && supportsCatchup ->
+        TvEpgProgramAction.PLAY_CATCHUP
+    program.startTime <= nowMs && program.endTime > nowMs && isCurrentlyInCatchup ->
+        TvEpgProgramAction.RETURN_LIVE
+    else -> TvEpgProgramAction.SHOW_DETAILS
+}
 
 /**
  * Lazy layouts need unique, stable keys. IPTV metadata can contain duplicate labels, so callers

@@ -1,6 +1,7 @@
 package com.idealplayer.app.core.catchup
 
 import com.idealplayer.app.core.model.Channel
+import com.idealplayer.app.core.model.PlaylistType
 import com.idealplayer.app.core.common.buildXtreamPathUrl
 import java.time.Instant
 import java.time.ZoneId
@@ -129,3 +130,7 @@ fun catchupZone(mode: CatchupTimeMode, manualOffsetMinutes: Int, serverTimezone:
         ?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: ZoneOffset.UTC
     CatchupTimeMode.MANUAL -> ZoneOffset.ofTotalSeconds(manualOffsetMinutes.coerceIn(-12 * 60, 14 * 60) * 60)
 }
+
+/** Returns true when [Channel] supports catch-up playback for [playlistType]. */
+fun Channel.supportsCatchupFor(playlistType: PlaylistType?): Boolean =
+    supportsCatchup || (playlistType == PlaylistType.XTREAM_CODES && streamId > 0)

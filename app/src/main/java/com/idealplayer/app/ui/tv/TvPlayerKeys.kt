@@ -64,6 +64,24 @@ internal fun KeyEvent.isTvAudioTrackKey(): Boolean {
     return nativeKeyEvent.keyCode == AndroidKeyEvent.KEYCODE_MEDIA_AUDIO_TRACK
 }
 
+internal fun isTvLastChannelKeyCode(keyCode: Int): Boolean =
+    keyCode == AndroidKeyEvent.KEYCODE_LAST_CHANNEL
+
+internal fun isTvGuideKeyCode(keyCode: Int): Boolean =
+    keyCode == AndroidKeyEvent.KEYCODE_GUIDE
+
+internal fun isTvSearchKeyCode(keyCode: Int): Boolean =
+    keyCode == AndroidKeyEvent.KEYCODE_SEARCH
+
+internal fun KeyEvent.isTvLastChannelKey(): Boolean =
+    isTvLastChannelKeyCode(nativeKeyEvent.keyCode)
+
+internal fun KeyEvent.isTvGuideKey(): Boolean =
+    isTvGuideKeyCode(nativeKeyEvent.keyCode)
+
+internal fun KeyEvent.isTvSearchKey(): Boolean =
+    isTvSearchKeyCode(nativeKeyEvent.keyCode)
+
 internal fun KeyEvent.tvRemoteDigit(): String? {
     return when (nativeKeyEvent.keyCode) {
         AndroidKeyEvent.KEYCODE_0,

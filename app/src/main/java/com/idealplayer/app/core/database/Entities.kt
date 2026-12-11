@@ -50,7 +50,8 @@ data class ChannelEntity(
     val sortOrder: Int = 0,
     val isOnline: Boolean = true,  // false = dead stream (health check failed)
     /** Accent/case-folded name for SQL search; derived from [name] (see StringUtils.searchKey). */
-    @ColumnInfo(defaultValue = "''") val searchKey: String = com.idealplayer.app.core.common.StringUtils.searchKey(name)
+    @ColumnInfo(defaultValue = "''") val searchKey: String = com.idealplayer.app.core.common.StringUtils.searchKey(name),
+    val channelNumber: Int? = null
 )
 
 @Entity(

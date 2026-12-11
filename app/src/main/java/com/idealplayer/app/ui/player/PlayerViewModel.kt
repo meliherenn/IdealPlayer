@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.idealplayer.app.BuildConfig
+import com.idealplayer.app.core.catchup.supportsCatchupFor
 import com.idealplayer.app.core.common.SensitiveLog
 import com.idealplayer.app.core.common.rethrowIfCancellation
 import com.idealplayer.app.core.datastore.AppSettings
@@ -61,9 +62,11 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
@@ -83,10 +86,12 @@ data class PlayerSessionState(
     val currentChannel: Channel? = null,
     val previousChannel: Channel? = null,
     val nextChannel: Channel? = null,
+    val lastWatchedChannel: Channel? = null,
     val availableChannels: List<Channel> = emptyList(),
     val liveGroups: List<String> = emptyList(),
     val liveGroup: String = "",
-    val isCatchup: Boolean = false
+    val isCatchup: Boolean = false,
+    val supportsCatchup: Boolean = false
 )
 
 data class LiveChannelSwitchState(
@@ -188,6 +193,7 @@ class PlayerViewModel @Inject constructor(
     private var destinationResolutionSequence = 0L
     private val playbackOperationMutex = Mutex()
     private val liveReconnectBudget = LiveReconnectBudget()
+    private val channelRecall = LiveChannelRecall()
     private var liveNavigationAnchorChannelId: Long? = null
     private var liveNavigationChannels: List<Channel> = emptyList()
     private var liveEpgAutoDiscoveryPlaylistId: Long? = null
@@ -210,6 +216,8 @@ class PlayerViewModel @Inject constructor(
         val UNAVAILABLE_HTTP_STATUSES = setOf(403, 404, 406, 410, 429, 503)
         private const val LIVE_WARMUP_EXTENSION_MS = 2_500L
         private const val CHANNEL_LIST_EPG_REUSE_MS = 30_000L
+        private const val PLAYER_EPG_PAST_WINDOW_MS = 12L * 60L * 60L * 1000L
+        private const val PLAYER_EPG_FUTURE_WINDOW_MS = 24L * 60L * 60L * 1000L
         private const val LIVE_WARMUP_MIN_PROGRESS_MS = 2_000L
         private const val LIVE_WARMUP_MIN_BUFFER_AHEAD_MS = 500L
         private const val LIVE_PRIMARY_CANDIDATE_TIMEOUT_MS = 6_000L
@@ -582,8 +590,35 @@ class PlayerViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            _currentChannelEpgPrograms.value = epgRepository.getProgramsForChannel(channel)
+            val nowMs = System.currentTimeMillis()
+            val windowPrograms = epgRepository.getGuideProgramsForChannels(
+                channels = listOf(channel),
+                windowStart = nowMs - PLAYER_EPG_PAST_WINDOW_MS,
+                windowEnd = nowMs + PLAYER_EPG_FUTURE_WINDOW_MS
+            )[channel.id].orEmpty()
+            _currentChannelEpgPrograms.value = windowPrograms.ifEmpty {
+                epgRepository.getProgramsForChannel(channel, nowMs)
+            }
         }
+    }
+
+    fun playCatchupProgram(program: com.idealplayer.app.data.parser.EpgProgram): Boolean {
+        val channel = session.value.currentChannel ?: return false
+        if (!session.value.supportsCatchup) return false
+        val nowMs = System.currentTimeMillis()
+        if (program.endTime > nowMs) return false
+        val window = runCatching { CatchupWindow(program.startTime, program.endTime) }.getOrNull() ?: return false
+        init(
+            url = "",
+            title = "",
+            startPos = 0L,
+            contentId = channel.id,
+            contentType = ContentType.LIVE.name,
+            groupContext = currentGroupContext.ifBlank { channel.groupTitle },
+            catchupStart = window.startTimeMs,
+            catchupEnd = window.endTimeMs
+        )
+        return true
     }
 
     // The channel panel used to query "now playing" EPG for the same (up to 1000+) channels two
@@ -625,15 +660,37 @@ class PlayerViewModel @Inject constructor(
             }
 
             val normalizedGroup = group?.takeIf { it.isNotBlank() }
-            val channels = if (normalizedGroup == null) {
-                contentRepository.getChannels(playlist.id).first()
-            } else {
-                contentRepository.getChannelsByGroup(playlist.id, normalizedGroup).first()
+            val channels = when (normalizedGroup) {
+                null -> contentRepository.getChannels(playlist.id).firstOrNull().orEmpty()
+                com.idealplayer.app.core.model.VirtualLiveGroups.FAVORITES ->
+                    contentRepository.getFavoriteChannels(playlist.id).firstOrNull().orEmpty()
+                com.idealplayer.app.core.model.VirtualLiveGroups.RECENT ->
+                    contentRepository.getRecentlyWatchedChannels(playlist.id).firstOrNull().orEmpty()
+                else -> contentRepository.getChannelsByGroup(playlist.id, normalizedGroup).firstOrNull().orEmpty()
             }
 
             _channelBrowserChannels.value = channels
             withContext(Dispatchers.Main.immediate) { loadEpgForChannels(channels) }
         }
+    }
+
+    fun refreshLiveGroups() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val playlist = playlistRepository.getActivePlaylistSummary().firstOrNull() ?: return@launch
+            val liveGroups = loadLiveGroupsWithVirtual(playlist.id)
+            _session.update { it.copy(liveGroups = liveGroups) }
+        }
+    }
+
+    private suspend fun loadLiveGroupsWithVirtual(playlistId: Long): List<String> {
+        val providerGroups = contentRepository.getChannelGroups(playlistId).firstOrNull().orEmpty()
+        val favoriteCount = contentRepository.getFavoriteChannels(playlistId).firstOrNull().orEmpty().size
+        val recentCount = contentRepository.getRecentlyWatchedChannels(playlistId).firstOrNull().orEmpty().size
+        return com.idealplayer.app.core.model.VirtualLiveGroups.prependVirtualGroups(
+            providerGroups = providerGroups,
+            favoriteCount = favoriteCount,
+            recentCount = recentCount
+        )
     }
 
     private fun ensureLiveEpgSynced() {
@@ -1156,6 +1213,15 @@ class PlayerViewModel @Inject constructor(
 
     fun playPreviousChannel() {
         adjacentLiveChannel(offset = -1)?.let(::playChannel)
+    }
+
+    fun playLastChannel(): Boolean {
+        if (!currentContentType.equals(ContentType.LIVE.name, ignoreCase = true) || currentCatchup != null) {
+            return false
+        }
+        val target = channelRecall.recallTarget() ?: return false
+        playChannel(target)
+        return true
     }
 
     private fun playNextMediaItem() {
@@ -1770,12 +1836,15 @@ class PlayerViewModel @Inject constructor(
                     val currentChannel = contentRepository.getChannel(contentId)
                     val playlist = playlistRepository.getActivePlaylistSummary().first()
                     val liveGroups = playlist?.let {
-                        contentRepository.getChannelGroups(it.id).first()
+                        loadLiveGroupsWithVirtual(it.id)
                     } ?: emptyList()
-                    val scopedChannels = if (playlist != null && groupContext.isNotBlank()) {
-                        contentRepository.getChannelsByGroup(playlist.id, groupContext).first()
-                    } else {
-                        emptyList()
+                    val scopedChannels = when {
+                        playlist == null || groupContext.isBlank() -> emptyList()
+                        groupContext == com.idealplayer.app.core.model.VirtualLiveGroups.FAVORITES ->
+                            contentRepository.getFavoriteChannels(playlist.id).firstOrNull().orEmpty()
+                        groupContext == com.idealplayer.app.core.model.VirtualLiveGroups.RECENT ->
+                            contentRepository.getRecentlyWatchedChannels(playlist.id).firstOrNull().orEmpty()
+                        else -> contentRepository.getChannelsByGroup(playlist.id, groupContext).firstOrNull().orEmpty()
                     }
                     val primaryChannels = when {
                         scopedChannels.isNotEmpty() -> scopedChannels
@@ -1786,14 +1855,17 @@ class PlayerViewModel @Inject constructor(
                         channel.id == contentId
                     }.takeIf { it >= 0 }
 
+                    channelRecall.recordCurrent(currentChannel)
                     PlayerSessionState(
                         title = currentChannel?.name ?: title,
                         currentChannel = currentChannel,
                         previousChannel = currentIndex?.let { primaryChannels.getOrNull(it - 1) },
                         nextChannel = currentIndex?.let { primaryChannels.getOrNull(it + 1) },
+                        lastWatchedChannel = channelRecall.recallTarget(),
                         availableChannels = primaryChannels,
                         liveGroups = liveGroups,
-                        liveGroup = groupContext
+                        liveGroup = groupContext,
+                        supportsCatchup = currentChannel?.supportsCatchupFor(playlist?.type) == true
                     )
                 }
 

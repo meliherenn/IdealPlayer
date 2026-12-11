@@ -60,4 +60,28 @@ class ContentMapperTest {
         assertThat(legacyCategory.toModel().contentType).isEqualTo(com.idealplayer.app.core.model.ContentType.MOVIE)
         assertThat(malformedHistory.toModel().contentType).isEqualTo(com.idealplayer.app.core.model.ContentType.LIVE)
     }
+
+    @Test
+    fun `channel mappers preserve nullable channelNumber`() {
+        val numbered = ChannelEntity(
+            id = 5L,
+            playlistId = 1L,
+            name = "Synthetic News",
+            streamUrl = "https://stream.example.test/live/5.ts",
+            channelNumber = 12
+        )
+        val unnumbered = ChannelEntity(
+            id = 6L,
+            playlistId = 1L,
+            name = "Synthetic Sports",
+            streamUrl = "https://stream.example.test/live/6.ts",
+            channelNumber = null
+        )
+
+        assertThat(numbered.toModel().channelNumber).isEqualTo(12)
+        assertThat(numbered.toModel().toEntity().channelNumber).isEqualTo(12)
+        assertThat(numbered.toCatalogModel().channelNumber).isEqualTo(12)
+        assertThat(unnumbered.toModel().channelNumber).isNull()
+        assertThat(unnumbered.toCatalogModel().channelNumber).isNull()
+    }
 }

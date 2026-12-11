@@ -128,6 +128,9 @@ private fun MobileNavHostContent(
                 onNavigate = onNavigate,
                 onPlayChannel = { _, _, id, _ ->
                     navController.navigate(Routes.player(id, "LIVE"))
+                },
+                onPlayCatchup = { destination ->
+                    navController.navigate(Routes.player(destination))
                 }
             )
         }

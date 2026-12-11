@@ -109,8 +109,9 @@ class ActivePlaylistSubscriptionsTest {
         fun source(id: Long, revision: Long = 0) = Playlist(id = id, name = "Source $id", type = PlaylistType.M3U_URL, sourceRevision = revision).toSummary()
         active.value = source(1); awaitRows(listOf(1))
         // Row state can arrive before flatMapLatest attaches the four window observers.
-        // Await all 16 existing + 4 revision + 4 window subscriptions, not a timing snapshot.
-        awaitOwnership(1, 24)
+        // Await all 16 existing + 4 revision + 4 window subscriptions, plus Live TV's favorite and
+        // recent channel counts for its virtual groups, not a timing snapshot.
+        awaitOwnership(1, 26)
         val subscriptions = collectors[1]!!
         assertThat(subscriptions).isGreaterThan(0)
         active.value = source(2); awaitRows(listOf(2))

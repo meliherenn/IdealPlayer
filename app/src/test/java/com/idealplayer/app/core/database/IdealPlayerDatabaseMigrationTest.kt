@@ -178,6 +178,26 @@ class IdealPlayerDatabaseMigrationTest {
     }
 
     @Test
+    fun migration_12_13_adds_nullable_channelNumber() {
+        val db = newInMemoryDb()
+        db.execSQL("CREATE TABLE channels (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)")
+        db.execSQL("INSERT INTO channels (name) VALUES ('News 1')")
+
+        IdealPlayerDatabase.MIGRATION_12_13.migrate(db)
+
+        db.query("SELECT channelNumber FROM channels WHERE name = 'News 1'").use { c ->
+            assertThat(c.moveToFirst()).isTrue()
+            assertThat(c.isNull(0)).isTrue()
+        }
+        db.execSQL("INSERT INTO channels (name, channelNumber) VALUES ('Sports 2', 42)")
+        db.query("SELECT channelNumber FROM channels WHERE name = 'Sports 2'").use { c ->
+            assertThat(c.moveToFirst()).isTrue()
+            assertThat(c.getInt(0)).isEqualTo(42)
+        }
+        db.close()
+    }
+
+    @Test
     fun database_opens_at_current_version_and_supports_favorites_round_trip() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, IdealPlayerDatabase::class.java)
@@ -192,7 +212,8 @@ class IdealPlayerDatabaseMigrationTest {
                 IdealPlayerDatabase.MIGRATION_8_9,
                 IdealPlayerDatabase.MIGRATION_9_10,
                 IdealPlayerDatabase.MIGRATION_10_11,
-                IdealPlayerDatabase.MIGRATION_11_12
+                IdealPlayerDatabase.MIGRATION_11_12,
+                IdealPlayerDatabase.MIGRATION_12_13
             )
             .allowMainThreadQueries()
             .build()

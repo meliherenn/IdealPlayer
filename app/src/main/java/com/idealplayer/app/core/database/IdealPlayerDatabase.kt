@@ -21,7 +21,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ProviderAccountEntity::class,
         CategoryPreferenceEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = true
 )
 abstract class IdealPlayerDatabase : RoomDatabase() {
@@ -39,6 +39,13 @@ abstract class IdealPlayerDatabase : RoomDatabase() {
     abstract fun categoryPreferenceDao(): CategoryPreferenceDao
 
     companion object {
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Additive nullable column for provider-supplied channel numbers (tvg-chno / Xtream num).
+                db.execSQL("ALTER TABLE channels ADD COLUMN channelNumber INTEGER")
+            }
+        }
+
         val MIGRATION_11_12 = object : Migration(11, 12) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 // Additive: accent-folded search keys, provider account state and user category

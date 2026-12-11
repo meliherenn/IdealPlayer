@@ -1,5 +1,6 @@
 package com.idealplayer.app.ui.tv
 
+import android.view.KeyEvent as AndroidKeyEvent
 import com.google.common.truth.Truth.assertThat
 import com.idealplayer.app.core.model.Movie
 import org.junit.Test
@@ -312,5 +313,129 @@ class TvPlayerFocusSafetyTest {
 
         assertThat(beforeTracks).isNull()
         assertThat(afterTracks).isEqualTo(1)
+    }
+
+    @Test
+    fun `live utility actions include last channel only when a recall target exists`() {
+        assertThat(
+            tvPlayerUtilityActions(
+                playbackKind = TvPlaybackKind.LIVE,
+                hasChannels = true,
+                hasPreviousEpisode = false,
+                hasNextEpisode = false,
+                hasAudioTracks = false,
+                hasSubtitleTracks = false,
+                hasLastChannel = true
+            )
+        ).containsExactly(
+            TvOverlayAction.CHANNELS,
+            TvOverlayAction.LAST_CHANNEL,
+            TvOverlayAction.EPG,
+            TvOverlayAction.SCREEN_MODE,
+            TvOverlayAction.SETTINGS
+        ).inOrder()
+    }
+
+    @Test
+    fun `remote shortcut keycodes match last channel, guide and search keys`() {
+        assertThat(isTvLastChannelKeyCode(AndroidKeyEvent.KEYCODE_LAST_CHANNEL)).isTrue()
+        assertThat(isTvLastChannelKeyCode(AndroidKeyEvent.KEYCODE_GUIDE)).isFalse()
+        assertThat(isTvGuideKeyCode(AndroidKeyEvent.KEYCODE_GUIDE)).isTrue()
+        assertThat(isTvGuideKeyCode(AndroidKeyEvent.KEYCODE_SEARCH)).isFalse()
+        assertThat(isTvSearchKeyCode(AndroidKeyEvent.KEYCODE_SEARCH)).isTrue()
+        assertThat(isTvSearchKeyCode(AndroidKeyEvent.KEYCODE_LAST_CHANNEL)).isFalse()
+    }
+
+    @Test
+    fun `live channel zap banner stays visible for 3_5 seconds and hides behind overlays or panels`() {
+        assertThat(isLiveZapFeedbackAction(isLivePlayback = true, TvOverlayAction.MAIN_NEXT)).isTrue()
+        assertThat(isLiveZapFeedbackAction(isLivePlayback = true, TvOverlayAction.MAIN_PREVIOUS)).isTrue()
+        assertThat(isLiveZapFeedbackAction(isLivePlayback = true, TvOverlayAction.LAST_CHANNEL)).isTrue()
+        assertThat(isLiveZapFeedbackAction(isLivePlayback = true, TvOverlayAction.PLAY_PAUSE)).isFalse()
+        assertThat(isLiveZapFeedbackAction(isLivePlayback = false, TvOverlayAction.MAIN_NEXT)).isFalse()
+
+        assertThat(tvTransientFeedbackDurationMs(isLiveChannelZap = true, isSeekFeedback = false))
+            .isEqualTo(TV_CHANNEL_BANNER_DURATION_MS)
+        assertThat(tvTransientFeedbackDurationMs(isLiveChannelZap = false, isSeekFeedback = true))
+            .isEqualTo(1_600L)
+        assertThat(tvTransientFeedbackDurationMs(isLiveChannelZap = false, isSeekFeedback = false))
+            .isEqualTo(900L)
+
+        assertThat(
+            shouldShowTvChannelZapBanner(
+                isLivePlayback = true,
+                hasZapChannel = true,
+                overlayVisible = false,
+                activePanel = TvPlayerPanel.NONE,
+                showPlaybackError = false
+            )
+        ).isTrue()
+        assertThat(
+            shouldShowTvChannelZapBanner(
+                isLivePlayback = true,
+                hasZapChannel = true,
+                overlayVisible = true,
+                activePanel = TvPlayerPanel.NONE,
+                showPlaybackError = false
+            )
+        ).isFalse()
+        assertThat(
+            shouldShowTvChannelZapBanner(
+                isLivePlayback = true,
+                hasZapChannel = true,
+                overlayVisible = false,
+                activePanel = TvPlayerPanel.CHANNELS,
+                showPlaybackError = false
+            )
+        ).isFalse()
+        assertThat(
+            shouldShowTvChannelZapBanner(
+                isLivePlayback = true,
+                hasZapChannel = true,
+                overlayVisible = false,
+                activePanel = TvPlayerPanel.NONE,
+                showPlaybackError = true
+            )
+        ).isFalse()
+    }
+
+    @Test
+    fun `remote digit input matches explicit channelNumber before positional fallback`() {
+        val numbered = listOf(
+            com.idealplayer.app.core.model.Channel(id = 1L, playlistId = 1L, name = "Alpha", streamUrl = "https://s.example.test/1", channelNumber = 10),
+            com.idealplayer.app.core.model.Channel(id = 2L, playlistId = 1L, name = "Beta", streamUrl = "https://s.example.test/2", channelNumber = 25),
+            com.idealplayer.app.core.model.Channel(id = 3L, playlistId = 1L, name = "Gamma", streamUrl = "https://s.example.test/3", channelNumber = null)
+        )
+        val unnumbered = listOf(
+            com.idealplayer.app.core.model.Channel(id = 11L, playlistId = 1L, name = "One", streamUrl = "https://s.example.test/11"),
+            com.idealplayer.app.core.model.Channel(id = 12L, playlistId = 1L, name = "Two", streamUrl = "https://s.example.test/12")
+        )
+
+        assertThat(resolveChannelByRemoteNumber(numbered, 25)?.id).isEqualTo(2L)
+        assertThat(resolveChannelByRemoteNumber(numbered, 1)).isNull()
+        assertThat(resolveChannelByRemoteNumber(numbered, 3)?.id).isEqualTo(3L)
+        assertThat(resolveChannelByRemoteNumber(unnumbered, 2)?.id).isEqualTo(12L)
+        assertThat(resolveChannelByRemoteNumber(unnumbered, 0)).isNull()
+        assertThat(formatChannelLabelWithNumber(numbered[0])).isEqualTo("10 · Alpha")
+        assertThat(formatChannelLabelWithNumber(numbered[2])).isEqualTo("Gamma")
+    }
+
+    @Test
+    fun `epg panel resolves past catchup, live return, and future details actions`() {
+        val now = 10_000L
+        val past = com.idealplayer.app.data.parser.EpgProgram("ch", "Past", startTime = 2_000L, endTime = 8_000L)
+        val current = com.idealplayer.app.data.parser.EpgProgram("ch", "Now", startTime = 8_000L, endTime = 12_000L)
+        val future = com.idealplayer.app.data.parser.EpgProgram("ch", "Later", startTime = 12_000L, endTime = 16_000L)
+
+        assertThat(resolveTvEpgProgramAction(past, now, supportsCatchup = true, isCurrentlyInCatchup = false))
+            .isEqualTo(TvEpgProgramAction.PLAY_CATCHUP)
+        assertThat(resolveTvEpgProgramAction(past, now, supportsCatchup = false, isCurrentlyInCatchup = false))
+            .isEqualTo(TvEpgProgramAction.SHOW_DETAILS)
+        assertThat(resolveTvEpgProgramAction(current, now, supportsCatchup = true, isCurrentlyInCatchup = true))
+            .isEqualTo(TvEpgProgramAction.RETURN_LIVE)
+        assertThat(resolveTvEpgProgramAction(current, now, supportsCatchup = true, isCurrentlyInCatchup = false))
+            .isEqualTo(TvEpgProgramAction.SHOW_DETAILS)
+        assertThat(resolveTvEpgProgramAction(future, now, supportsCatchup = true, isCurrentlyInCatchup = false))
+            .isEqualTo(TvEpgProgramAction.SHOW_DETAILS)
     }
 }
