@@ -2,31 +2,55 @@ package com.idealplayer.app.ui.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.idealplayer.app.core.model.*
+import com.idealplayer.app.core.common.rethrowIfCancellation
 import com.idealplayer.app.core.datastore.SettingsDataStore
+import com.idealplayer.app.core.model.Channel
+import com.idealplayer.app.core.model.Movie
+import com.idealplayer.app.core.model.PlaylistSummary
+import com.idealplayer.app.core.model.PlaylistType
+import com.idealplayer.app.core.model.Series
+import com.idealplayer.app.core.model.WatchHistoryItem
+import com.idealplayer.app.data.parser.EpgProgram
 import com.idealplayer.app.data.repository.ContentRepository
+import com.idealplayer.app.data.repository.EpgRepository
 import com.idealplayer.app.data.repository.PlaylistRepository
 import com.idealplayer.app.data.repository.ProviderAccountRepository
+import com.idealplayer.app.ui.live.LiveBrowseMemory
 import com.idealplayer.app.ui.settings.ACCOUNT_EXPIRY_WARNING_DAYS
 import com.idealplayer.app.ui.settings.accountDaysLeft
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import timber.log.Timber
 import javax.inject.Inject
 
 data class HomeState(
     val playlist: PlaylistSummary? = null,
-    val recentMovies: List<Movie> = emptyList(),
     val continueWatching: List<WatchHistoryItem> = emptyList(),
+    val favoriteChannels: List<Channel> = emptyList(),
     val recentChannels: List<Channel> = emptyList(),
+    val channelGroups: List<ChannelGroupEntry> = emptyList(),
+    val nowPlaying: Map<Long, EpgProgram> = emptyMap(),
     val favoriteMovies: List<Movie> = emptyList(),
+    val favoriteSeries: List<Series> = emptyList(),
     val allMovies: List<Movie> = emptyList(),
     val allSeries: List<Series> = emptyList(),
     val latestMovies: List<Movie> = emptyList(),
     val latestSeries: List<Series> = emptyList(),
-    val selectedContent: Any? = null,
     val isLoading: Boolean = true
 )
 
@@ -34,12 +58,21 @@ data class HomeState(
 class HomeViewModel @Inject constructor(
     private val playlistRepository: PlaylistRepository,
     private val contentRepository: ContentRepository,
+    private val epgRepository: EpgRepository,
     private val settingsDataStore: SettingsDataStore,
-    private val providerAccounts: ProviderAccountRepository
+    private val providerAccounts: ProviderAccountRepository,
+    private val liveBrowseMemory: LiveBrowseMemory = LiveBrowseMemory()
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(HomeState())
     val state: StateFlow<HomeState> = _state.asStateFlow()
+
+    /**
+     * Focus tracking isolated from [state] so D-pad navigation across TV rails does not
+     * re-emit [HomeState] and recompose the entire home screen on every step (TV-03).
+     */
+    private val _focusedContent = MutableStateFlow<Any?>(null)
+    val focusedContent: StateFlow<Any?> = _focusedContent.asStateFlow()
 
     /** Days left (0 = expired) for a one-time subscription notice, or null. */
     private val _expiryNotice = MutableStateFlow<Long?>(null)
@@ -60,6 +93,7 @@ class HomeViewModel @Inject constructor(
         }
         viewModelScope.launch {
             playlistRepository.getActivePlaylistSummary().distinctUntilChangedBy { it?.id to it?.sourceRevision }.collectLatest { playlist ->
+                _focusedContent.value = null
                 _state.value = HomeState(playlist = playlist, isLoading = playlist != null)
                 if (playlist != null) loadContent(playlist.id)
             }
@@ -69,11 +103,6 @@ class HomeViewModel @Inject constructor(
     private suspend fun loadContent(playlistId: Long) = coroutineScope {
         launch(Dispatchers.IO) {
             contentRepository.backfillMissingMovieArtwork(playlistId, limit = 12)
-        }
-        launch {
-            contentRepository.getRecentMovies(playlistId).collect { movies ->
-                _state.update { it.copy(recentMovies = movies) }
-            }
         }
         launch {
             combine(
@@ -86,8 +115,36 @@ class HomeViewModel @Inject constructor(
             }
         }
         launch {
+            contentRepository.getFavoriteChannels(playlistId).collect { channels ->
+                _state.update { it.copy(favoriteChannels = channels.take(MAX_HOME_CHANNELS_PER_RAIL)) }
+            }
+        }
+        launch {
+            combine(
+                contentRepository.getRecentlyWatchedChannels(playlistId),
+                settingsDataStore.settings
+            ) { channels, settings ->
+                if (settings.rememberLastChannel) channels else emptyList()
+            }.collect { channels ->
+                _state.update { it.copy(recentChannels = channels.take(MAX_HOME_CHANNELS_PER_RAIL)) }
+            }
+        }
+        launch {
+            contentRepository.getChannelGroupCounts(playlistId).collect { counts ->
+                val entries = counts.entries
+                    .filter { (name, count) -> name.isNotBlank() && count > 0 }
+                    .map { (name, count) -> ChannelGroupEntry(name = name, count = count) }
+                _state.update { it.copy(channelGroups = entries) }
+            }
+        }
+        launch {
             contentRepository.getFavoriteMovies(playlistId).collect { movies ->
                 _state.update { it.copy(favoriteMovies = movies) }
+            }
+        }
+        launch {
+            contentRepository.getFavoriteSeries(playlistId).collect { series ->
+                _state.update { it.copy(favoriteSeries = series) }
             }
         }
         launch {
@@ -111,18 +168,43 @@ class HomeViewModel @Inject constructor(
             }
         }
         launch {
-            combine(
-                contentRepository.getRecentlyWatchedChannels(playlistId),
-                settingsDataStore.settings
-            ) { channels, settings ->
-                if (settings.rememberLastChannel) channels else emptyList()
-            }.collect { channels ->
-                _state.update { it.copy(recentChannels = channels.take(20)) }
-            }
+            state
+                .map { current ->
+                    (current.favoriteChannels + current.recentChannels)
+                        .distinctBy(Channel::id)
+                        .take(MAX_HOME_EPG_CHANNELS)
+                }
+                .distinctUntilChangedBy { channels ->
+                    channels.map { Triple(it.id, it.epgChannelId, it.name) }
+                }
+                .collectLatest { channels ->
+                    if (channels.isEmpty()) {
+                        _state.update { it.copy(nowPlaying = emptyMap()) }
+                        return@collectLatest
+                    }
+                    while (currentCoroutineContext().isActive) {
+                        try {
+                            val programs = epgRepository.getCurrentProgramsForChannels(channels)
+                            currentCoroutineContext().ensureActive()
+                            _state.update { it.copy(nowPlaying = programs) }
+                        } catch (error: Exception) {
+                            error.rethrowIfCancellation()
+                            Timber.w("Home EPG refresh failed: %s", error.javaClass.simpleName)
+                        }
+                        delay(HOME_EPG_REFRESH_MS)
+                    }
+                }
         }
     }
 
-    fun selectContent(content: Any?) = _state.update { it.copy(selectedContent = content) }
+    fun selectContent(content: Any?) {
+        _focusedContent.value = content
+    }
+
+    fun openLiveGroup(group: String?) {
+        val playlist = _state.value.playlist ?: return
+        liveBrowseMemory.rememberGroup(playlist.id, playlist.sourceRevision, group)
+    }
 
     fun repairMovieArtwork(movieId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -131,6 +213,9 @@ class HomeViewModel @Inject constructor(
     }
 }
 
+internal const val MAX_HOME_CHANNELS_PER_RAIL = 16
+internal const val MAX_HOME_EPG_CHANNELS = 32
+private const val HOME_EPG_REFRESH_MS = 60_000L
 private const val ACCOUNT_REFRESH_MAX_AGE_MS = 6 * 60 * 60_000L
 
 /** One notice per playlist per process; the settings screen always shows the state. */

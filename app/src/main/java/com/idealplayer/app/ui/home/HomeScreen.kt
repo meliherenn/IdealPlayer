@@ -1,28 +1,66 @@
 package com.idealplayer.app.ui.home
 
+import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.*
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import com.idealplayer.app.ui.components.tvRememberedScrollFocus
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -30,28 +68,56 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import com.idealplayer.app.R
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.idealplayer.app.core.common.StringUtils
+import com.idealplayer.app.BuildConfig
+import com.idealplayer.app.R
 import com.idealplayer.app.core.common.HomeFocusMetrics
+import com.idealplayer.app.core.common.StringUtils
 import com.idealplayer.app.core.designsystem.theme.A2Motion
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
 import com.idealplayer.app.core.designsystem.theme.LocalIdealPlayerDimens
-import com.idealplayer.app.core.model.*
-import com.idealplayer.app.ui.components.*
-import com.idealplayer.app.ui.components.a2.A2ContentCard
-import com.idealplayer.app.ui.components.a2.A2ContentCardKind
-import com.idealplayer.app.ui.components.a2.A2BadgeTone
+import com.idealplayer.app.core.model.Channel
+import com.idealplayer.app.core.model.ContentType
+import com.idealplayer.app.core.model.Movie
+import com.idealplayer.app.core.model.Series
+import com.idealplayer.app.core.model.WatchHistoryItem
+import com.idealplayer.app.data.parser.EpgProgram
+import com.idealplayer.app.ui.components.ArtworkDecodeClass
+import com.idealplayer.app.ui.components.ArtworkFallbackStyle
+import com.idealplayer.app.ui.components.FocusCallbackDelivery
+import com.idealplayer.app.ui.components.GradientButton
+import com.idealplayer.app.ui.components.IdealPlayerDrawer
+import com.idealplayer.app.ui.components.IdealPlayerOutlinedButton
+import com.idealplayer.app.ui.components.LoadingScreen
+import com.idealplayer.app.ui.components.PosterImage
+import com.idealplayer.app.ui.components.SectionHeader
+import com.idealplayer.app.ui.components.ShimmerBox
 import com.idealplayer.app.ui.components.a2.A2ActionButton
 import com.idealplayer.app.ui.components.a2.A2ActionVariant
+import com.idealplayer.app.ui.components.a2.A2ContentCard
+import com.idealplayer.app.ui.components.a2.A2ContentCardKind
+import com.idealplayer.app.ui.components.a2.A2StatusSurface
+import com.idealplayer.app.ui.components.a2.A2StatusType
+import com.idealplayer.app.ui.components.rememberClockTimeFormat
+import com.idealplayer.app.ui.components.rememberTvFocusVisualState
+import com.idealplayer.app.ui.components.tvRememberedScrollFocus
 import com.idealplayer.app.ui.navigation.Routes
+import kotlinx.coroutines.flow.StateFlow
+import java.util.Date
 
 @Composable
 fun HomeScreen(
@@ -59,22 +125,28 @@ fun HomeScreen(
     onNavigate: (String) -> Unit,
     onContentClick: (Long, String) -> Unit,
     onPlayContent: (String, String, Long, String, Long) -> Unit,
+    onOpenLiveTvGroup: () -> Unit = { onNavigate(Routes.LIVE_TV) },
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val expiryNotice by viewModel.expiryNotice.collectAsStateWithLifecycle()
-    val noticeContext = androidx.compose.ui.platform.LocalContext.current
+    val noticeContext = LocalContext.current
     val expiryMessage = expiryNotice?.let { daysLeft ->
         if (daysLeft <= 0L) {
             stringResource(R.string.account_expired_warning)
         } else {
-            androidx.compose.ui.res.pluralStringResource(R.plurals.account_expiry_warning, daysLeft.toInt(), daysLeft.toInt())
+            pluralStringResource(R.plurals.account_expiry_warning, daysLeft.toInt(), daysLeft.toInt())
         }
     }
     LaunchedEffect(expiryMessage) {
         val message = expiryMessage ?: return@LaunchedEffect
-        android.widget.Toast.makeText(noticeContext, message, android.widget.Toast.LENGTH_LONG).show()
+        Toast.makeText(noticeContext, message, Toast.LENGTH_LONG).show()
         viewModel.consumeExpiryNotice()
+    }
+
+    val openLiveGroup: (String) -> Unit = { groupName ->
+        viewModel.openLiveGroup(groupName)
+        onOpenLiveTvGroup()
     }
 
     if (isTv) {
@@ -85,14 +157,19 @@ fun HomeScreen(
             onToggle = {},
             onNavigate = onNavigate
         ) {
+            if (BuildConfig.COMPOSITION_METRICS_ENABLED) {
+                HomeFocusMetricsObserver(viewModel.focusedContent)
+            }
             TvHomeContent(
                 state = state,
                 isLoading = state.isLoading,
                 onNavigate = onNavigate,
+                onOpenLiveGroup = openLiveGroup,
                 onContentClick = onContentClick,
                 onPlayContent = onPlayContent,
-                onMoviePosterError = viewModel::repairMovieArtwork
-            ) { viewModel.selectContent(it) }
+                onMoviePosterError = viewModel::repairMovieArtwork,
+                onFocusChange = viewModel::selectContent
+            )
         }
     } else {
         if (state.isLoading) {
@@ -101,12 +178,19 @@ fun HomeScreen(
             MobileHomeContent(
                 state = state,
                 onNavigate = onNavigate,
+                onOpenLiveGroup = openLiveGroup,
                 onContentClick = onContentClick,
                 onPlayContent = onPlayContent,
                 onMoviePosterError = viewModel::repairMovieArtwork
-            ) { viewModel.selectContent(it) }
+            )
         }
     }
+}
+
+@Composable
+private fun HomeFocusMetricsObserver(focusedContent: StateFlow<Any?>) {
+    val current by focusedContent.collectAsStateWithLifecycle()
+    SideEffect { HomeFocusMetrics.applied(current) }
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -118,65 +202,35 @@ private fun TvHomeContent(
     state: HomeState,
     isLoading: Boolean,
     onNavigate: (String) -> Unit,
+    onOpenLiveGroup: (String) -> Unit,
     onContentClick: (Long, String) -> Unit,
     onPlayContent: (String, String, Long, String, Long) -> Unit,
     onMoviePosterError: (Long) -> Unit,
     onFocusChange: (Any?) -> Unit
 ) {
-    if (com.idealplayer.app.BuildConfig.COMPOSITION_METRICS_ENABLED) {
-        SideEffect { HomeFocusMetrics.applied(state.selectedContent) }
-    }
     val dimens = LocalIdealPlayerDimens.current
-    val latestMovies = remember(state.latestMovies, state.allMovies) {
-        state.latestMovies
-            .ifEmpty { state.allMovies.asReversed() }
-            .take(18)
-    }
-    val latestSeries = remember(state.latestSeries, state.allSeries) {
-        state.latestSeries
-            .ifEmpty { state.allSeries.asReversed() }
-            .take(18)
-    }
-    val favoriteMovies = remember(state.favoriteMovies) { state.favoriteMovies.take(18) }
-    val recentChannels = remember(state.recentChannels) { state.recentChannels.take(16) }
-    val initialContentFocusRequester = remember { FocusRequester() }
-    var hasRequestedInitialContentFocus by remember { mutableStateOf(false) }
-    val initialContentFocusKey = remember(
-        state.continueWatching,
-        latestMovies,
-        latestSeries,
-        recentChannels,
-        favoriteMovies
-    ) {
-        when {
-            latestMovies.isNotEmpty() -> "hero"
-            state.continueWatching.isNotEmpty() -> {
-                val item = state.continueWatching.first()
-                "continue-${item.contentType.name}-${item.id}"
-            }
-
-            latestSeries.isNotEmpty() -> "series-${latestSeries.first().id}"
-            recentChannels.isNotEmpty() -> "channel-${recentChannels.first().id}"
-            favoriteMovies.isNotEmpty() -> "favorite-${favoriteMovies.first().id}"
-            else -> null
-        }
-    }
-    val hasVisibleContent = remember(
-        state.continueWatching,
-        latestMovies,
-        latestSeries,
-        recentChannels,
-        favoriteMovies
-    ) {
+    val layout = remember(state) { buildHomeLayout(state) }
+    val hasLoadedContent = remember(state) {
         state.continueWatching.isNotEmpty() ||
-            latestMovies.isNotEmpty() ||
-            latestSeries.isNotEmpty() ||
-            recentChannels.isNotEmpty() ||
-            favoriteMovies.isNotEmpty()
+            state.favoriteChannels.isNotEmpty() ||
+            state.recentChannels.isNotEmpty() ||
+            state.channelGroups.isNotEmpty() ||
+            state.latestMovies.isNotEmpty() ||
+            state.allMovies.isNotEmpty() ||
+            state.latestSeries.isNotEmpty() ||
+            state.allSeries.isNotEmpty() ||
+            state.favoriteMovies.isNotEmpty() ||
+            state.favoriteSeries.isNotEmpty()
     }
+    val initialContentFocusRequester = remember { FocusRequester() }
+    var hasRequestedInitialContentFocus by remember(state.playlist?.id) { mutableStateOf(false) }
+    val initialContentFocusKey = remember(layout, isLoading) {
+        if (isLoading) null else resolveInitialTvFocusKey(layout)
+    }
+
     // The collapsed drawer deliberately does not take entry focus. Give each populated TV
     // home state one stable content target, but never re-request it for later flow updates.
-    LaunchedEffect(initialContentFocusKey) {
+    LaunchedEffect(initialContentFocusKey, state.playlist?.id) {
         if (initialContentFocusKey != null && !hasRequestedInitialContentFocus) {
             repeat(6) {
                 withFrameNanos { }
@@ -192,137 +246,68 @@ private fun TvHomeContent(
     Box(modifier = Modifier.fillMaxSize().background(IdealPlayerColors.Background)) {
         LazyColumn(
             modifier = Modifier.fillMaxSize().tvRememberedScrollFocus(),
-            contentPadding = PaddingValues(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            contentPadding = PaddingValues(top = 20.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            if (isLoading && !hasVisibleContent) {
-                item(key = "tv-home-loading") {
-                    TvHomeLoadingState()
+            when {
+                isLoading && !hasLoadedContent -> {
+                    item(key = "tv-home-loading") {
+                        TvHomeLoadingState()
+                    }
                 }
-            }
 
-            if (!isLoading || hasVisibleContent) {
-                item(key = "tv-home-featured") {
-                    TvHeroBanner(
-                        state = state,
-                        initialFocusRequester = if (initialContentFocusKey == "hero") {
-                            initialContentFocusRequester
-                        } else {
-                            null
-                        },
-                        onSearch = { onNavigate(Routes.SEARCH) },
-                        onPlay = onPlayContent,
-                        onDetail = onContentClick
+                !isLoading && layout.isEmpty -> {
+                    item(key = "tv-home-empty") {
+                        HomeEmptyState(
+                            hasPlaylist = state.playlist != null,
+                            isTv = true,
+                            actionFocusRequester = if (initialContentFocusKey == HomeFocusKeys.EMPTY_ACTION) {
+                                initialContentFocusRequester
+                            } else {
+                                null
+                            },
+                            onManagePlaylists = { onNavigate(Routes.PLAYLISTS) }
+                        )
+                    }
+                }
+
+                else -> {
+                    layout.hero?.let { hero ->
+                        item(key = "tv-home-hero") {
+                            TvHeroBanner(
+                                hero = hero,
+                                initialFocusRequester = if (initialContentFocusKey == HomeFocusKeys.HERO) {
+                                    initialContentFocusRequester
+                                } else {
+                                    null
+                                },
+                                onPlay = onPlayContent,
+                                onDetail = onContentClick,
+                                onOpenGuide = { onNavigate(Routes.TV_GUIDE) }
+                            )
+                        }
+                    }
+
+                    renderHomeSections(
+                        sections = layout.sections,
+                        nowPlaying = state.nowPlaying,
+                        isTv = true,
+                        horizontalPad = dimens.screenPadding,
+                        initialFocusKey = initialContentFocusKey,
+                        initialFocusRequester = initialContentFocusRequester,
+                        onOpenLiveTv = { onNavigate(Routes.LIVE_TV) },
+                        onOpenGuide = { onNavigate(Routes.TV_GUIDE) },
+                        onOpenLiveGroup = onOpenLiveGroup,
+                        onContentClick = onContentClick,
+                        onPlayContent = onPlayContent,
+                        onMoviePosterError = onMoviePosterError,
+                        onFocusChange = onFocusChange
                     )
-                }
-            }
 
-            if (state.continueWatching.isNotEmpty()) {
-                item(key = "tv-home-continue-watching") {
-                    ContentRail(stringResource(R.string.section_continue_watching), dimens.screenPadding, isTv = true) {
-                        items(
-                            items = state.continueWatching,
-                            key = { "${it.contentType.name}-${it.id}" }
-                        ) { item ->
-                            ContinueWatchingCard(
-                                item = item,
-                                isTv = true,
-                                modifier = if (initialContentFocusKey == "continue-${item.contentType.name}-${item.id}") {
-                                    Modifier.focusRequester(initialContentFocusRequester)
-                                } else {
-                                    Modifier
-                                },
-                                onClick = { onPlayContent(item.streamUrl, item.title, item.contentId, item.contentType.name, item.position) },
-                                onFocus = { onFocusChange(item) })
-                        }
+                    item(key = "tv-home-footer-space") {
+                        Spacer(modifier = Modifier.height(24.dp))
                     }
                 }
-            }
-            if (latestMovies.isNotEmpty()) {
-                item(key = "tv-home-movies") {
-                    ContentRail(stringResource(R.string.section_latest_movies), dimens.screenPadding, isTv = true) {
-                        items(latestMovies, key = { it.id }) { movie ->
-                            HomeLandscapeMediaCard(
-                                title = movie.name,
-                                artworkUrl = movie.backdropUrl.ifBlank { movie.posterUrl },
-                                year = movie.year,
-                                genre = movie.genre,
-                                isSeries = false,
-                                isTv = true,
-                                modifier = if (initialContentFocusKey == "movie-${movie.id}") {
-                                    Modifier.focusRequester(initialContentFocusRequester)
-                                } else {
-                                    Modifier
-                                },
-                                onArtworkError = { onMoviePosterError(movie.id) },
-                                onClick = { onContentClick(movie.id, "MOVIE") })
-                        }
-                    }
-                }
-            }
-            if (latestSeries.isNotEmpty()) {
-                item(key = "tv-home-series") {
-                    ContentRail(stringResource(R.string.section_latest_series), dimens.screenPadding, isTv = true) {
-                        items(latestSeries, key = { it.id }) { series ->
-                            HomeLandscapeMediaCard(
-                                title = series.name,
-                                artworkUrl = series.backdropUrl.ifBlank { series.posterUrl },
-                                year = series.year,
-                                genre = series.genre,
-                                isSeries = true,
-                                isTv = true,
-                                modifier = if (initialContentFocusKey == "series-${series.id}") {
-                                    Modifier.focusRequester(initialContentFocusRequester)
-                                } else {
-                                    Modifier
-                                },
-                                onClick = { onContentClick(series.id, "SERIES") })
-                        }
-                    }
-                }
-            }
-            if (recentChannels.isNotEmpty()) {
-                item(key = "tv-home-recent-channels") {
-                    ContentRail(stringResource(R.string.section_recent_channels), dimens.screenPadding, isTv = true) {
-                        items(recentChannels, key = { it.id }) { ch ->
-                            ChannelCard(
-                                channel = ch,
-                                isTv = true,
-                                modifier = if (initialContentFocusKey == "channel-${ch.id}") {
-                                    Modifier.focusRequester(initialContentFocusRequester)
-                                } else {
-                                    Modifier
-                                },
-                                onClick = { onPlayContent(ch.streamUrl, ch.name, ch.id, "LIVE", 0) },
-                                onFocus = { onFocusChange(ch) })
-                        }
-                    }
-                }
-            }
-            if (favoriteMovies.isNotEmpty()) {
-                item(key = "tv-home-favorites") {
-                    ContentRail(stringResource(R.string.section_favorites), dimens.screenPadding, isTv = true) {
-                        items(favoriteMovies, key = { it.id }) { movie ->
-                            HomeLandscapeMediaCard(
-                                title = movie.name,
-                                artworkUrl = movie.backdropUrl.ifBlank { movie.posterUrl },
-                                year = movie.year,
-                                genre = movie.genre,
-                                isSeries = false,
-                                isTv = true,
-                                modifier = if (initialContentFocusKey == "favorite-${movie.id}") {
-                                    Modifier.focusRequester(initialContentFocusRequester)
-                                } else {
-                                    Modifier
-                                },
-                                onArtworkError = { onMoviePosterError(movie.id) },
-                                onClick = { onContentClick(movie.id, "MOVIE") })
-                        }
-                    }
-                }
-            }
-            item(key = "tv-home-footer-space") {
-                Spacer(modifier = Modifier.height(32.dp))
             }
         }
     }
@@ -363,157 +348,321 @@ private fun TvHomeLoadingState() {
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// Mobile Home — portrait-first vertical layout
+// Mobile Home — lazy adaptive vertical layout
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 @Composable
 private fun MobileHomeContent(
     state: HomeState,
     onNavigate: (String) -> Unit,
+    onOpenLiveGroup: (String) -> Unit,
     onContentClick: (Long, String) -> Unit,
     onPlayContent: (String, String, Long, String, Long) -> Unit,
-    onMoviePosterError: (Long) -> Unit,
-    onFocusChange: (Any?) -> Unit
+    onMoviePosterError: (Long) -> Unit
 ) {
     val dimens = LocalIdealPlayerDimens.current
     val config = LocalConfiguration.current
     val isTablet = config.smallestScreenWidthDp >= 600
     val windowSize = LocalWindowInfo.current.containerSize
     val isLandscape = windowSize.width > windowSize.height
-    val latestMovies = remember(state.latestMovies, state.allMovies) {
-        state.latestMovies.ifEmpty { state.allMovies.asReversed() }
-    }
-    val latestSeries = remember(state.latestSeries, state.allSeries) {
-        state.latestSeries.ifEmpty { state.allSeries.asReversed() }
-    }
+    val layout = remember(state) { buildHomeLayout(state) }
 
-    Column(
+    LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(IdealPlayerColors.Background)
-            .verticalScroll(rememberScrollState())
-            .padding(bottom = dimens.contentPadding)
+            .background(IdealPlayerColors.Background),
+        contentPadding = PaddingValues(bottom = dimens.contentPadding + 12.dp),
+        verticalArrangement = Arrangement.spacedBy(dimens.sectionSpacing)
     ) {
-        MobileHomeTopBar(
-            isTablet = isTablet,
-            onSearch = { onNavigate(Routes.SEARCH) },
-            onProfile = { onNavigate(Routes.SETTINGS) }
-        )
+        item(key = "mobile-home-topbar") {
+            MobileHomeTopBar(
+                isTablet = isTablet,
+                onSearch = { onNavigate(Routes.SEARCH) },
+                onSettings = { onNavigate(Routes.SETTINGS) }
+            )
+        }
 
-        AdaptiveHomeHero(
-            state = state,
-            isTablet = isTablet,
-            isLandscape = isLandscape,
-            onPlay = onPlayContent,
-            onDetail = onContentClick
-        )
-        Spacer(modifier = Modifier.height(dimens.sectionSpacing))
+        if (layout.isEmpty) {
+            item(key = "mobile-home-empty") {
+                HomeEmptyState(
+                    hasPlaylist = state.playlist != null,
+                    isTv = false,
+                    actionFocusRequester = null,
+                    onManagePlaylists = { onNavigate(Routes.PLAYLISTS) }
+                )
+            }
+        } else {
+            layout.hero?.let { hero ->
+                item(key = "mobile-home-hero") {
+                    AdaptiveHomeHero(
+                        hero = hero,
+                        isTablet = isTablet,
+                        isLandscape = isLandscape,
+                        onPlay = onPlayContent,
+                        onDetail = onContentClick,
+                        onOpenGuide = { onNavigate(Routes.TV_GUIDE) }
+                    )
+                }
+            }
 
-        if (state.continueWatching.isNotEmpty()) {
-            ContentRail(stringResource(R.string.section_continue_watching), dimens.screenPadding) {
-                items(
-                    items = state.continueWatching,
-                    key = { "${it.contentType.name}-${it.id}" }
-                ) { item ->
-                    ContinueWatchingCard(
-                        item = item,
-                        isTv = false,
-                        onClick = {
-                            onPlayContent(
-                                item.streamUrl,
-                                item.title,
-                                item.contentId,
-                                item.contentType.name,
-                                item.position
+            renderHomeSections(
+                sections = layout.sections,
+                nowPlaying = state.nowPlaying,
+                isTv = false,
+                horizontalPad = dimens.screenPadding,
+                initialFocusKey = null,
+                initialFocusRequester = null,
+                onOpenLiveTv = { onNavigate(Routes.LIVE_TV) },
+                onOpenGuide = { onNavigate(Routes.TV_GUIDE) },
+                onOpenLiveGroup = onOpenLiveGroup,
+                onContentClick = onContentClick,
+                onPlayContent = onPlayContent,
+                onMoviePosterError = onMoviePosterError,
+                onFocusChange = {}
+            )
+        }
+    }
+}
+
+private fun LazyListScope.renderHomeSections(
+    sections: List<HomeSection>,
+    nowPlaying: Map<Long, EpgProgram>,
+    isTv: Boolean,
+    horizontalPad: Dp,
+    initialFocusKey: String?,
+    initialFocusRequester: FocusRequester?,
+    onOpenLiveTv: () -> Unit,
+    onOpenGuide: () -> Unit,
+    onOpenLiveGroup: (String) -> Unit,
+    onContentClick: (Long, String) -> Unit,
+    onPlayContent: (String, String, Long, String, Long) -> Unit,
+    onMoviePosterError: (Long) -> Unit,
+    onFocusChange: (Any?) -> Unit
+) {
+    val prefix = if (isTv) "tv" else "mobile"
+    sections.forEach { section ->
+        when (section) {
+            is HomeSection.LiveEntry -> {
+                item(key = "$prefix-${section.key}") {
+                    HomeLiveEntryRow(
+                        channelCount = section.channelCount,
+                        isTv = isTv,
+                        primaryFocusRequester = if (initialFocusKey == HomeFocusKeys.LIVE_ENTRY_PRIMARY) {
+                            initialFocusRequester
+                        } else {
+                            null
+                        },
+                        onOpenLiveTv = onOpenLiveTv,
+                        onOpenGuide = onOpenGuide
+                    )
+                }
+            }
+
+            is HomeSection.ContinueWatching -> {
+                item(key = "$prefix-${section.key}") {
+                    ContentRail(
+                        title = stringResource(R.string.section_continue_watching),
+                        horizontalPad = horizontalPad,
+                        isTv = isTv
+                    ) {
+                        items(
+                            items = section.items,
+                            key = { "${it.contentType.name}-${it.id}" }
+                        ) { item ->
+                            val itemKey = HomeFocusKeys.continueWatching(item)
+                            ContinueWatchingCard(
+                                item = item,
+                                isTv = isTv,
+                                modifier = focusModifierIfMatches(itemKey, initialFocusKey, initialFocusRequester),
+                                onClick = {
+                                    onPlayContent(
+                                        item.streamUrl,
+                                        item.title,
+                                        item.contentId,
+                                        item.contentType.name,
+                                        item.position
+                                    )
+                                },
+                                onFocus = { onFocusChange(item) }
                             )
-                        },
-                        onFocus = { onFocusChange(item) }
-                    )
+                        }
+                    }
                 }
             }
-            Spacer(modifier = Modifier.height(dimens.sectionSpacing))
-        }
 
-        if (state.recentChannels.isNotEmpty()) {
-            ContentRail(stringResource(R.string.section_recent_channels), dimens.screenPadding) {
-                items(state.recentChannels, key = Channel::id) { channel ->
-                    ChannelCard(
-                        channel = channel,
-                        isTv = false,
-                        onClick = {
-                            onPlayContent(channel.streamUrl, channel.name, channel.id, "LIVE", 0)
-                        },
-                        onFocus = { onFocusChange(channel) }
-                    )
+            is HomeSection.FavoriteChannels -> {
+                item(key = "$prefix-${section.key}") {
+                    ContentRail(
+                        title = stringResource(R.string.section_favorite_channels),
+                        horizontalPad = horizontalPad,
+                        isTv = isTv
+                    ) {
+                        items(section.channels, key = { "fav-${it.id}" }) { channel ->
+                            val itemKey = HomeFocusKeys.favoriteChannel(channel)
+                            HomeChannelTile(
+                                channel = channel,
+                                currentProgram = nowPlaying[channel.id],
+                                isTv = isTv,
+                                modifier = focusModifierIfMatches(itemKey, initialFocusKey, initialFocusRequester),
+                                onClick = { onPlayContent(channel.streamUrl, channel.name, channel.id, "LIVE", 0L) },
+                                onFocus = { onFocusChange(channel) }
+                            )
+                        }
+                    }
                 }
             }
-            Spacer(modifier = Modifier.height(dimens.sectionSpacing))
-        }
 
-        HomeBrowseShortcuts(
-            onMovies = { onNavigate(Routes.MOVIES) },
-            onSeries = { onNavigate(Routes.SERIES) },
-            onFavorites = { onNavigate(Routes.FAVORITES) }
-        )
-        Spacer(modifier = Modifier.height(dimens.sectionSpacing))
+            is HomeSection.RecentChannels -> {
+                item(key = "$prefix-${section.key}") {
+                    ContentRail(
+                        title = stringResource(R.string.section_recent_channels),
+                        horizontalPad = horizontalPad,
+                        isTv = isTv
+                    ) {
+                        items(section.channels, key = Channel::id) { channel ->
+                            val itemKey = HomeFocusKeys.recentChannel(channel)
+                            HomeChannelTile(
+                                channel = channel,
+                                currentProgram = nowPlaying[channel.id],
+                                isTv = isTv,
+                                modifier = focusModifierIfMatches(itemKey, initialFocusKey, initialFocusRequester),
+                                onClick = { onPlayContent(channel.streamUrl, channel.name, channel.id, "LIVE", 0L) },
+                                onFocus = { onFocusChange(channel) }
+                            )
+                        }
+                    }
+                }
+            }
 
-        if (latestMovies.isNotEmpty()) {
-            ContentRail(stringResource(R.string.section_latest_movies), dimens.screenPadding) {
-                items(latestMovies, key = Movie::id) { movie ->
-                    HomeLandscapeMediaCard(
-                        title = movie.name,
-                        artworkUrl = movie.backdropUrl.ifBlank { movie.posterUrl },
-                        year = movie.year,
-                        genre = movie.genre,
-                        isSeries = false,
-                        isTv = false,
-                        onArtworkError = { onMoviePosterError(movie.id) },
-                        onClick = { onContentClick(movie.id, "MOVIE") }
-                    )
+            is HomeSection.ChannelGroups -> {
+                item(key = "$prefix-${section.key}") {
+                    ContentRail(
+                        title = stringResource(R.string.section_channel_groups),
+                        horizontalPad = horizontalPad,
+                        isTv = isTv
+                    ) {
+                        items(section.groups, key = ChannelGroupEntry::name) { group ->
+                            val itemKey = HomeFocusKeys.channelGroup(group.name)
+                            HomeChannelGroupChip(
+                                group = group,
+                                isTv = isTv,
+                                modifier = focusModifierIfMatches(itemKey, initialFocusKey, initialFocusRequester),
+                                onClick = { onOpenLiveGroup(group.name) }
+                            )
+                        }
+                    }
                 }
             }
-            Spacer(modifier = Modifier.height(dimens.sectionSpacing))
-        }
-        if (state.favoriteMovies.isNotEmpty()) {
-            ContentRail(stringResource(R.string.section_favorites), dimens.screenPadding) {
-                items(state.favoriteMovies, key = Movie::id) { movie ->
-                    HomeLandscapeMediaCard(
-                        title = movie.name,
-                        artworkUrl = movie.backdropUrl.ifBlank { movie.posterUrl },
-                        year = movie.year,
-                        genre = movie.genre,
-                        isSeries = false,
-                        isTv = false,
-                        onArtworkError = { onMoviePosterError(movie.id) },
-                        onClick = { onContentClick(movie.id, "MOVIE") }
-                    )
+
+            is HomeSection.LatestMovies -> {
+                item(key = "$prefix-${section.key}") {
+                    ContentRail(
+                        title = stringResource(R.string.section_latest_movies),
+                        horizontalPad = horizontalPad,
+                        isTv = isTv
+                    ) {
+                        items(section.movies, key = Movie::id) { movie ->
+                            val itemKey = HomeFocusKeys.movie(movie)
+                            HomePosterMediaCard(
+                                title = movie.name,
+                                posterUrl = movie.posterUrl.ifBlank { movie.backdropUrl },
+                                year = movie.year,
+                                genre = movie.genre,
+                                isSeries = false,
+                                isTv = isTv,
+                                modifier = focusModifierIfMatches(itemKey, initialFocusKey, initialFocusRequester),
+                                onArtworkError = { onMoviePosterError(movie.id) },
+                                onClick = { onContentClick(movie.id, "MOVIE") }
+                            )
+                        }
+                    }
                 }
             }
-            Spacer(modifier = Modifier.height(dimens.sectionSpacing))
-        }
-        if (latestSeries.isNotEmpty()) {
-            ContentRail(stringResource(R.string.section_latest_series), dimens.screenPadding) {
-                items(latestSeries, key = Series::id) { series ->
-                    HomeLandscapeMediaCard(
-                        title = series.name,
-                        artworkUrl = series.backdropUrl.ifBlank { series.posterUrl },
-                        year = series.year,
-                        genre = series.genre,
-                        isSeries = true,
-                        isTv = false,
-                        onClick = { onContentClick(series.id, "SERIES") }
-                    )
+
+            is HomeSection.LatestSeries -> {
+                item(key = "$prefix-${section.key}") {
+                    ContentRail(
+                        title = stringResource(R.string.section_latest_series),
+                        horizontalPad = horizontalPad,
+                        isTv = isTv
+                    ) {
+                        items(section.series, key = Series::id) { series ->
+                            val itemKey = HomeFocusKeys.series(series)
+                            HomePosterMediaCard(
+                                title = series.name,
+                                posterUrl = series.posterUrl.ifBlank { series.backdropUrl },
+                                year = series.year,
+                                genre = series.genre,
+                                isSeries = true,
+                                isTv = isTv,
+                                modifier = focusModifierIfMatches(itemKey, initialFocusKey, initialFocusRequester),
+                                onClick = { onContentClick(series.id, "SERIES") }
+                            )
+                        }
+                    }
+                }
+            }
+
+            is HomeSection.FavoriteVod -> {
+                item(key = "$prefix-${section.key}") {
+                    ContentRail(
+                        title = stringResource(R.string.section_favorite_vod),
+                        horizontalPad = horizontalPad,
+                        isTv = isTv
+                    ) {
+                        items(section.items, key = HomeVodFavorite::key) { fav ->
+                            val itemKey = HomeFocusKeys.favoriteVod(fav)
+                            when (fav) {
+                                is HomeVodFavorite.FavoriteMovie -> {
+                                    HomePosterMediaCard(
+                                        title = fav.movie.name,
+                                        posterUrl = fav.movie.posterUrl.ifBlank { fav.movie.backdropUrl },
+                                        year = fav.movie.year,
+                                        genre = fav.movie.genre,
+                                        isSeries = false,
+                                        isTv = isTv,
+                                        modifier = focusModifierIfMatches(itemKey, initialFocusKey, initialFocusRequester),
+                                        onArtworkError = { onMoviePosterError(fav.movie.id) },
+                                        onClick = { onContentClick(fav.movie.id, "MOVIE") }
+                                    )
+                                }
+
+                                is HomeVodFavorite.FavoriteSeries -> {
+                                    HomePosterMediaCard(
+                                        title = fav.series.name,
+                                        posterUrl = fav.series.posterUrl.ifBlank { fav.series.backdropUrl },
+                                        year = fav.series.year,
+                                        genre = fav.series.genre,
+                                        isSeries = true,
+                                        isTv = isTv,
+                                        modifier = focusModifierIfMatches(itemKey, initialFocusKey, initialFocusRequester),
+                                        onClick = { onContentClick(fav.series.id, "SERIES") }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+private fun focusModifierIfMatches(
+    itemKey: String,
+    initialFocusKey: String?,
+    requester: FocusRequester?
+): Modifier = if (requester != null && initialFocusKey == itemKey) {
+    Modifier.focusRequester(requester)
+} else {
+    Modifier
+}
+
 @Composable
 private fun MobileHomeTopBar(
     isTablet: Boolean,
     onSearch: () -> Unit,
-    onProfile: () -> Unit
+    onSettings: () -> Unit
 ) {
     val dimens = LocalIdealPlayerDimens.current
 
@@ -551,18 +700,18 @@ private fun MobileHomeTopBar(
         }
         Spacer(Modifier.width(12.dp))
         Surface(
-            onClick = onProfile,
+            onClick = onSettings,
             modifier = Modifier.size(48.dp),
             shape = RoundedCornerShape(22.dp),
             color = IdealPlayerColors.SurfaceElevated,
-            border = BorderStroke(2.dp, IdealPlayerColors.SelectedBorder)
+            border = BorderStroke(1.dp, IdealPlayerColors.CardBorder)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
-                    Icons.Filled.AccountCircle,
+                    Icons.Filled.Settings,
                     contentDescription = stringResource(R.string.settings),
                     tint = IdealPlayerColors.TextPrimary,
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.size(24.dp)
                 )
             }
         }
@@ -570,192 +719,293 @@ private fun MobileHomeTopBar(
 }
 
 @Composable
-private fun HomeBrowseShortcuts(
-    onMovies: () -> Unit,
-    onSeries: () -> Unit,
-    onFavorites: () -> Unit
+private fun HomeEmptyState(
+    hasPlaylist: Boolean,
+    isTv: Boolean,
+    actionFocusRequester: FocusRequester?,
+    onManagePlaylists: () -> Unit
 ) {
     val dimens = LocalIdealPlayerDimens.current
-    SectionHeader(
-        title = stringResource(R.string.categories),
-        modifier = Modifier.padding(horizontal = dimens.screenPadding)
+    val title = stringResource(
+        if (hasPlaylist) R.string.home_empty_catalog_title else R.string.home_empty_no_playlist_title
     )
+    val message = stringResource(
+        if (hasPlaylist) R.string.home_empty_catalog_message else R.string.home_empty_no_playlist_message
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                horizontal = dimens.screenPadding,
+                vertical = if (isTv) 48.dp else 32.dp
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        A2StatusSurface(
+            type = A2StatusType.Empty,
+            title = title,
+            message = message,
+            actionLabel = stringResource(R.string.playlists),
+            onAction = onManagePlaylists,
+            actionModifier = if (actionFocusRequester != null) {
+                Modifier.focusRequester(actionFocusRequester)
+            } else {
+                Modifier
+            },
+            modifier = Modifier
+                .fillMaxWidth(if (isTv) 0.72f else 1f)
+                .widthIn(max = 560.dp)
+        )
+    }
+}
+
+@Composable
+private fun HomeLiveEntryRow(
+    channelCount: Int,
+    isTv: Boolean,
+    primaryFocusRequester: FocusRequester?,
+    onOpenLiveTv: () -> Unit,
+    onOpenGuide: () -> Unit
+) {
+    val dimens = LocalIdealPlayerDimens.current
+    val liveLabel = pluralStringResource(R.plurals.home_live_tv_channels, channelCount, channelCount)
+    val guideLabel = stringResource(R.string.tv_guide)
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = dimens.screenPadding),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (isTv) 16.dp else 10.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        HomeBrowseShortcut(
-            title = stringResource(R.string.movies),
-            icon = Icons.Filled.Movie,
-            onClick = onMovies,
-            modifier = Modifier.weight(1f)
+        A2ActionButton(
+            text = liveLabel,
+            onClick = onOpenLiveTv,
+            variant = A2ActionVariant.Primary,
+            icon = Icons.Filled.LiveTv,
+            contentDescription = liveLabel,
+            modifier = (if (isTv) Modifier else Modifier.weight(1.35f))
+                .then(if (primaryFocusRequester != null) Modifier.focusRequester(primaryFocusRequester) else Modifier)
         )
-        HomeBrowseShortcut(
-            title = stringResource(R.string.series),
-            icon = Icons.Filled.Tv,
-            onClick = onSeries,
-            modifier = Modifier.weight(1f),
-            selected = true
-        )
-        HomeBrowseShortcut(
-            title = stringResource(R.string.favorites),
-            icon = Icons.Filled.Favorite,
-            onClick = onFavorites,
-            modifier = Modifier.weight(1f)
+        A2ActionButton(
+            text = guideLabel,
+            onClick = onOpenGuide,
+            variant = A2ActionVariant.Secondary,
+            icon = Icons.Filled.DateRange,
+            contentDescription = guideLabel,
+            modifier = if (isTv) Modifier else Modifier.weight(1f)
         )
     }
 }
 
 @Composable
-private fun HomeBrowseShortcut(
-    title: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+private fun HomeChannelGroupChip(
+    group: ChannelGroupEntry,
+    isTv: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    selected: Boolean = false
+    modifier: Modifier = Modifier
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.heightIn(min = 50.dp),
-        shape = RoundedCornerShape(10.dp),
-        color = if (selected) IdealPlayerColors.SurfaceSelected else IdealPlayerColors.CardBackground,
-        border = BorderStroke(
-            width = if (selected) 2.dp else 1.dp,
-            color = if (selected) IdealPlayerColors.SelectedBorder else IdealPlayerColors.CardBorder
+    val dimens = LocalIdealPlayerDimens.current
+    val interactionSource = remember(group.name) { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val tvFocusState = if (isTv) {
+        rememberTvFocusVisualState(
+            isFocused = isFocused,
+            defaultSurface = IdealPlayerColors.SurfaceVariant,
+            selectedSurface = IdealPlayerColors.SurfaceSelected,
+            focusedSurface = IdealPlayerColors.SurfaceFocus,
+            selectedFocusedSurface = IdealPlayerColors.SurfaceFocus
         )
+    } else null
+    val shape = RoundedCornerShape(999.dp)
+    val containerColor by animateColorAsState(
+        targetValue = tvFocusState?.backgroundColor
+            ?: if (isFocused) IdealPlayerColors.SurfaceElevated else IdealPlayerColors.SurfaceVariant,
+        animationSpec = tween(A2Motion.FastMillis),
+        label = "homeGroupChipContainer"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isTv && isFocused -> tvFocusState?.borderColor ?: IdealPlayerColors.FocusBorder
+            isFocused -> IdealPlayerColors.FocusBorder
+            else -> IdealPlayerColors.CardBorder
+        },
+        animationSpec = tween(A2Motion.FastMillis),
+        label = "homeGroupChipBorder"
+    )
+    val scale by animateFloatAsState(
+        targetValue = tvFocusState?.scale ?: 1f,
+        animationSpec = tween(A2Motion.FastMillis),
+        label = "homeGroupChipScale"
+    )
+    val borderWidth = if (isTv && isFocused) dimens.focusBorderWidth else 1.dp
+    val label = "${group.name} · ${group.count}"
+
+    Row(
+        modifier = modifier
+            .defaultMinSize(minHeight = dimens.touchTargetMin)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(containerColor)
+            .border(borderWidth, borderColor, shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = if (isTv) null else LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = label
+            }
+            .padding(
+                horizontal = if (isTv) 20.dp else 14.dp,
+                vertical = if (isTv) 12.dp else 10.dp
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (selected) IdealPlayerColors.Secondary else IdealPlayerColors.Primary,
-                modifier = Modifier.size(22.dp)
-            )
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium,
-                color = IdealPlayerColors.TextPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Text(
+            text = group.name,
+            style = if (isTv) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelLarge,
+            color = IdealPlayerColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = group.count.toString(),
+            style = MaterialTheme.typography.labelSmall,
+            color = IdealPlayerColors.TextSecondary,
+            maxLines = 1
+        )
     }
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// TV Hero Banner — horizontal Row layout (landscape-first)
+// Hero Banner — shared priority across TV & Mobile
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 @Composable
 private fun TvHeroBanner(
-    state: HomeState,
+    hero: HomeHero,
     initialFocusRequester: FocusRequester?,
-    onSearch: () -> Unit,
     onPlay: (String, String, Long, String, Long) -> Unit,
-    onDetail: (Long, String) -> Unit
+    onDetail: (Long, String) -> Unit,
+    onOpenGuide: () -> Unit
 ) {
-    val featured = state.latestMovies.firstOrNull() ?: state.allMovies.firstOrNull() ?: return
     val dimens = LocalIdealPlayerDimens.current
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(284.dp)
+            .background(IdealPlayerColors.CardBackground)
     ) {
+        HeroBackgroundArtwork(
+            hero = hero,
+            isTv = true,
+            modifier = Modifier.fillMaxSize()
+        )
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(IdealPlayerColors.CardBackground)
-        ) {
-            PosterImage(
-                url = featured.backdropUrl.ifBlank { featured.posterUrl },
-                contentDescription = featured.name,
-                contentScale = ContentScale.Crop,
-                decodeClass = ArtworkDecodeClass.Backdrop,
-                modifier = Modifier.fillMaxSize()
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            0f to IdealPlayerColors.Background.copy(alpha = 0.98f),
-                            0.58f to IdealPlayerColors.Background.copy(alpha = 0.78f),
-                            1f to Color.Transparent
-                        )
+                .background(
+                    Brush.horizontalGradient(
+                        0f to IdealPlayerColors.Background.copy(alpha = 0.98f),
+                        0.58f to IdealPlayerColors.Background.copy(alpha = 0.78f),
+                        1f to Color.Transparent
                     )
-            )
-            HeroCopy(
-                featured = featured,
-                initialFocusRequester = initialFocusRequester,
-                onPlay = onPlay,
-                onDetail = onDetail,
-                isTv = true,
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .widthIn(max = 720.dp)
-                    .padding(start = dimens.screenPadding, top = 28.dp, bottom = 14.dp)
-            )
-
-            A2ActionButton(
-                text = stringResource(R.string.nav_search),
-                onClick = onSearch,
-                icon = Icons.Filled.Search,
-                variant = A2ActionVariant.Secondary,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 28.dp, end = 160.dp)
-                    .width(292.dp)
-            )
-        }
+                )
+        )
+        HeroCopy(
+            hero = hero,
+            initialFocusRequester = initialFocusRequester,
+            onPlay = onPlay,
+            onDetail = onDetail,
+            onOpenGuide = onOpenGuide,
+            isTv = true,
+            showPlot = true,
+            modifier = Modifier
+                .fillMaxHeight()
+                .widthIn(max = 760.dp)
+                .padding(start = dimens.screenPadding, top = 24.dp, bottom = 16.dp)
+        )
     }
 }
 
 @Composable
 private fun AdaptiveHomeHero(
-    state: HomeState,
+    hero: HomeHero,
     isTablet: Boolean,
     isLandscape: Boolean,
     onPlay: (String, String, Long, String, Long) -> Unit,
-    onDetail: (Long, String) -> Unit
+    onDetail: (Long, String) -> Unit,
+    onOpenGuide: () -> Unit
 ) {
-    val featured = state.latestMovies.firstOrNull() ?: state.allMovies.firstOrNull() ?: return
     val dimens = LocalIdealPlayerDimens.current
     val expandedLayout = isTablet || isLandscape
+    val onHeroClick: () -> Unit = {
+        when (hero) {
+            is HomeHero.ContinueWatching -> onPlay(
+                hero.item.streamUrl,
+                hero.item.title,
+                hero.item.contentId,
+                hero.item.contentType.name,
+                hero.item.position
+            )
+            is HomeHero.FeaturedMovie -> onPlay(
+                hero.movie.streamUrl,
+                hero.movie.name,
+                hero.movie.id,
+                "MOVIE",
+                hero.movie.lastPosition
+            )
+            is HomeHero.FeaturedSeries -> onDetail(hero.series.id, "SERIES")
+            is HomeHero.RecentChannel -> onPlay(
+                hero.channel.streamUrl,
+                hero.channel.name,
+                hero.channel.id,
+                "LIVE",
+                0L
+            )
+        }
+    }
 
     Surface(
+        onClick = onHeroClick,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = dimens.screenPadding)
-            .height(if (isTablet) 288.dp else if (expandedLayout) 232.dp else 196.dp),
+            .padding(horizontal = dimens.screenPadding),
         shape = RoundedCornerShape(16.dp),
         color = IdealPlayerColors.CardBackground,
         border = BorderStroke(1.dp, IdealPlayerColors.CardBorder)
     ) {
         if (expandedLayout) {
-            Row(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (isTablet) 280.dp else 224.dp)
+            ) {
                 HeroCopy(
-                    featured = featured,
+                    hero = hero,
                     onPlay = onPlay,
                     onDetail = onDetail,
+                    onOpenGuide = onOpenGuide,
                     isTv = false,
+                    showPlot = isTablet,
                     modifier = Modifier
-                        .weight(0.42f)
+                        .weight(0.46f)
                         .fillMaxHeight()
                         .padding(if (isTablet) 24.dp else 16.dp)
                 )
-                Box(modifier = Modifier.weight(0.58f).fillMaxHeight()) {
-                    PosterImage(
-                        url = featured.backdropUrl.ifBlank { featured.posterUrl },
-                        contentDescription = featured.name,
-                        contentScale = ContentScale.Crop,
-                        decodeClass = ArtworkDecodeClass.Backdrop,
+                Box(modifier = Modifier.weight(0.54f).fillMaxHeight()) {
+                    HeroBackgroundArtwork(
+                        hero = hero,
+                        isTv = false,
                         modifier = Modifier.fillMaxSize()
                     )
                     Box(
@@ -770,33 +1020,38 @@ private fun AdaptiveHomeHero(
                 }
             }
         } else {
-            Box(modifier = Modifier.fillMaxSize()) {
-                PosterImage(
-                    url = featured.backdropUrl.ifBlank { featured.posterUrl },
-                    contentDescription = featured.name,
-                    contentScale = ContentScale.Crop,
-                    decodeClass = ArtworkDecodeClass.Backdrop,
-                    modifier = Modifier.fillMaxSize()
+            // Let content size the card height above a minimum so long titles and larger
+            // font scales never clip buttons on narrow portrait screens (M-04).
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 188.dp)
+            ) {
+                HeroBackgroundArtwork(
+                    hero = hero,
+                    isTv = false,
+                    modifier = Modifier.matchParentSize()
                 )
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .matchParentSize()
                         .background(
                             Brush.horizontalGradient(
                                 0f to IdealPlayerColors.Background.copy(alpha = 0.96f),
-                                0.7f to IdealPlayerColors.Background.copy(alpha = 0.46f),
-                                1f to Color.Transparent
+                                0.72f to IdealPlayerColors.Background.copy(alpha = 0.56f),
+                                1f to IdealPlayerColors.Background.copy(alpha = 0.18f)
                             )
                         )
                 )
                 HeroCopy(
-                    featured = featured,
+                    hero = hero,
                     onPlay = onPlay,
                     onDetail = onDetail,
+                    onOpenGuide = onOpenGuide,
                     isTv = false,
+                    showPlot = false,
                     modifier = Modifier
-                        .fillMaxHeight()
-                        .fillMaxWidth(0.76f)
+                        .fillMaxWidth(0.84f)
                         .padding(16.dp)
                 )
             }
@@ -805,14 +1060,133 @@ private fun AdaptiveHomeHero(
 }
 
 @Composable
+private fun HeroBackgroundArtwork(
+    hero: HomeHero,
+    isTv: Boolean,
+    modifier: Modifier = Modifier
+) {
+    when (hero) {
+        is HomeHero.ContinueWatching -> {
+            PosterImage(
+                url = hero.item.posterUrl,
+                contentDescription = hero.item.seriesName.ifBlank { hero.item.title },
+                contentScale = ContentScale.Crop,
+                decodeClass = ArtworkDecodeClass.Backdrop,
+                modifier = modifier
+            )
+        }
+
+        is HomeHero.FeaturedMovie -> {
+            PosterImage(
+                url = hero.movie.backdropUrl,
+                contentDescription = hero.movie.name,
+                contentScale = ContentScale.Crop,
+                decodeClass = ArtworkDecodeClass.Backdrop,
+                modifier = modifier
+            )
+        }
+
+        is HomeHero.FeaturedSeries -> {
+            PosterImage(
+                url = hero.series.backdropUrl,
+                contentDescription = hero.series.name,
+                contentScale = ContentScale.Crop,
+                decodeClass = ArtworkDecodeClass.Backdrop,
+                modifier = modifier
+            )
+        }
+
+        is HomeHero.RecentChannel -> {
+            Box(
+                modifier = modifier.background(IdealPlayerColors.SurfaceElevated),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(end = if (isTv) 88.dp else 20.dp)
+                        .size(if (isTv) 168.dp else 96.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(IdealPlayerColors.CardBackground)
+                        .padding(if (isTv) 18.dp else 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    PosterImage(
+                        url = hero.channel.logoUrl,
+                        contentDescription = hero.channel.name,
+                        contentScale = ContentScale.Fit,
+                        fallbackStyle = ArtworkFallbackStyle.Channel,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun HeroCopy(
-    featured: Movie,
+    hero: HomeHero,
     onPlay: (String, String, Long, String, Long) -> Unit,
     onDetail: (Long, String) -> Unit,
+    onOpenGuide: () -> Unit,
     isTv: Boolean,
+    showPlot: Boolean,
     modifier: Modifier = Modifier,
     initialFocusRequester: FocusRequester? = null
 ) {
+    val timeFormat = rememberClockTimeFormat()
+    val badgeText = when (hero) {
+        is HomeHero.ContinueWatching -> stringResource(R.string.home_hero_continue_badge)
+        is HomeHero.FeaturedMovie,
+        is HomeHero.FeaturedSeries -> stringResource(R.string.home_hero_new_badge)
+        is HomeHero.RecentChannel -> stringResource(R.string.home_hero_last_channel_badge)
+    }
+    val title = when (hero) {
+        is HomeHero.ContinueWatching -> hero.item.seriesName.ifBlank { hero.item.title }
+        is HomeHero.FeaturedMovie -> hero.movie.name
+        is HomeHero.FeaturedSeries -> hero.series.name
+        is HomeHero.RecentChannel -> hero.channel.name
+    }
+    val subtitleLine = when (hero) {
+        is HomeHero.ContinueWatching -> {
+            val base = continueWatchingSubtitle(hero.item)
+            val minsLeft = remainingMinutes(hero.item.position, hero.item.totalDuration)
+            val leftLabel = minsLeft?.let { pluralStringResource(R.plurals.home_minutes_left, it, it) }
+            listOfNotNull(base.takeIf(String::isNotBlank), leftLabel).joinToString(" • ")
+        }
+        is HomeHero.FeaturedMovie -> {
+            listOfNotNull(
+                hero.movie.genre.takeIf(String::isNotBlank)?.take(30),
+                hero.movie.year.takeIf { it > 0 }?.toString()
+            ).joinToString(" • ")
+        }
+        is HomeHero.FeaturedSeries -> {
+            listOfNotNull(
+                hero.series.genre.takeIf(String::isNotBlank)?.take(30),
+                hero.series.year.takeIf { it > 0 }?.toString()
+            ).joinToString(" • ")
+        }
+        is HomeHero.RecentChannel -> {
+            val program = hero.currentProgram
+            if (program != null) {
+                val range = "${timeFormat.format(Date(program.startTime))}–${timeFormat.format(Date(program.endTime))}"
+                "${stringResource(R.string.epg_current_program_format, program.title)} • $range"
+            } else {
+                hero.channel.groupTitle
+            }
+        }
+    }
+    val plot = when (hero) {
+        is HomeHero.FeaturedMovie -> hero.movie.plot
+        is HomeHero.FeaturedSeries -> hero.series.plot
+        else -> ""
+    }
+    val progress = when (hero) {
+        is HomeHero.ContinueWatching -> hero.item.progress.coerceIn(0f, 1f)
+        is HomeHero.RecentChannel -> epgProgramProgress(hero.currentProgram)
+        else -> null
+    }
+
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.Center
@@ -822,7 +1196,7 @@ private fun HeroCopy(
             shape = RoundedCornerShape(if (isTv) 10.dp else 8.dp)
         ) {
             Text(
-                text = stringResource(R.string.a2_featured),
+                text = badgeText,
                 style = if (isTv) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelSmall,
                 color = IdealPlayerColors.TextOnPrimary,
                 modifier = Modifier.padding(
@@ -831,72 +1205,152 @@ private fun HeroCopy(
                 )
             )
         }
-        Spacer(modifier = Modifier.height(if (isTv) 8.dp else 4.dp))
+        Spacer(modifier = Modifier.height(if (isTv) 8.dp else 6.dp))
         Text(
-            text = featured.name,
+            text = title,
             style = if (isTv) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.headlineSmall,
             color = IdealPlayerColors.TextPrimary,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
-        Spacer(modifier = Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (featured.genre.isNotBlank()) {
-                Text(
-                    featured.genre.take(30),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = IdealPlayerColors.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (featured.year > 0) {
-                Text(
-                    featured.year.toString(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = IdealPlayerColors.TextSecondary
-                )
-            }
-        }
-        if (featured.plot.isNotBlank()) {
+        if (subtitleLine.isNotBlank()) {
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                featured.plot,
+                text = subtitleLine,
                 style = MaterialTheme.typography.bodySmall,
                 color = IdealPlayerColors.TextSecondary,
-                maxLines = if (isTv) 2 else 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Spacer(modifier = Modifier.height(if (isTv) 16.dp else 8.dp))
+        if (showPlot && plot.isNotBlank()) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = plot,
+                style = MaterialTheme.typography.bodySmall,
+                color = IdealPlayerColors.TextSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (progress != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(if (isTv) 0.56f else 0.85f)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(IdealPlayerColors.CardBorder)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress)
+                        .fillMaxHeight()
+                        .background(IdealPlayerColors.Primary)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(if (isTv) 16.dp else 12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GradientButton(
-                text = stringResource(R.string.action_play),
-                icon = Icons.Filled.PlayArrow,
-                isTv = isTv,
-                focusRequester = initialFocusRequester,
-                onClick = {
-                    onPlay(featured.streamUrl, featured.name, featured.id, "MOVIE", featured.lastPosition)
+            when (hero) {
+                is HomeHero.ContinueWatching -> {
+                    GradientButton(
+                        text = stringResource(R.string.action_resume),
+                        icon = Icons.Filled.PlayArrow,
+                        isTv = isTv,
+                        focusRequester = initialFocusRequester,
+                        onClick = {
+                            onPlay(
+                                hero.item.streamUrl,
+                                hero.item.title,
+                                hero.item.contentId,
+                                hero.item.contentType.name,
+                                hero.item.position
+                            )
+                        }
+                    )
+                    if (hero.item.contentType != ContentType.LIVE) {
+                        IdealPlayerOutlinedButton(
+                            text = stringResource(R.string.action_details),
+                            icon = Icons.Filled.Info,
+                            isTv = isTv,
+                            onClick = { onDetail(hero.item.contentId, hero.item.contentType.name) }
+                        )
+                    }
                 }
-            )
-            IdealPlayerOutlinedButton(
-                text = stringResource(R.string.action_details),
-                icon = Icons.Filled.Info,
-                isTv = isTv,
-                onClick = { onDetail(featured.id, "MOVIE") }
-            )
+
+                is HomeHero.FeaturedMovie -> {
+                    GradientButton(
+                        text = stringResource(
+                            if (hero.movie.lastPosition > 0L) R.string.action_resume else R.string.action_play
+                        ),
+                        icon = Icons.Filled.PlayArrow,
+                        isTv = isTv,
+                        focusRequester = initialFocusRequester,
+                        onClick = {
+                            onPlay(
+                                hero.movie.streamUrl,
+                                hero.movie.name,
+                                hero.movie.id,
+                                "MOVIE",
+                                hero.movie.lastPosition
+                            )
+                        }
+                    )
+                    IdealPlayerOutlinedButton(
+                        text = stringResource(R.string.action_details),
+                        icon = Icons.Filled.Info,
+                        isTv = isTv,
+                        onClick = { onDetail(hero.movie.id, "MOVIE") }
+                    )
+                }
+
+                is HomeHero.FeaturedSeries -> {
+                    GradientButton(
+                        text = stringResource(R.string.action_details),
+                        icon = Icons.Filled.Info,
+                        isTv = isTv,
+                        focusRequester = initialFocusRequester,
+                        onClick = { onDetail(hero.series.id, "SERIES") }
+                    )
+                }
+
+                is HomeHero.RecentChannel -> {
+                    GradientButton(
+                        text = stringResource(R.string.action_play),
+                        icon = Icons.Filled.PlayArrow,
+                        isTv = isTv,
+                        focusRequester = initialFocusRequester,
+                        onClick = {
+                            onPlay(
+                                hero.channel.streamUrl,
+                                hero.channel.name,
+                                hero.channel.id,
+                                "LIVE",
+                                0L
+                            )
+                        }
+                    )
+                    IdealPlayerOutlinedButton(
+                        text = stringResource(R.string.tv_guide),
+                        icon = Icons.Filled.DateRange,
+                        isTv = isTv,
+                        onClick = onOpenGuide
+                    )
+                }
+            }
         }
     }
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-// Shared composables
+// Shared card & rail composables
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 @Composable
-private fun HomeLandscapeMediaCard(
+private fun HomePosterMediaCard(
     title: String,
-    artworkUrl: String,
+    posterUrl: String,
     year: Int,
     genre: String,
     isSeries: Boolean,
@@ -906,27 +1360,26 @@ private fun HomeLandscapeMediaCard(
     onClick: () -> Unit
 ) {
     val dimens = LocalIdealPlayerDimens.current
-    val width = when {
-        isTv -> 272.dp
-        dimens.cardWidth >= 200.dp -> 220.dp
-        else -> 160.dp
+    val cardModifier = if (isTv) {
+        modifier
+    } else {
+        modifier.width(if (dimens.cardWidth >= 200.dp) 148.dp else 112.dp)
     }
     A2ContentCard(
-        kind = A2ContentCardKind.Landscape,
+        kind = if (isSeries) A2ContentCardKind.Series else A2ContentCardKind.Movie,
         title = title,
         subtitle = genre.takeIf(String::isNotBlank),
         metadata = year.takeIf { it > 0 }?.toString(),
-        badgeText = stringResource(
-            if (isSeries) R.string.player_content_series else R.string.player_content_movie
-        ),
-        modifier = modifier.width(width),
+        badgeText = null,
+        modifier = cardModifier,
         onClick = onClick,
         artworkContentDescription = title,
         artwork = {
             PosterImage(
-                url = artworkUrl,
+                url = posterUrl,
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
+                sizeToLayout = true,
                 onError = onArtworkError,
                 modifier = Modifier.fillMaxSize()
             )
@@ -937,18 +1390,25 @@ private fun HomeLandscapeMediaCard(
 @Composable
 private fun ContentRail(
     title: String,
-    horizontalPad: androidx.compose.ui.unit.Dp,
+    horizontalPad: Dp,
     isTv: Boolean = false,
-    itemContent: androidx.compose.foundation.lazy.LazyListScope.() -> Unit
+    itemContent: LazyListScope.() -> Unit
 ) {
     val dimens = LocalIdealPlayerDimens.current
-    SectionHeader(title = title, modifier = Modifier.padding(horizontal = horizontalPad))
-    LazyRow(
-        modifier = if (isTv) Modifier.tvRememberedScrollFocus() else Modifier.focusGroup(),
-        contentPadding = PaddingValues(horizontal = horizontalPad),
-        horizontalArrangement = Arrangement.spacedBy(dimens.cardSpacing),
-        content = { itemContent() }
-    )
+    Column(modifier = Modifier.fillMaxWidth()) {
+        // SectionHeader adds 16.dp horizontal padding internally; offset so the heading
+        // aligns flush with the LazyRow's leading card edge on both mobile and TV (TV-18).
+        SectionHeader(
+            title = title,
+            modifier = Modifier.padding(horizontal = (horizontalPad - 16.dp).coerceAtLeast(0.dp))
+        )
+        LazyRow(
+            modifier = if (isTv) Modifier.tvRememberedScrollFocus() else Modifier.focusGroup(),
+            contentPadding = PaddingValues(horizontal = horizontalPad),
+            horizontalArrangement = Arrangement.spacedBy(dimens.cardSpacing),
+            content = itemContent
+        )
+    }
 }
 
 @Composable
@@ -967,28 +1427,23 @@ private fun ContinueWatchingCard(
         remember { FocusCallbackDelivery<Triple<Long, Long, ContentType>>() }
     } else null
     LaunchedEffect(isFocused, item.id, item.contentId, item.contentType) {
-        if (isFocused) {
-            // Mobile keeps its timing. On TV this retains the existing identity-change
-            // refresh, while the gain itself has already been delivered by the modifier.
-            val delivered = if (tvFocusDelivery == null) {
-                onFocus()
-                true
-            } else tvFocusDelivery.onIdentityObserved(focusIdentity, onFocus)
-            if (com.idealplayer.app.BuildConfig.COMPOSITION_METRICS_ENABLED && isTv && delivered) {
+        if (isFocused && tvFocusDelivery != null) {
+            val delivered = tvFocusDelivery.onIdentityObserved(focusIdentity, onFocus)
+            if (BuildConfig.COMPOSITION_METRICS_ENABLED && delivered) {
                 HomeFocusMetrics.delivered("history", item.id)
             }
         }
     }
     val width = when {
         isTv -> 272.dp
-        dimens.cardWidth >= 200.dp -> 220.dp
-        else -> 160.dp
+        dimens.cardWidth >= 200.dp -> 248.dp
+        else -> 220.dp
     }
     val title = remember(item) { item.seriesName.ifBlank { item.title } }
     val subtitle = remember(item) { continueWatchingSubtitle(item) }
     val progressLabel = remember(item) { continueWatchingProgressLabel(item) }
     val progress = item.progress.coerceIn(0f, 1f)
-    
+
     val tvFocusState = if (isTv) {
         rememberTvFocusVisualState(
             isFocused = isFocused,
@@ -1005,7 +1460,7 @@ private fun ContinueWatchingCard(
         label = "continueWatchingScale"
     )
     val borderWidth by animateDpAsState(
-        targetValue = tvFocusState?.borderWidth ?: if (isFocused) dimens.focusBorderWidth else 0.dp,
+        targetValue = if (isFocused) dimens.focusBorderWidth else 1.dp,
         animationSpec = tween(A2Motion.StandardMillis),
         label = "continueWatchingBorder"
     )
@@ -1014,7 +1469,11 @@ private fun ContinueWatchingCard(
         animationSpec = tween(A2Motion.StandardMillis),
         label = "continueWatchingBackground"
     )
-    val borderColor = tvFocusState?.borderColor ?: IdealPlayerColors.FocusBorder
+    val borderColor = if (isFocused) {
+        tvFocusState?.borderColor ?: IdealPlayerColors.FocusBorder
+    } else {
+        IdealPlayerColors.CardBorder
+    }
 
     Column(
         modifier = modifier
@@ -1022,11 +1481,11 @@ private fun ContinueWatchingCard(
             .then(
                 if (tvFocusDelivery != null) {
                     Modifier.onFocusChanged {
-                        if (com.idealplayer.app.BuildConfig.COMPOSITION_METRICS_ENABLED) {
+                        if (BuildConfig.COMPOSITION_METRICS_ENABLED) {
                             HomeFocusMetrics.focusChanged("history", item.id, it.isFocused)
                         }
                         val delivered = tvFocusDelivery.onFocusChanged(it.isFocused, focusIdentity, onFocus)
-                        if (com.idealplayer.app.BuildConfig.COMPOSITION_METRICS_ENABLED && delivered) {
+                        if (BuildConfig.COMPOSITION_METRICS_ENABLED && delivered) {
                             HomeFocusMetrics.delivered("history", item.id)
                         }
                     }
@@ -1038,17 +1497,6 @@ private fun ContinueWatchingCard(
             }
             .clip(RoundedCornerShape(dimens.borderRadius))
             .background(backgroundColor)
-            .then(
-                if (isTv && isFocused && tvFocusState != null) {
-                    Modifier.shadow(
-                        elevation = tvFocusState.shadowElevation,
-                        shape = RoundedCornerShape(dimens.borderRadius),
-                        spotColor = tvFocusState.glowColor
-                    )
-                } else {
-                    Modifier
-                }
-            )
             .border(
                 width = borderWidth,
                 color = borderColor,
@@ -1060,8 +1508,17 @@ private fun ContinueWatchingCard(
                 onClick = onClick
             )
     ) {
-        Box(modifier = Modifier.fillMaxWidth().height(if (isTv) 104.dp else 80.dp)) {
-            PosterImage(url = item.posterUrl, contentDescription = item.title, modifier = Modifier.fillMaxSize())
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+        ) {
+            PosterImage(
+                url = item.posterUrl,
+                contentDescription = item.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1113,10 +1570,18 @@ private fun ContinueWatchingCard(
                 }
             }
             Box(
-                modifier = Modifier.fillMaxWidth().height(4.dp)
-                    .align(Alignment.BottomCenter).background(IdealPlayerColors.SurfaceVariant)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(IdealPlayerColors.SurfaceVariant)
             ) {
-                Box(modifier = Modifier.fillMaxWidth(progress).fillMaxHeight().background(IdealPlayerColors.Primary))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress)
+                        .fillMaxHeight()
+                        .background(IdealPlayerColors.Primary)
+                )
             }
         }
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -1127,17 +1592,15 @@ private fun ContinueWatchingCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (subtitle.isNotBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = IdealPlayerColors.TextTertiary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = IdealPlayerColors.TextTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1146,7 +1609,9 @@ private fun ContinueWatchingCard(
                 Text(
                     text = progressLabel,
                     style = MaterialTheme.typography.labelSmall,
-                    color = IdealPlayerColors.TextSecondary
+                    color = IdealPlayerColors.TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "${(progress * 100).toInt()}%",
@@ -1163,12 +1628,12 @@ private fun continueWatchingSubtitle(item: WatchHistoryItem): String {
         item.contentType == ContentType.SERIES && item.seasonNumber > 0 -> {
             val episodeLabel = "S${item.seasonNumber}:E${item.episodeNumber}"
             if (item.title.isNotBlank() && item.title != item.seriesName) {
-                "$episodeLabel  •  ${item.title}"
+                "$episodeLabel • ${item.title}"
             } else {
                 episodeLabel
             }
         }
-        item.title.isNotBlank() -> item.title
+        item.title.isNotBlank() && item.title != item.seriesName -> item.title
         else -> ""
     }
 }
@@ -1184,56 +1649,18 @@ private fun continueWatchingProgressLabel(item: WatchHistoryItem): String {
 }
 
 @Composable
-private fun ChannelCard(
+private fun HomeChannelTile(
     channel: Channel,
+    currentProgram: EpgProgram?,
     isTv: Boolean,
     onClick: () -> Unit,
     onFocus: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val dimens = LocalIdealPlayerDimens.current
-
-    if (isTv) {
-        A2ContentCard(
-            kind = A2ContentCardKind.Landscape,
-            title = channel.name,
-            subtitle = channel.groupTitle.takeIf(String::isNotBlank),
-            badgeText = stringResource(R.string.player_content_live),
-            badgeTone = A2BadgeTone.Primary,
-            onClick = onClick,
-            artworkContentDescription = channel.name,
-            artwork = {
-                PosterImage(
-                    url = channel.logoUrl,
-                    contentDescription = channel.name,
-                    contentScale = ContentScale.Fit,
-                    fallbackStyle = ArtworkFallbackStyle.Channel,
-                    modifier = Modifier.fillMaxSize().padding(18.dp)
-                )
-            },
-            modifier = modifier
-                .width(272.dp)
-                .onFocusChanged {
-                    if (com.idealplayer.app.BuildConfig.COMPOSITION_METRICS_ENABLED) {
-                        HomeFocusMetrics.focusChanged("channel", channel.id, it.isFocused)
-                    }
-                    if (it.isFocused) {
-                        onFocus()
-                        if (com.idealplayer.app.BuildConfig.COMPOSITION_METRICS_ENABLED) {
-                            HomeFocusMetrics.delivered("channel", channel.id)
-                        }
-                    }
-                }
-        )
-        return
-    }
-
     val interactionSource = remember(channel.id) { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    LaunchedEffect(isFocused, channel.id) {
-        if (isFocused) onFocus()
-    }
-
+    val progress = epgProgramProgress(currentProgram)
     val tvFocusState = if (isTv) {
         rememberTvFocusVisualState(
             isFocused = isFocused,
@@ -1245,145 +1672,139 @@ private fun ChannelCard(
     } else null
 
     val scale by animateFloatAsState(
-        targetValue = tvFocusState?.scale ?: if (isFocused) A2Motion.FocusScale else 1f,
+        targetValue = tvFocusState?.scale ?: 1f,
         animationSpec = tween(A2Motion.StandardMillis),
-        label = "channelScale"
+        label = "channelTileScale"
     )
     val borderWidth by animateDpAsState(
-        targetValue = tvFocusState?.borderWidth ?: if (isFocused) dimens.focusBorderWidth else 0.dp,
+        targetValue = if (isFocused) dimens.focusBorderWidth else 1.dp,
         animationSpec = tween(A2Motion.StandardMillis),
-        label = "channelBorder"
+        label = "channelTileBorderWidth"
     )
     val backgroundColor by animateColorAsState(
-        targetValue = tvFocusState?.backgroundColor ?: if (isFocused) IdealPlayerColors.SurfaceVariant else IdealPlayerColors.CardBackground,
+        targetValue = tvFocusState?.backgroundColor ?: IdealPlayerColors.CardBackground,
         animationSpec = tween(A2Motion.StandardMillis),
-        label = "channelBackground"
+        label = "channelTileBackground"
     )
-    val borderColor = tvFocusState?.borderColor ?: IdealPlayerColors.FocusBorder
+    val borderColor by animateColorAsState(
+        targetValue = if (isFocused) {
+            tvFocusState?.borderColor ?: IdealPlayerColors.FocusBorder
+        } else {
+            IdealPlayerColors.CardBorder
+        },
+        animationSpec = tween(A2Motion.StandardMillis),
+        label = "channelTileBorderColor"
+    )
     val width = when {
-        isTv -> 300.dp
-        dimens.cardWidth >= 200.dp -> 360.dp
-        else -> 328.dp
+        isTv -> 188.dp
+        dimens.cardWidth >= 200.dp -> 148.dp
+        else -> 124.dp
+    }
+    val secondaryLine = currentProgram?.title?.takeIf(String::isNotBlank)
+        ?: channel.groupTitle.takeIf(String::isNotBlank)
+        ?: ""
+    val accessibilityLabel = if (secondaryLine.isNotBlank()) {
+        "${channel.name}, $secondaryLine"
+    } else {
+        channel.name
     }
 
-    Box(
+    Column(
         modifier = modifier
             .width(width)
-            .height(112.dp)
+            .then(
+                if (isTv) {
+                    Modifier.onFocusChanged {
+                        if (BuildConfig.COMPOSITION_METRICS_ENABLED) {
+                            HomeFocusMetrics.focusChanged("channel", channel.id, it.isFocused)
+                        }
+                        if (it.isFocused) {
+                            onFocus()
+                            if (BuildConfig.COMPOSITION_METRICS_ENABLED) {
+                                HomeFocusMetrics.delivered("channel", channel.id)
+                            }
+                        }
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
+            .clip(RoundedCornerShape(dimens.borderRadius))
+            .background(backgroundColor)
+            .border(
+                width = borderWidth,
+                color = borderColor,
+                shape = RoundedCornerShape(dimens.borderRadius)
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = if (isTv) null else LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = accessibilityLabel
+            }
+            .padding(8.dp)
     ) {
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .clip(RoundedCornerShape(dimens.borderRadius))
-                .background(backgroundColor)
-                .then(
-                    if (isTv && isFocused && tvFocusState != null) {
-                        Modifier.shadow(
-                            elevation = tvFocusState.shadowElevation,
-                            shape = RoundedCornerShape(dimens.borderRadius),
-                            ambientColor = tvFocusState.glowColor,
-                            spotColor = tvFocusState.glowColor
-                        )
-                    } else {
-                        Modifier
-                    }
-                )
-                .border(
-                    width = if (isTv && isFocused) 4.dp else borderWidth,
-                    color = if (isTv && isFocused) IdealPlayerColors.Primary else borderColor,
-                    shape = RoundedCornerShape(dimens.borderRadius)
-                )
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = if (isTv) null else LocalIndication.current,
-                    onClick = onClick
-                ),
-            verticalAlignment = Alignment.CenterVertically
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(IdealPlayerColors.SurfaceElevated),
+            contentAlignment = Alignment.Center
         ) {
+            PosterImage(
+                url = channel.logoUrl,
+                contentDescription = channel.name,
+                contentScale = ContentScale.Fit,
+                fallbackStyle = ArtworkFallbackStyle.Channel,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(if (isTv) 18.dp else 14.dp)
+            )
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = channel.name,
+            style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall,
+            color = IdealPlayerColors.TextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = secondaryLine,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (currentProgram != null) IdealPlayerColors.TextSecondary else IdealPlayerColors.TextTertiary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        if (progress != null) {
             Box(
                 modifier = Modifier
-                    .width(104.dp)
-                    .fillMaxHeight()
-                    .background(IdealPlayerColors.SurfaceElevated),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(IdealPlayerColors.CardBorder)
             ) {
-                PosterImage(
-                    url = channel.logoUrl,
-                    contentDescription = channel.name,
-                    contentScale = ContentScale.Fit,
-                    fallbackStyle = ArtworkFallbackStyle.Channel,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp)
-                )
-                Surface(
-                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
-                    shape = RoundedCornerShape(8.dp),
-                    color = IdealPlayerColors.Primary
-                ) {
-                    Text(
-                        text = stringResource(R.string.player_content_live),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = IdealPlayerColors.TextOnPrimary,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                    )
-                }
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = channel.name,
-                    style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall,
-                    color = IdealPlayerColors.TextPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (channel.groupTitle.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = channel.groupTitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = IdealPlayerColors.TextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(Modifier.height(8.dp))
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(IdealPlayerColors.CardBorder)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.38f)
-                            .fillMaxHeight()
-                            .background(IdealPlayerColors.Primary)
-                    )
-                }
+                        .fillMaxWidth(progress)
+                        .fillMaxHeight()
+                        .background(IdealPlayerColors.Primary)
+                )
             }
-        }
-
-        if (isTv && isFocused) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(start = 4.dp)
-                    .width(6.dp)
-                    .height(56.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(IdealPlayerColors.Primary)
-            )
+        } else {
+            // Reserve uniform card height for TV 2D focus navigation without showing a bar.
+            Spacer(modifier = Modifier.height(4.dp))
         }
     }
 }

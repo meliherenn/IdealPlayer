@@ -42,13 +42,15 @@ fun TvPlaylistsScreen(
 fun TvHomeScreen(
     onNavigate: (String) -> Unit,
     onContentClick: (Long, String) -> Unit,
-    onPlayContent: (String, String, Long, String, Long) -> Unit
+    onPlayContent: (String, String, Long, String, Long) -> Unit,
+    onOpenLiveTvGroup: () -> Unit = { onNavigate(Routes.LIVE_TV) }
 ) {
     HomeScreen(
         isTv = true,
         onNavigate = onNavigate,
         onContentClick = onContentClick,
-        onPlayContent = onPlayContent
+        onPlayContent = onPlayContent,
+        onOpenLiveTvGroup = onOpenLiveTvGroup
     )
 }
 
