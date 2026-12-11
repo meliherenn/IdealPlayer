@@ -617,20 +617,13 @@ fun TvPlayerScreen(
 
     LaunchedEffect(liveChannelSwitch.errorMessage) {
         if (!liveChannelSwitch.errorMessage.isNullOrBlank()) {
-            if (isLivePlayback && session.availableChannels.isNotEmpty()) {
-                clearTransientZapFeedback()
-                releaseFocusBeforeStructureChange("opening failed-channel browser")
-                requestedOverlayAction = TvOverlayAction.CHANNELS
-                overlayVisible = true
-                activePanel = TvPlayerPanel.CHANNELS
-                channelPanelGroup = session.liveGroup
-                    .takeIf { it.isNotBlank() }
-                    ?: session.currentChannel?.groupTitle?.takeIf { it.isNotBlank() }
-                viewModel.loadChannelBrowser(channelPanelGroup)
-                registerInteraction()
-            } else {
-                showOverlay(defaultOverlayAction)
+            clearTransientZapFeedback()
+            if (activePanel != TvPlayerPanel.NONE) {
+                releaseFocusBeforeStructureChange("showing playback error")
+                activePanel = TvPlayerPanel.NONE
             }
+            overlayVisible = false
+            registerInteraction()
         }
     }
 
@@ -1216,8 +1209,23 @@ fun TvPlayerScreen(
                 retryState = retryState,
                 onRetry = {
                     showOverlay(TvOverlayAction.PLAY_PAUSE)
-                    viewModel.clearLiveChannelSwitchError()
                     viewModel.retryCurrent(manual = true)
+                },
+                onOpenChannels = if (isLivePlayback && session.availableChannels.isNotEmpty()) {
+                    {
+                        clearTransientZapFeedback()
+                        releaseFocusBeforeStructureChange("opening failed-channel browser")
+                        requestedOverlayAction = TvOverlayAction.CHANNELS
+                        overlayVisible = true
+                        activePanel = TvPlayerPanel.CHANNELS
+                        channelPanelGroup = session.liveGroup
+                            .takeIf { it.isNotBlank() }
+                            ?: session.currentChannel?.groupTitle?.takeIf { it.isNotBlank() }
+                        viewModel.loadChannelBrowser(channelPanelGroup)
+                        registerInteraction()
+                    }
+                } else {
+                    null
                 },
                 onExit = ::exitPlayer
             )

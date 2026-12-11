@@ -23,9 +23,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -83,6 +85,7 @@ import com.idealplayer.app.core.model.PlaylistSummary
 import com.idealplayer.app.core.model.PlaylistType
 import com.idealplayer.app.data.parser.EpgProgram
 import com.idealplayer.app.ui.components.IdealPlayerDrawer
+import com.idealplayer.app.ui.components.channelMonogram
 import com.idealplayer.app.ui.navigation.PlaybackDestination
 import com.idealplayer.app.ui.navigation.Routes
 import java.time.Instant
@@ -183,7 +186,8 @@ private fun MobileGuideContent(
     val dimens = LocalIdealPlayerDimens.current
     val timeFormatter = remember { DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()) }
     val zone = remember { ZoneId.systemDefault() }
-    val nowLabel = timeFormatter.format(Instant.ofEpochMilli(System.currentTimeMillis()).atZone(zone))
+    val nowMs = System.currentTimeMillis()
+    val nowLabel = timeFormatter.format(Instant.ofEpochMilli(nowMs).atZone(zone))
     val listState = rememberLazyListState()
     CatalogScrollResetEffect(state.selectedGroup) { listState.requestScrollToItem(0) }
 
@@ -200,14 +204,19 @@ private fun MobileGuideContent(
         modifier = Modifier
             .fillMaxSize()
             .background(IdealPlayerColors.Background)
+            .navigationBarsPadding()
     ) {
         Surface(
-            modifier = Modifier.fillMaxWidth().height(64.dp),
+            modifier = Modifier.fillMaxWidth(),
             color = IdealPlayerColors.Surface,
             shape = RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .height(64.dp)
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
@@ -351,7 +360,7 @@ private fun MobileGuideContent(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     MobileGuideChannelRow(
                         channel = row.channel,
-                        programmeTitle = row.programs.firstOrNull()?.title,
+                        programmeTitle = selectGuideHeaderProgram(row.programs, nowMs)?.title,
                         onClick = { onChannelClick(row.channel) }
                     )
                     if (row.programs.isNotEmpty()) {
@@ -481,11 +490,13 @@ private fun MobileGuideChannelRow(
                     .background(IdealPlayerColors.SurfaceElevated),
                 contentAlignment = Alignment.Center
             ) {
+                val monogram = remember(channel.name) { channelMonogram(channel.name) }
                 Text(
-                    text = channel.name.take(2).uppercase(Locale.ROOT),
+                    text = monogram,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = IdealPlayerColors.Secondary
+                    color = IdealPlayerColors.Secondary,
+                    maxLines = 1
                 )
             }
             Spacer(Modifier.width(12.dp))
@@ -753,12 +764,13 @@ internal fun GuideContent(
             }
 
             items(state.rows, key = { row -> row.channel.id }) { row ->
+                val rowNowMs = System.currentTimeMillis()
                 Row(modifier = Modifier.height(rowHeight)) {
                     GuideChannelCell(
                         channel = row.channel,
                         width = channelWidth,
                         isTv = isTv,
-                        subtitle = row.programs.firstOrNull()?.title,
+                        subtitle = selectGuideHeaderProgram(row.programs, rowNowMs)?.title,
                         onClick = { onChannelClick(row.channel) }
                     )
                     Box(
@@ -884,11 +896,13 @@ private fun GuideChannelCell(
                     .background(IdealPlayerColors.SurfaceElevated),
                 contentAlignment = Alignment.Center
             ) {
+                val monogram = remember(channel.name) { channelMonogram(channel.name) }
                 Text(
-                    text = channel.name.take(2).uppercase(Locale.ROOT),
+                    text = monogram,
                     color = IdealPlayerColors.Secondary,
                     style = if (isTv) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
                 )
             }
             Spacer(Modifier.width(12.dp))
@@ -1035,6 +1049,19 @@ internal fun guideProgramLayout(
 
 internal fun guideProgramStableKey(channelId: Long, program: EpgProgram): String =
     "$channelId:${program.startTime}:${program.endTime}:${program.title}"
+
+internal fun selectGuideHeaderProgram(
+    programs: List<EpgProgram>,
+    nowMs: Long
+): EpgProgram? {
+    val current = programs.firstOrNull { program ->
+        program.startTime <= nowMs && nowMs < program.endTime
+    }
+    if (current != null) return current
+    return programs
+        .filter { program -> program.startTime >= nowMs }
+        .minByOrNull { it.startTime }
+}
 
 private fun guideTicks(windowStart: Long, windowEnd: Long): List<Long> = buildList {
     var tick = ((windowStart + GUIDE_SLOT_MS - 1) / GUIDE_SLOT_MS) * GUIDE_SLOT_MS

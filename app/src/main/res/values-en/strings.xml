@@ -75,6 +75,7 @@
     <string name="player_sleep_timer">Sleep Timer</string>
     <string name="player_cancel_sleep_timer">Cancel Timer</string>
     <string name="player_retry_now">Try Now</string>
+    <string name="player_open_channel_list">Open channel list</string>
     <string name="player_switching_channel">Switching channel</string>
     <string name="player_sleep_timer_badge">Timer • %1$s</string>
     <string name="player_sleep_timer_remaining">Remaining: %1$s</string>
@@ -151,6 +152,9 @@
     <string name="language_english">English</string>
     <string name="language_system">System Default</string>
     <string name="language_off">Off / None</string>
+    <string name="language_german">German</string>
+    <string name="language_french">French</string>
+    <string name="language_arabic">Arabic</string>
 
     <!-- UI Strings -->
     <string name="nav_home">Home</string>
@@ -233,7 +237,13 @@
     <string name="copy_playback_diagnostics">Copy Diagnostics Report</string>
     <string name="playback_diagnostics_copied">Diagnostics report copied</string>
     <string name="settings_live_latency">Live Stream Latency</string>
+    <string name="live_latency_low">Low Latency</string>
+    <string name="live_latency_balanced">Balanced</string>
+    <string name="live_latency_stable">Stable</string>
     <string name="settings_live_stream_format">Preferred Live Stream Format</string>
+    <string name="live_stream_format_auto">Auto</string>
+    <string name="live_stream_format_hls">HLS (.m3u8)</string>
+    <string name="live_stream_format_ts">MPEG-TS (.ts)</string>
     <string name="settings_live_reconnect">Auto-reconnect on Error</string>
     <string name="settings_remember_channel">Remember Last Channel</string>
     <string name="settings_start_fullscreen">Start Fullscreen</string>

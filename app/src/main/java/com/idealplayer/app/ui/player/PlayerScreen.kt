@@ -82,7 +82,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import kotlin.math.abs
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PlayerScreen(
     url: String,
@@ -117,11 +117,16 @@ fun PlayerScreen(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPosition by remember { mutableLongStateOf(0L) }
     var pendingSeekPosition by remember { mutableStateOf<Long?>(null) }
-    var showSettingsSheet by remember { mutableStateOf(false) }
-    var playerSettingsInitialSection by remember { mutableStateOf<String?>(null) }
-    var showChannelSheet by remember { mutableStateOf(false) }
-    var showEpisodesSheet by remember { mutableStateOf(false) }
-    var showSleepTimerSheet by remember { mutableStateOf(false) }
+    var sheetState by remember { mutableStateOf(PlayerSheetState()) }
+    val showSettingsSheet = sheetState.activeSheet == PlayerModalSheet.SETTINGS
+    val showChannelSheet = sheetState.activeSheet == PlayerModalSheet.CHANNELS
+    val openSheet: (PlayerModalSheet, String?) -> Unit = { sheet, section ->
+        sheetState = sheetState.open(
+            sheet = sheet,
+            settingsSection = section,
+            animateTransition = !isTv
+        )
+    }
     // Screen lock — mobile only
     var isScreenLocked by remember { mutableStateOf(false) }
     // Context and activity must be declared before PiP and AudioManager references
@@ -294,12 +299,12 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(insetsController, playbackActive, controlsVisible, showSettingsSheet, showChannelSheet, showEpisodesSheet) {
+    LaunchedEffect(insetsController, playbackActive, controlsVisible, sheetState.hasOpenSheet) {
         insetsController?.let { controller ->
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             if (playbackActive) {
                 controller.hide(WindowInsetsCompat.Type.statusBars())
-                if (controlsVisible || showSettingsSheet || showChannelSheet || showEpisodesSheet) {
+                if (controlsVisible || sheetState.hasOpenSheet) {
                     controller.show(WindowInsetsCompat.Type.navigationBars())
                 } else {
                     controller.hide(WindowInsetsCompat.Type.navigationBars())
@@ -335,13 +340,8 @@ fun PlayerScreen(
         viewModel.loadEpgForChannel(currentChannel)
     }
 
-    LaunchedEffect(liveChannelSwitch.errorMessage, isLivePlayback, session.availableChannels) {
-        if (
-            !liveChannelSwitch.errorMessage.isNullOrBlank() &&
-            isLivePlayback &&
-            session.availableChannels.isNotEmpty()
-        ) {
-            showChannelSheet = true
+    LaunchedEffect(liveChannelSwitch.errorMessage) {
+        if (!liveChannelSwitch.errorMessage.isNullOrBlank()) {
             controlsVisible = true
         }
     }
@@ -367,9 +367,9 @@ fun PlayerScreen(
                 isScreenLocked = false
                 controlsVisible = true
             }
-            showSettingsSheet -> showSettingsSheet = false
-            showChannelSheet -> showChannelSheet = false
-            showEpisodesSheet -> showEpisodesSheet = false
+            sheetState.hasOpenSheet -> {
+                sheetState = sheetState.requestDismiss(animate = !isTv)
+            }
             else -> viewModel.exitPlayer(onBack)
         }
     }
@@ -379,7 +379,7 @@ fun PlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .playerSheetBackgroundHidden(!isTv && (showSettingsSheet || showChannelSheet || showEpisodesSheet || showSleepTimerSheet))
+            .playerSheetBackgroundHidden(!isTv && sheetState.hasOpenSheet)
             .then(
                 if (isTv) {
                     Modifier.onKeyEvent { event ->
@@ -408,10 +408,8 @@ fun PlayerScreen(
                                     }
                                 }
                                 Key.Back, Key.Escape -> {
-                                    if (showSettingsSheet) {
-                                        showSettingsSheet = false; true
-                                    } else if (showChannelSheet) {
-                                        showChannelSheet = false; true
+                                    if (sheetState.hasOpenSheet) {
+                                        sheetState = sheetState.requestDismiss(animate = false); true
                                     } else if (controlsVisible) {
                                         controlsVisible = false; true
                                     } else {
@@ -617,7 +615,7 @@ fun PlayerScreen(
                     .align(Alignment.TopStart)
                     .statusBarsPadding()
                     .padding(start = 72.dp, top = 8.dp)
-                    .clickable { showSleepTimerSheet = true },
+                    .clickable { openSheet(PlayerModalSheet.SLEEP_TIMER, null) },
                 shape = RoundedCornerShape(8.dp),
                 color = if (sleepTimerState.isLastMinute)
                     Color(0xFFFFB300).copy(alpha = 0.92f)
@@ -645,10 +643,11 @@ fun PlayerScreen(
         }
 
         // Error state — with StreamRetryManager auto-retry countdown
-        if (
-            playerState.playbackState == PlaybackState.ERROR &&
-            !isChannelSwitching
-        ) {
+        val showPlaybackError =
+            (playerState.playbackState == PlaybackState.ERROR || !liveChannelSwitch.errorMessage.isNullOrBlank()) &&
+                !isChannelSwitching
+        val canOpenChannelsFromError = isLivePlayback && session.availableChannels.isNotEmpty()
+        if (showPlaybackError) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -683,17 +682,30 @@ fun PlayerScreen(
                                 style = MaterialTheme.typography.headlineMedium
                             )
                         }
-                        // Allow manual cancel of auto-retry
-                        OutlinedButton(
-                            onClick = { viewModel.retryCurrent(manual = true) },
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = Color.White
-                            ),
-                            border = androidx.compose.foundation.BorderStroke(
-                                1.dp, Color.White.copy(alpha = 0.4f)
-                            )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(stringResource(R.string.player_retry_now))
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.retryCurrent(manual = true)
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = Color.White
+                                ),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.4f))
+                            ) {
+                                Text(stringResource(R.string.player_retry_now))
+                            }
+                            if (canOpenChannelsFromError) {
+                                OutlinedButton(
+                                    onClick = { openSheet(PlayerModalSheet.CHANNELS, null) },
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f))
+                                ) {
+                                    Text(stringResource(R.string.player_open_channel_list))
+                                }
+                            }
                         }
                     } else {
                         // Manual retry controls
@@ -703,7 +715,11 @@ fun PlayerScreen(
                             tint = IdealPlayerColors.Error,
                             modifier = Modifier.size(44.dp)
                         )
-                        val failureText = playbackFailureText(playerState.displayFailure())
+                        val failureText = if (!liveChannelSwitch.errorMessage.isNullOrBlank()) {
+                            playbackFailureText(liveChannelSwitch.failure, liveChannelSwitch.targetTitle)
+                        } else {
+                            playbackFailureText(playerState.displayFailure())
+                        }
                         val displayError = retryState.userMessage.ifBlank { failureText }
                         Text(
                             text = displayError,
@@ -712,11 +728,27 @@ fun PlayerScreen(
                             modifier = Modifier.padding(horizontal = 16.dp)
                         )
 
-                        OutlinedButton(
-                            onClick = { viewModel.retryCurrent(manual = true) },
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(stringResource(R.string.retry))
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.retryCurrent(manual = true)
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                            ) {
+                                Text(stringResource(R.string.retry))
+                            }
+                            if (canOpenChannelsFromError) {
+                                OutlinedButton(
+                                    onClick = { openSheet(PlayerModalSheet.CHANNELS, null) },
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f))
+                                ) {
+                                    Text(stringResource(R.string.player_open_channel_list))
+                                }
+                            }
                         }
                     }
                 }
@@ -889,34 +921,14 @@ fun PlayerScreen(
                         viewModel.seekTo(playerState.duration)
                     }
                 },
-                onOpenAudio = {
-                    playerSettingsInitialSection = "audio"
-                    showSettingsSheet = true
-                },
-                onOpenSubtitles = {
-                    playerSettingsInitialSection = "subtitle"
-                    showSettingsSheet = true
-                },
-                onOpenQuality = {
-                    playerSettingsInitialSection = "quality"
-                    showSettingsSheet = true
-                },
-                onOpenAspectRatio = {
-                    playerSettingsInitialSection = "aspect"
-                    showSettingsSheet = true
-                },
-                onOpenSpeed = {
-                    playerSettingsInitialSection = "speed"
-                    showSettingsSheet = true
-                },
-                onOpenOptions = {
-                    playerSettingsInitialSection = null
-                    showSettingsSheet = true
-                },
+                onOpenAudio = { openSheet(PlayerModalSheet.SETTINGS, "audio") },
+                onOpenSubtitles = { openSheet(PlayerModalSheet.SETTINGS, "subtitle") },
+                onOpenQuality = { openSheet(PlayerModalSheet.SETTINGS, "quality") },
+                onOpenAspectRatio = { openSheet(PlayerModalSheet.SETTINGS, "aspect") },
+                onOpenSpeed = { openSheet(PlayerModalSheet.SETTINGS, "speed") },
+                onOpenOptions = { openSheet(PlayerModalSheet.SETTINGS, null) },
                 hasSeasonEpisodes = session.seasonEpisodes.isNotEmpty(),
-                onOpenEpisodes = {
-                    showEpisodesSheet = true
-                },
+                onOpenEpisodes = { openSheet(PlayerModalSheet.EPISODES, null) },
                 hasLastChannel = isLivePlayback && session.lastWatchedChannel != null,
                 onLastChannel = {
                     viewModel.playLastChannel()
@@ -986,7 +998,7 @@ fun PlayerScreen(
                             icon = Icons.AutoMirrored.Filled.List,
                             contentDescription = stringResource(R.string.channel_list),
                             size = 22.dp,
-                            onClick = { showChannelSheet = true }
+                            onClick = { openSheet(PlayerModalSheet.CHANNELS, null) }
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                     }
@@ -1121,7 +1133,7 @@ fun PlayerScreen(
                             icon = Icons.Filled.Speed,
                             contentDescription = stringResource(R.string.setting_playback_speed),
                             label = "${playerState.playbackSpeed}x",
-                            onClick = { /* handled in settings sheet */ showSettingsSheet = true }
+                            onClick = { /* handled in settings sheet */ openSheet(PlayerModalSheet.SETTINGS, null) }
                         )
 
                         if (isLivePlayback) {
@@ -1130,7 +1142,7 @@ fun PlayerScreen(
                                 icon = Icons.AutoMirrored.Filled.List,
                                 contentDescription = stringResource(R.string.channel_list),
                                 label = session.liveGroup.ifBlank { stringResource(R.string.channels) },
-                                onClick = { showChannelSheet = true }
+                                onClick = { openSheet(PlayerModalSheet.CHANNELS, null) }
                             )
                         }
 
@@ -1153,7 +1165,7 @@ fun PlayerScreen(
                                 icon = Icons.Filled.Bedtime,
                                 contentDescription = stringResource(R.string.player_sleep_timer),
                                 label = if (sleepTimerState.isActive) sleepTimerState.remainingFormatted else null,
-                                onClick = { showSleepTimerSheet = true }
+                                onClick = { openSheet(PlayerModalSheet.SLEEP_TIMER, null) }
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                         }
@@ -1175,7 +1187,7 @@ fun PlayerScreen(
                         PlayerControlButton(
                             icon = Icons.Filled.Settings,
                             contentDescription = stringResource(R.string.nav_settings),
-                            onClick = { showSettingsSheet = true }
+                            onClick = { openSheet(PlayerModalSheet.SETTINGS, null) }
                         )
                     }
                 }
@@ -1233,240 +1245,238 @@ fun PlayerScreen(
             }
         }
     }
-    // ─── Sleep Timer Bottom Sheet ────────────────────────────────────────────────
-    if (showSleepTimerSheet) {
-        PlayerBottomSheet(
-            title = stringResource(R.string.player_sleep_timer),
-            onDismissRequest = { showSleepTimerSheet = false },
-            isTv = isTv,
-            tonalElevation = 8.dp
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 32.dp)
+    // ─── Mutually exclusive modal bottom sheets ──────────────────────────────────
+    when (sheetState.activeSheet) {
+        PlayerModalSheet.SLEEP_TIMER -> {
+            PlayerBottomSheet(
+                title = stringResource(R.string.player_sleep_timer),
+                onDismissRequest = { sheetState = sheetState.onActiveSheetDismissed() },
+                isTv = isTv,
+                tonalElevation = 8.dp,
+                dismissRequested = sheetState.isDismissing
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .padding(bottom = 32.dp)
                 ) {
-                    Icon(Icons.Filled.Bedtime, contentDescription = null, tint = IdealPlayerColors.Primary)
-                    Text(
-                        stringResource(R.string.player_sleep_timer),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = IdealPlayerColors.TextPrimary
-                    )
-                }
-                Spacer(Modifier.height(16.dp))
-                viewModel.sleepTimer.availableOptions.forEach { minutes ->
-                    val isSelected = sleepTimerState.isActive && sleepTimerState.selectedMinutes == minutes
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (isSelected) IdealPlayerColors.SurfaceSelected
-                                else Color.Transparent
-                            )
-                            .clickable {
-                                viewModel.setSleepTimer(minutes)
-                                showSleepTimerSheet = false
-                            }
-                            .padding(horizontal = 12.dp, vertical = 14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            pluralStringResource(R.plurals.player_minutes, minutes, minutes),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = if (isSelected) IdealPlayerColors.Secondary else IdealPlayerColors.TextPrimary
-                        )
-                        if (isSelected) {
-                            Text(
-                                sleepTimerState.remainingFormatted,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = IdealPlayerColors.Secondary
-                            )
-                        }
-                    }
-                }
-                if (sleepTimerState.isActive) {
-                    Spacer(Modifier.height(8.dp))
-                    HorizontalDivider(color = IdealPlayerColors.DividerColor)
-                    Spacer(Modifier.height(8.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                viewModel.cancelSleepTimer()
-                                showSleepTimerSheet = false
-                            }
-                            .padding(horizontal = 12.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Filled.TimerOff, contentDescription = null, tint = IdealPlayerColors.Error, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Filled.Bedtime, contentDescription = null, tint = IdealPlayerColors.Primary)
                         Text(
-                            stringResource(R.string.player_cancel_sleep_timer),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = IdealPlayerColors.Error
+                            stringResource(R.string.player_sleep_timer),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = IdealPlayerColors.TextPrimary
                         )
                     }
-                }
-            }
-        }
-    }
-
-    if (showChannelSheet) {
-        ChannelSwitchSheet(
-            channels = session.availableChannels,
-            currentChannelId = liveChannelSwitch.targetChannelId ?: session.currentChannel?.id ?: contentId,
-            isTv = isTv,
-            epgPrograms = channelListEpgPrograms,
-            onDismiss = { showChannelSheet = false },
-            onChannelSelected = { channel ->
-                showChannelSheet = false
-                controlsVisible = false
-                viewModel.playChannel(channel)
-            }
-        )
-    }
-
-    if (showSettingsSheet) {
-        PlayerSettingsSheet(
-            playerState = playerState,
-            diagnostics = diagnostics,
-            isTv = isTv,
-            initialSection = playerSettingsInitialSection,
-            isLivePlayback = isLivePlayback,
-            sleepTimerRemaining = sleepTimerState.remainingFormatted.takeIf {
-                sleepTimerState.isActive
-            },
-            onDismiss = {
-                showSettingsSheet = false
-                playerSettingsInitialSection = null
-            },
-            onOpenChannels = {
-                showSettingsSheet = false
-                playerSettingsInitialSection = null
-                showChannelSheet = true
-            },
-            onOpenSleepTimer = {
-                showSettingsSheet = false
-                playerSettingsInitialSection = null
-                showSleepTimerSheet = true
-            },
-            onLockScreen = {
-                showSettingsSheet = false
-                playerSettingsInitialSection = null
-                isScreenLocked = true
-                controlsVisible = false
-            },
-            onSetAspectRatio = { viewModel.setAspectRatio(it) },
-            onSetSpeed = { viewModel.setSpeed(it) },
-            onSetQualityMode = { viewModel.setVideoQualityMode(it) },
-            onSelectVideoTrack = { viewModel.selectVideoTrack(it) },
-            onSelectAudio = { viewModel.selectAudio(it) },
-            onSelectSubtitle = { viewModel.selectSubtitle(it) },
-            onDisableSubtitles = { viewModel.disableSubtitles() },
-            onCopyDiagnostics = {
-                clipboardScope.launch {
-                    clipboard.setClipEntry(
-                        ClipEntry(
-                            ClipData.newPlainText(
-                                "IdealPlayer diagnostics",
-                                viewModel.buildDiagnosticsReport()
-                            )
-                        )
-                    )
-                }
-                Toast.makeText(context, diagnosticsCopiedMessage, Toast.LENGTH_SHORT).show()
-            }
-        )
-    }
-
-    if (showEpisodesSheet && session.seasonEpisodes.isNotEmpty()) {
-        val currentEpisodeId = session.currentEpisode?.id ?: contentId
-        PlayerBottomSheet(
-            title = stringResource(R.string.episodes),
-            onDismissRequest = { showEpisodesSheet = false },
-            isTv = isTv,
-            tonalElevation = 8.dp
-        ) {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 360.dp)
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(
-                    items = session.seasonEpisodes,
-                    key = { it.id }
-                ) { episode ->
-                    val isCurrent = episode.id == currentEpisodeId
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                showEpisodesSheet = false
-                                controlsVisible = false
-                                viewModel.selectEpisode(episode)
-                            },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isCurrent) {
-                            IdealPlayerColors.Primary.copy(alpha = 0.18f)
-                        } else {
-                            IdealPlayerColors.CardBackground
-                        },
-                        border = BorderStroke(
-                            1.dp,
-                            if (isCurrent) IdealPlayerColors.Primary else IdealPlayerColors.CardBorder
-                        )
-                    ) {
+                    Spacer(Modifier.height(16.dp))
+                    viewModel.sleepTimer.availableOptions.forEach { minutes ->
+                        val isSelected = sleepTimerState.isActive && sleepTimerState.selectedMinutes == minutes
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (isSelected) IdealPlayerColors.SurfaceSelected
+                                    else Color.Transparent
+                                )
+                                .clickable {
+                                    viewModel.setSleepTimer(minutes)
+                                    sheetState = sheetState.requestDismiss(animate = !isTv)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
+                            Text(
+                                pluralStringResource(R.plurals.player_minutes, minutes, minutes),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (isSelected) IdealPlayerColors.Secondary else IdealPlayerColors.TextPrimary
+                            )
+                            if (isSelected) {
                                 Text(
-                                    text = episodeLabel(episode),
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = if (isCurrent) IdealPlayerColors.Primary else IdealPlayerColors.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    sleepTimerState.remainingFormatted,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = IdealPlayerColors.Secondary
                                 )
-                                if (episode.duration > 0) {
-                                    Text(
-                                        text = "${episode.duration} min",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = IdealPlayerColors.TextSecondary
-                                    )
-                                }
                             }
-                            if (isCurrent) {
-                                Icon(
-                                    imageVector = Icons.Filled.Check,
-                                    contentDescription = null,
-                                    tint = IdealPlayerColors.Primary,
-                                    modifier = Modifier.size(18.dp)
+                        }
+                    }
+                    if (sleepTimerState.isActive) {
+                        Spacer(Modifier.height(8.dp))
+                        HorizontalDivider(color = IdealPlayerColors.DividerColor)
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    viewModel.cancelSleepTimer()
+                                    sheetState = sheetState.requestDismiss(animate = !isTv)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(Icons.Filled.TimerOff, contentDescription = null, tint = IdealPlayerColors.Error, modifier = Modifier.size(20.dp))
+                            Text(
+                                stringResource(R.string.player_cancel_sleep_timer),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = IdealPlayerColors.Error
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        PlayerModalSheet.CHANNELS -> {
+            ChannelSwitchSheet(
+                channels = session.availableChannels,
+                currentChannelId = liveChannelSwitch.targetChannelId ?: session.currentChannel?.id ?: contentId,
+                isTv = isTv,
+                epgPrograms = channelListEpgPrograms,
+                dismissRequested = sheetState.isDismissing,
+                onDismiss = { sheetState = sheetState.onActiveSheetDismissed() },
+                onChannelSelected = { channel ->
+                    sheetState = sheetState.requestDismiss(animate = false)
+                    controlsVisible = false
+                    viewModel.playChannel(channel)
+                }
+            )
+        }
+
+        PlayerModalSheet.SETTINGS -> {
+            PlayerSettingsSheet(
+                playerState = playerState,
+                diagnostics = diagnostics,
+                isTv = isTv,
+                initialSection = sheetState.settingsInitialSection,
+                isLivePlayback = isLivePlayback,
+                sleepTimerRemaining = sleepTimerState.remainingFormatted.takeIf {
+                    sleepTimerState.isActive
+                },
+                dismissRequested = sheetState.isDismissing,
+                onDismiss = { sheetState = sheetState.onActiveSheetDismissed() },
+                onOpenChannels = { openSheet(PlayerModalSheet.CHANNELS, null) },
+                onOpenSleepTimer = { openSheet(PlayerModalSheet.SLEEP_TIMER, null) },
+                onLockScreen = {
+                    sheetState = sheetState.requestDismiss(animate = false)
+                    isScreenLocked = true
+                    controlsVisible = false
+                },
+                onSetAspectRatio = { viewModel.setAspectRatio(it) },
+                onSetSpeed = { viewModel.setSpeed(it) },
+                onSetQualityMode = { viewModel.setVideoQualityMode(it) },
+                onSelectVideoTrack = { viewModel.selectVideoTrack(it) },
+                onSelectAudio = { viewModel.selectAudio(it) },
+                onSelectSubtitle = { viewModel.selectSubtitle(it) },
+                onDisableSubtitles = { viewModel.disableSubtitles() },
+                onCopyDiagnostics = {
+                    clipboardScope.launch {
+                        clipboard.setClipEntry(
+                            ClipEntry(
+                                ClipData.newPlainText(
+                                    "IdealPlayer diagnostics",
+                                    viewModel.buildDiagnosticsReport()
                                 )
+                            )
+                        )
+                    }
+                    Toast.makeText(context, diagnosticsCopiedMessage, Toast.LENGTH_SHORT).show()
+                }
+            )
+        }
+
+        PlayerModalSheet.EPISODES -> {
+            if (session.seasonEpisodes.isNotEmpty()) {
+                val currentEpisodeId = session.currentEpisode?.id ?: contentId
+                PlayerBottomSheet(
+                    title = stringResource(R.string.episodes),
+                    onDismissRequest = { sheetState = sheetState.onActiveSheetDismissed() },
+                    isTv = isTv,
+                    tonalElevation = 8.dp,
+                    dismissRequested = sheetState.isDismissing
+                ) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .padding(horizontal = 20.dp)
+                            .padding(bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(
+                            items = session.seasonEpisodes,
+                            key = { it.id }
+                        ) { episode ->
+                            val isCurrent = episode.id == currentEpisodeId
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        sheetState = sheetState.requestDismiss(animate = false)
+                                        controlsVisible = false
+                                        viewModel.selectEpisode(episode)
+                                    },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isCurrent) {
+                                    IdealPlayerColors.Primary.copy(alpha = 0.18f)
+                                } else {
+                                    IdealPlayerColors.CardBackground
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isCurrent) IdealPlayerColors.Primary else IdealPlayerColors.CardBorder
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = episodeLabel(episode),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = if (isCurrent) IdealPlayerColors.Primary else IdealPlayerColors.TextPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (episode.duration > 0) {
+                                            Text(
+                                                text = "${episode.duration} min",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = IdealPlayerColors.TextSecondary
+                                            )
+                                        }
+                                    }
+                                    if (isCurrent) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Check,
+                                            contentDescription = null,
+                                            tint = IdealPlayerColors.Primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
         }
+
+        null -> Unit
     }
     }
 }
@@ -2145,7 +2155,8 @@ internal fun PlayerSettingsSheet(
     onSelectAudio: (Int) -> Unit,
     onSelectSubtitle: (Int) -> Unit,
     onDisableSubtitles: () -> Unit,
-    onCopyDiagnostics: () -> Unit
+    onCopyDiagnostics: () -> Unit,
+    dismissRequested: Boolean = false
 ) {
     var activeSection by remember(initialSection) { mutableStateOf(initialSection) }
 
@@ -2192,7 +2203,8 @@ internal fun PlayerSettingsSheet(
 
     PlayerBottomSheet(
         title = stringResource(R.string.nav_settings),
-        onDismissRequest = onDismiss
+        onDismissRequest = onDismiss,
+        dismissRequested = dismissRequested
     ) {
         PlayerSettingsContent(
             playerState = playerState,
@@ -2743,7 +2755,8 @@ private fun ChannelSwitchSheet(
     isTv: Boolean,
     epgPrograms: Map<Long, com.idealplayer.app.data.parser.EpgProgram>,
     onDismiss: () -> Unit,
-    onChannelSelected: (Channel) -> Unit
+    onChannelSelected: (Channel) -> Unit,
+    dismissRequested: Boolean = false
 ) {
     if (isTv) {
         androidx.compose.ui.window.Dialog(
@@ -2856,7 +2869,8 @@ private fun ChannelSwitchSheet(
 
     PlayerBottomSheet(
         title = stringResource(R.string.channel_list),
-        onDismissRequest = onDismiss
+        onDismissRequest = onDismiss,
+        dismissRequested = dismissRequested
     ) {
         Column(
             modifier = Modifier

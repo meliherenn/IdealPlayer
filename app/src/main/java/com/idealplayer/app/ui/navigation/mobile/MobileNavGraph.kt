@@ -114,6 +114,9 @@ private fun MobileNavHostContent(
                     navController.navigate(Routes.player(id, type, startPos))
                 },
                 onOpenLiveTvGroup = {
+                    // A Home group or "all channels" pick must win over the Live TV state saved by tab navigation;
+                    // restoreState = false alone leaves that older saved stack to be restored by the next tab tap.
+                    navController.clearBackStack(Routes.LIVE_TV)
                     navController.navigate(Routes.LIVE_TV) {
                         popUpTo(Routes.HOME) { saveState = true }
                         launchSingleTop = true

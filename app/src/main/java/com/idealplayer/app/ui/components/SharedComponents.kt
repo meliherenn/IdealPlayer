@@ -423,7 +423,7 @@ private fun PosterFallback(
     }
 }
 
-private fun channelMonogram(title: String): String {
+internal fun channelMonogram(title: String): String {
     val ignored = setOf(
         "TR", "TV", "HD", "FHD", "UHD", "SD", "4K", "RAW", "HEVC", "VIP", "YEDEK"
     )

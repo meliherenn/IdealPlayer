@@ -38,4 +38,17 @@ class LiveBrowseMemoryTest {
 
         assertThat(memory.positionFor(1, 0)?.channelId).isEqualTo(7)
     }
+
+    @Test
+    fun `resetting to all channels clears remembered named group and row`() {
+        val memory = LiveBrowseMemory()
+        memory.rememberChannel(1, 0, group = "Haber", channelId = 11, index = 3)
+
+        memory.rememberGroup(1, 0, null)
+
+        val position = memory.positionFor(1, 0)
+        assertThat(position?.group).isNull()
+        assertThat(position?.channelId).isNull()
+        assertThat(position?.channelIndex).isEqualTo(-1)
+    }
 }

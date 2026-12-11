@@ -216,7 +216,7 @@ internal fun MobileSearchContent(
     }
 
     SearchResults(state, dimens.gridColumns, false, onContentClick, onPlayContent,
-        modifier = Modifier.fillMaxSize().imePadding()) {
+        modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
       Column(modifier = Modifier.padding(top = dimens.screenPadding)) {
         Text(stringResource(R.string.search), style = MaterialTheme.typography.headlineMedium, color = IdealPlayerColors.TextPrimary,
             modifier = Modifier.fillMaxWidth())

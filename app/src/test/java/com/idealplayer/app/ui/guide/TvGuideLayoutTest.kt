@@ -51,4 +51,34 @@ class TvGuideLayoutTest {
         assertThat(guideProgramStableKey(channelId = 42L, program = program))
             .isEqualTo("42:60000:120000:Program")
     }
+
+    @Test
+    fun `header program selects currently airing programme over ended first slot`() {
+        val ended = EpgProgram("ch1", "Morning News 9", startTime = 20_000L, endTime = 30_000L)
+        val airing = EpgProgram("ch1", "Morning News 10", startTime = 30_000L, endTime = 40_000L)
+        val upcoming = EpgProgram("ch1", "Morning News 11", startTime = 40_000L, endTime = 50_000L)
+
+        assertThat(selectGuideHeaderProgram(listOf(ended, airing, upcoming), nowMs = 35_000L))
+            .isEqualTo(airing)
+        assertThat(selectGuideHeaderProgram(listOf(ended, airing, upcoming), nowMs = 30_000L))
+            .isEqualTo(airing)
+    }
+
+    @Test
+    fun `header program falls back to next upcoming programme when none is airing`() {
+        val ended = EpgProgram("ch1", "Ended", startTime = 10_000L, endTime = 20_000L)
+        val later = EpgProgram("ch1", "Later", startTime = 50_000L, endTime = 60_000L)
+        val nextUp = EpgProgram("ch1", "Next Up", startTime = 30_000L, endTime = 40_000L)
+
+        assertThat(selectGuideHeaderProgram(listOf(ended, later, nextUp), nowMs = 25_000L))
+            .isEqualTo(nextUp)
+    }
+
+    @Test
+    fun `header program returns null when only ended programmes exist`() {
+        val ended = EpgProgram("ch1", "Ended", startTime = 10_000L, endTime = 20_000L)
+
+        assertThat(selectGuideHeaderProgram(listOf(ended), nowMs = 25_000L)).isNull()
+        assertThat(selectGuideHeaderProgram(emptyList(), nowMs = 25_000L)).isNull()
+    }
 }
