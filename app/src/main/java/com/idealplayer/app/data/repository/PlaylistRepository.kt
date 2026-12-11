@@ -3,11 +3,13 @@ package com.idealplayer.app.data.repository
 import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
+import com.idealplayer.app.core.common.InputSizeLimitExceededException
 import com.idealplayer.app.core.common.Resource
 import com.idealplayer.app.core.common.limitedTo
 import com.idealplayer.app.core.common.rethrowIfCancellation
 import com.idealplayer.app.core.database.*
 import com.idealplayer.app.core.datastore.SettingsDataStore
+import com.idealplayer.app.core.datastore.isEpgDiscoveryCoolingDown
 import com.idealplayer.app.core.model.*
 import com.idealplayer.app.core.player.parsePlaybackSource
 import com.idealplayer.app.core.security.SecretEnvelopeCodec
@@ -135,6 +137,7 @@ class PlaylistRepository @Inject constructor(
             if (settingsDataStore.settings.first().epgOwnerPlaylistId == playlist.id) {
                 settingsDataStore.updateEpgSource("", 0)
             }
+            settingsDataStore.clearEpgDiscoveryNegativeAttempt(playlist.id)
             database.withTransaction {
                 val previous = playlistDao.getById(playlist.id) ?: return@withTransaction
                 playlistDao.update(playlist.toSecureEntity(secretCodec).copy(sourceRevision = previous.sourceRevision + 1))
@@ -171,6 +174,7 @@ class PlaylistRepository @Inject constructor(
                 replacePlaylistContent(playlist.id)
                 playlistDao.delete(playlist.toSecureEntity(secretCodec))
             }
+            settingsDataStore.clearEpgDiscoveryNegativeAttempt(playlist.id)
             // Never delete a SAF document or a legacy user-owned path. References can be shared
             // by older records, so remove a private file only after its last owner is gone.
             if (ownedFiles.owns(ownedPath) &&
@@ -373,7 +377,8 @@ class PlaylistRepository @Inject constructor(
         playlist: Playlist,
         forceRefresh: Boolean = false
     ): Boolean = withContext(Dispatchers.IO) {
-        if (epgRepository.captureOwner(playlist.id) != playlist.sourceIdentity()) {
+        val owner = playlist.sourceIdentity()
+        if (epgRepository.captureOwner(playlist.id) != owner) {
             Timber.d("Skipping EPG discovery for inactive playlist %d", playlist.id)
             return@withContext false
         }
@@ -384,13 +389,24 @@ class PlaylistRepository @Inject constructor(
                 return@withContext hasCurrentEpgMatches(playlist.id)
             }
 
-        val settings = settingsDataStore.settings.first()
-        if (!forceRefresh && settings.epgLastSync > 0L) {
-            val hasCurrentPrograms = hasCurrentEpgMatches(playlist.id)
-            if (hasCurrentPrograms) {
+        if (!forceRefresh) {
+            val lastNegativeAttemptAt = settingsDataStore.getEpgDiscoveryNegativeAttemptAt(
+                playlistId = playlist.id,
+                sourceRevision = playlist.sourceRevision
+            )
+            if (isEpgDiscoveryCoolingDown(lastNegativeAttemptAt, System.currentTimeMillis())) {
+                Timber.d("Skipping EPG discovery for playlist %d during negative-cache cooldown", playlist.id)
                 return@withContext false
             }
-            Timber.d("EPG URL exists but no current programs matched; rediscovering for playlist ${playlist.id}")
+
+            val settings = settingsDataStore.settings.first()
+            if (settings.epgLastSync > 0L) {
+                val hasCurrentPrograms = hasCurrentEpgMatches(playlist.id)
+                if (hasCurrentPrograms) {
+                    return@withContext false
+                }
+                Timber.d("EPG URL exists but no current programs matched; rediscovering for playlist ${playlist.id}")
+            }
         }
 
         runCatching {
@@ -409,6 +425,9 @@ class PlaylistRepository @Inject constructor(
                 playlist.id,
                 error.javaClass.simpleName
             )
+            if (epgRepository.captureOwner(playlist.id) == owner) {
+                settingsDataStore.recordEpgDiscoveryNegativeAttempt(playlist.id, playlist.sourceRevision)
+            }
             false
         }
     }
@@ -420,8 +439,8 @@ class PlaylistRepository @Inject constructor(
                 throw Exception("Playlist request failed: HTTP ${response.code}")
             }
             val body = response.body ?: throw Exception("Empty response")
-            require(body.contentLength() <= MAX_PLAYLIST_BYTES || body.contentLength() < 0L) {
-                "Playlist is larger than the ${MAX_PLAYLIST_BYTES / MEBIBYTE} MiB limit"
+            if (body.contentLength() > MAX_PLAYLIST_BYTES) {
+                throw InputSizeLimitExceededException(MAX_PLAYLIST_BYTES)
             }
             val syncJob = currentCoroutineContext()[Job]
             return m3uParser.discoverEpgUrls(
@@ -451,8 +470,8 @@ class PlaylistRepository @Inject constructor(
                 throw Exception("Playlist request failed: HTTP ${response.code}")
             }
             val body = response.body ?: throw Exception("Empty response")
-            require(body.contentLength() <= MAX_PLAYLIST_BYTES || body.contentLength() < 0L) {
-                "Playlist is larger than the ${MAX_PLAYLIST_BYTES / MEBIBYTE} MiB limit"
+            if (body.contentLength() > MAX_PLAYLIST_BYTES) {
+                throw InputSizeLimitExceededException(MAX_PLAYLIST_BYTES)
             }
             val syncJob = currentCoroutineContext()[Job]
             var capturedEpgUrls = emptyList<String>()
@@ -716,7 +735,12 @@ class PlaylistRepository @Inject constructor(
                 }
             afterId = page.last().id
         }
-        if (afterId == 0L) return false
+        if (afterId == 0L) {
+            if (epgRepository.captureOwner(playlist.id) == playlist.sourceIdentity()) {
+                settingsDataStore.recordEpgDiscoveryNegativeAttempt(playlist.id, playlist.sourceRevision)
+            }
+            return false
+        }
         val discoveredEpgUrls = when (seed.type) {
             EpgDiscoveryType.M3U -> resolveM3uEpgUrls(
                 epgUrls = seed.epgUrls,
@@ -744,6 +768,9 @@ class PlaylistRepository @Inject constructor(
 
         // Guide data must come from the user's playlist, explicitly configured XMLTV URL, or
         // the playlist's own Xtream credentials. Do not silently fetch bundled public sources.
+        if (epgRepository.captureOwner(playlist.id) == playlist.sourceIdentity()) {
+            settingsDataStore.recordEpgDiscoveryNegativeAttempt(playlist.id, playlist.sourceRevision)
+        }
         return false
     }
 
@@ -889,6 +916,7 @@ class PlaylistRepository @Inject constructor(
             // Rewrites legacy plaintext even when the logical source did not change.
             settingsDataStore.updateEpgSource(epgUrl, playlistId)
             settingsDataStore.updateEpgLastSync(System.currentTimeMillis())
+            settingsDataStore.clearEpgDiscoveryNegativeAttempt(playlistId)
             if (freshSettings.epgAutoSync) {
                 epgRepository.scheduleDailySync(epgUrl, playlistId)
             }
@@ -907,6 +935,7 @@ class PlaylistRepository @Inject constructor(
                 settingsDataStore.updateEpgSource("", playlistId)
             }
             settingsDataStore.updateEpgLastSync(System.currentTimeMillis())
+            settingsDataStore.clearEpgDiscoveryNegativeAttempt(playlistId)
             true
         }
 
@@ -964,13 +993,13 @@ class PlaylistRepository @Inject constructor(
         }
     }
 
-    private companion object {
-        const val INSERT_CHUNK_SIZE = 500
-        const val XTREAM_SHORT_EPG_CHANNEL_LIMIT = 160
-        const val MEBIBYTE = 1024L * 1024L
-        // Direct URL/file imports can be larger than a Connected setup payload, but parsing
-        // streams into isolated staging; the source still needs a clear byte bound.
-        const val MAX_PLAYLIST_BYTES = 10L * MEBIBYTE
+    internal companion object {
+        private const val INSERT_CHUNK_SIZE = 500
+        private const val XTREAM_SHORT_EPG_CHANNEL_LIMIT = 160
+        private const val MEBIBYTE = 1024L * 1024L
+        // Direct URL/file imports can be larger than a Connected setup payload, and parsing
+        // streams into isolated staging; 200 MiB accommodates very large live+VOD M3U catalogs.
+        const val MAX_PLAYLIST_BYTES = 200L * MEBIBYTE
     }
 }
 

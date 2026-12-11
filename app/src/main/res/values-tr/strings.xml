@@ -22,6 +22,9 @@
     <string name="catalog_sync_scheduling_epg">EPG yenilemesi planlanıyor…</string>
     <string name="catalog_sync_completed">Katalog hazır.</string>
     <string name="catalog_sync_failed">Katalog yenilenemedi. Mevcut içerik korunmaya devam ediyor.</string>
+    <string name="catalog_sync_initial_failed">Oynatma listesi içe aktarılamadı. Kaynağı ve bağlantınızı kontrol edip tekrar deneyin.</string>
+    <string name="catalog_sync_failed_size_limit">Oynatma listesi 200 MB boyut sınırını aşıyor. Mevcut içerik korunmaya devam ediyor.</string>
+    <string name="catalog_sync_initial_failed_size_limit">Oynatma listesi 200 MB boyut sınırını aştığı için içe aktarılamadı.</string>
     <string name="delete">Sil</string>
     <string name="edit">Düzenle</string>
     <string name="search">Ara</string>

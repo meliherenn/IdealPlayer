@@ -121,10 +121,13 @@ class EpgOwnershipTest {
     @Test(timeout = 20_000) fun `staged publish failure rolls back batches and removes temporary files`() = runBlocking<Unit> {
         val before = db.epgDao().getSyncState(1)
         db.openHelper.writableDatabase.execSQL("CREATE TRIGGER reject_bad_epg BEFORE INSERT ON epg_programs WHEN NEW.title = 'reject' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END")
+        val format = java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmss Z").withZone(java.time.ZoneOffset.UTC)
+        val startText = format.format(java.time.Instant.ofEpochMilli(now))
+        val stopText = format.format(java.time.Instant.ofEpochMilli(now + 3_600_000L))
         val xml = buildString {
             append("<tv>")
             repeat(501) { index ->
-                append("<programme channel=\"epg-$index\" start=\"20260915010000 +0000\" stop=\"20260915020000 +0000\"><title>")
+                append("<programme channel=\"epg-$index\" start=\"$startText\" stop=\"$stopText\"><title>")
                 append(if (index == 500) "reject" else "entry")
                 append("</title></programme>")
             }
@@ -144,10 +147,13 @@ class EpgOwnershipTest {
     }.build()
 
     @Test(timeout = 20_000) fun `streaming network batches share the Room transaction and roll back on late failure`() = runBlocking<Unit> {
+        val format = java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmss Z").withZone(java.time.ZoneOffset.UTC)
+        val startText = format.format(java.time.Instant.ofEpochMilli(now))
+        val stopText = format.format(java.time.Instant.ofEpochMilli(now + 3_600_000L))
         val xml = buildString {
             append("<tv>")
             repeat(501) { index ->
-                append("<programme channel=\"epg-$index\" start=\"20260915010000 +0000\" stop=\"20260915020000 +0000\"><title>entry-$index</title></programme>")
+                append("<programme channel=\"epg-$index\" start=\"$startText\" stop=\"$stopText\"><title>entry-$index</title></programme>")
             }
             append("</tv>")
         }

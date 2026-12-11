@@ -38,9 +38,11 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Install artifact verification tools
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler ripgrep
 
       - name: Test verification tools
         run: python3 -m unittest discover -s scripts/tests -v
@@ -257,6 +259,8 @@ jobs:
 
       - name: Set up Android SDK before emulator boot
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Compile TV test artifacts before emulator boot
         run: >-
@@ -339,6 +343,8 @@ jobs:
 
       - name: Set up Android SDK before emulator boot
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Compile mobile test artifacts before emulator boot
         run: >-

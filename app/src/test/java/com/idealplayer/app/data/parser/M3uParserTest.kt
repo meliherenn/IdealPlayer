@@ -437,4 +437,134 @@ class M3uParserTest {
             "https://media.example.test/subs/second.vtt"
         ).inOrder()
     }
+
+    @Test
+    fun `malformed entries and stray EXT-X directives are skipped and counted without rejecting valid catalog`() {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 group-title="News",Channel One
+            https://media.example.test/live/1.ts
+            #EXT-X-DISCONTINUITY
+            #EXTINF:-1 http-user-agent="Leaked Agent",Missing URL Entry
+            #EXTINF:-1 group-title="News",Channel Two
+            https://media.example.test/live/2.ts
+            #EXTINF:-1 group-title="News",Whitespace URL Entry
+            https://media.example.test/live/bad channel.ts
+            #EXTINF:-1 group-title="News",Channel Three
+            https://media.example.test/live/3.ts
+            #EXTINF:-1 group-title="News",Channel Four
+            https://media.example.test/live/4.ts
+            #EXTINF:-1 group-title="News",Trailing Incomplete
+        """.trimIndent()
+
+        val result = parser.parseText(m3u, 1L)
+
+        assertThat(result.channels.map { it.name })
+            .containsExactly("Channel One", "Channel Two", "Channel Three", "Channel Four")
+            .inOrder()
+        assertThat(result.skippedEntries).isEqualTo(3)
+        // Headers from the skipped Missing URL Entry must not bleed into Channel Two.
+        assertThat(parsePlaybackSource(result.channels[1].streamUrl).headers).isEmpty()
+    }
+
+    @Test
+    fun `streaming parse skips isolated malformed entries and reports stats`() {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 group-title="News",Valid A
+            https://media.example.test/live/a.ts
+            #EXTINF:-1 group-title="News",Broken URI
+            not-a-valid-uri
+            #EXTINF:-1 group-title="News",Valid B
+            https://media.example.test/live/b.ts
+        """.trimIndent()
+        val channels = mutableListOf<com.idealplayer.app.core.database.ChannelEntity>()
+        val sink = object : M3uStreamingSink {
+            override fun onChannels(channelsBatch: List<com.idealplayer.app.core.database.ChannelEntity>) {
+                channels.addAll(channelsBatch)
+            }
+            override fun onMovies(movies: List<com.idealplayer.app.core.database.MovieEntity>) = Unit
+            override fun onSeries(series: List<com.idealplayer.app.core.database.SeriesEntity>) = Unit
+            override fun onEpisodes(seriesName: String, episodes: List<com.idealplayer.app.core.database.EpisodeEntity>) = Unit
+            override fun onEpgUrls(urls: List<String>) = Unit
+        }
+
+        val stats = parser.parseStreaming(
+            input = m3u.byteInputStream(),
+            playlistId = 1L,
+            sink = sink,
+            nextEpisodeIndex = { 0 }
+        )
+
+        assertThat(channels.map { it.name }).containsExactly("Valid A", "Valid B").inOrder()
+        assertThat(stats).isEqualTo(M3uStreamParseStats(validEntries = 2, skippedEntries = 1))
+    }
+
+    @Test
+    fun `playlist is rejected when malformed ratio reaches threshold`() {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1,Valid 1
+            https://media.example.test/live/1.ts
+            #EXTINF:-1,Bad 1
+            https://media.example.test/has space.ts
+            #EXTINF:-1,Valid 2
+            https://media.example.test/live/2.ts
+            #EXTINF:-1,Bad 2
+            javascript:alert(1)
+            #EXTINF:-1,Bad 3
+        """.trimIndent()
+
+        assertThrows(InvalidPlaylistException::class.java) {
+            parser.parseText(m3u, 1L)
+        }
+    }
+
+    @Test
+    fun `live stream URLs stay live even when group title contains film or dizi`() {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 group-title="Film Kanalları",Sinema TV HD
+            https://media.example.test/live/u/p/101.ts
+            #EXTINF:-1 group-title="TR • YERLİ DİZİ KANALLARI",DiziMax
+            https://media.example.test/u/p/102
+            #EXTINF:-1 group-title="FİLM",Sinema Aksiyon
+            https://media.example.test/hls/aksiyon.m3u8
+            #EXTINF:-1 group-title="DİZİ",Retro Dizi TV
+            https://media.example.test/v1.0/104
+        """.trimIndent()
+
+        val result = parser.parseText(m3u, 1L)
+
+        assertThat(result.channels.map { it.name })
+            .containsExactly("Sinema TV HD", "DiziMax", "Sinema Aksiyon", "Retro Dizi TV")
+            .inOrder()
+        assertThat(result.movies).isEmpty()
+        assertThat(result.series).isEmpty()
+    }
+
+    @Test
+    fun `Turkish uppercase group names classify VOD and ambiguous URLs safely`() {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 group-title="TR • DİZİLER",Example Show S01E01
+            https://media.example.test/files/example-s01e01.mkv
+            #EXTINF:-1 group-title="TR • FİLMLER",Example Film
+            https://media.example.test/files/example-film.mp4
+            #EXTINF:-1 group-title="DİZİ ARŞİVİ",Archive Show S01E01
+            https://media.example.test/play.php?id=10
+            #EXTINF:-1 group-title="FİLM ARŞİVİ",Archive Movie
+            https://media.example.test/play.php?id=11
+            #EXTINF:-1 group-title="TR • DİZİ",Explicit Movie Path
+            https://media.example.test/movie/u/p/99.mp4
+        """.trimIndent()
+
+        val result = parser.parseText(m3u, 1L)
+
+        assertThat(result.channels).isEmpty()
+        assertThat(result.series.map { it.name }).containsExactly("Example Show", "Archive Show").inOrder()
+        assertThat(result.movies.map { it.name })
+            .containsExactly("Example Film", "Archive Movie", "Explicit Movie Path")
+            .inOrder()
+    }
 }

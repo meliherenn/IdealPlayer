@@ -14,7 +14,10 @@ import com.idealplayer.app.core.model.CatalogSyncStage
 import com.idealplayer.app.core.model.Playlist
 import com.idealplayer.app.core.model.PlaylistSummary
 import com.idealplayer.app.core.model.PlaylistType
+import com.idealplayer.app.core.model.catalogSyncFailure
+import com.idealplayer.app.core.model.classifyCatalogSyncFailure
 import com.idealplayer.app.core.model.toSummary
+import com.idealplayer.app.ui.catalog.catalogSyncErrorRes
 import com.idealplayer.app.data.repository.ConnectedSetupRepository
 import com.idealplayer.app.data.repository.ConnectedSetupRepository.Companion.PAIRING_POLL_INTERVAL_MS
 import com.idealplayer.app.data.repository.ConnectedSetupRepository.Companion.PAIRING_STATUS_COMPLETED
@@ -278,8 +281,10 @@ class OnboardingViewModel @Inject constructor(
                     }
 
                     is Resource.Error -> {
+                        val failure = syncResult.catalogSyncFailure()
                         Timber.w(
-                            "Playlist sync failed (%s), checking existing content",
+                            "Playlist sync failed (%s, %s), checking existing content",
+                            failure.name,
                             syncResult.throwable?.javaClass?.simpleName ?: "Unknown"
                         )
                         if (playlistRepository.hasSyncedContent(playlist.id)) {
@@ -288,7 +293,10 @@ class OnboardingViewModel @Inject constructor(
                         } else {
                             _state.update {
                                 it.copy(
-                                    syncError = R.string.catalog_sync_failed
+                                    syncError = catalogSyncErrorRes(
+                                        failure = failure,
+                                        hasExistingContent = false
+                                    )
                                 )
                             }
                         }
@@ -301,9 +309,15 @@ class OnboardingViewModel @Inject constructor(
                 throw e
             } catch (e: Exception) {
                 Timber.e("Failed to sync selected playlist: %s", e.javaClass.simpleName)
+                val hasExistingContent = runCatching {
+                    playlistRepository.hasSyncedContent(playlist.id)
+                }.getOrDefault(false)
                 _state.update {
                     it.copy(
-                        syncError = R.string.catalog_sync_failed
+                        syncError = catalogSyncErrorRes(
+                            failure = classifyCatalogSyncFailure(e),
+                            hasExistingContent = hasExistingContent
+                        )
                     )
                 }
             } finally {

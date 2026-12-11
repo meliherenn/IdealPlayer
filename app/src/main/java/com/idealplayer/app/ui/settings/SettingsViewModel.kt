@@ -6,6 +6,7 @@ import com.idealplayer.app.core.datastore.AppSettings
 import com.idealplayer.app.core.datastore.SettingsDataStore
 import com.idealplayer.app.core.model.CatalogSyncProgress
 import com.idealplayer.app.core.model.CatalogSyncStage
+import com.idealplayer.app.core.model.catalogSyncFailure
 import com.idealplayer.app.core.model.PlayerEngineType
 import com.idealplayer.app.core.player.PlayerManager
 import com.idealplayer.app.core.catchup.CatchupTimeMode
@@ -198,7 +199,12 @@ class SettingsViewModel @Inject constructor(
             try {
                 val result = playlistRepository.syncPlaylist(active.id)
                 if (result is com.idealplayer.app.core.common.Resource.Error) {
-                    _catalogRefresh.update { it.copy(failed = true) }
+                    _catalogRefresh.update {
+                        it.copy(
+                            failed = true,
+                            failure = result.catalogSyncFailure()
+                        )
+                    }
                 }
                 if (active.type == com.idealplayer.app.core.model.PlaylistType.XTREAM_CODES) {
                     refreshAccount(active.id, maxAgeMs = 0L)

@@ -62,4 +62,29 @@ class CatalogPagingTest {
         assertThat(last.items.map { it.id }).containsExactly(121L, 122L, 123L, 124L, 125L).inOrder()
         assertThat(f.content.getChannelsPage(1, null, 60, 0, "' OR 1=1 --").totalCount).isEqualTo(0)
     }
+
+    @Test fun `live channel filter matches Turkish case and diacritics via searchKey`() = runBlocking<Unit> {
+        f.database.channelDao().insertAll(
+            listOf(
+                ChannelEntity(id = 1, playlistId = 1, name = "İSTANBUL TV", streamUrl = "", sortOrder = 1),
+                ChannelEntity(id = 2, playlistId = 1, name = "ŞOV HD", streamUrl = "", sortOrder = 2),
+                ChannelEntity(id = 3, playlistId = 1, name = "Çocuk Dünyası", streamUrl = "", sortOrder = 3),
+                ChannelEntity(id = 4, playlistId = 1, name = "TRT-1 FHD", streamUrl = "", sortOrder = 4),
+                ChannelEntity(id = 5, playlistId = 1, name = "Haber", streamUrl = "", sortOrder = 5)
+            )
+        )
+
+        assertThat(f.content.getChannelsPage(1, null, 60, 0, "istanbul").items.map { it.name })
+            .containsExactly("İSTANBUL TV")
+        assertThat(f.content.getChannelsPage(1, null, 60, 0, "İSTANBUL").items.map { it.name })
+            .containsExactly("İSTANBUL TV")
+        assertThat(f.content.getChannelsPage(1, null, 60, 0, "şov").items.map { it.name })
+            .containsExactly("ŞOV HD")
+        assertThat(f.content.getChannelsPage(1, null, 60, 0, "sov").items.map { it.name })
+            .containsExactly("ŞOV HD")
+        assertThat(f.content.getChannelsPage(1, null, 60, 0, "cocuk").items.map { it.name })
+            .containsExactly("Çocuk Dünyası")
+        assertThat(f.content.getChannelsPage(1, null, 60, 0, "trt 1").items.map { it.name })
+            .containsExactly("TRT-1 FHD")
+    }
 }

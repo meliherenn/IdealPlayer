@@ -65,12 +65,12 @@ private fun epgStorageChannelId(channel: Channel): String {
         .ifBlank { canonicalEpgChannelId(channel) }
 }
 
-internal fun resolveEpgChannelId(
+internal fun matchEpgChannelId(
     xmlChannelId: String,
     displayNames: List<String>,
     channelIdMap: Map<String, String>?
-): String {
-    if (channelIdMap.isNullOrEmpty()) return xmlChannelId
+): String? {
+    if (channelIdMap.isNullOrEmpty()) return xmlChannelId.takeIf(String::isNotBlank)
 
     val candidates = buildList {
         addEpgLookupKeys(xmlChannelId)
@@ -80,8 +80,14 @@ internal fun resolveEpgChannelId(
     candidates.forEach { candidate ->
         channelIdMap[candidate]?.let { return it }
     }
-    return xmlChannelId
+    return null
 }
+
+internal fun resolveEpgChannelId(
+    xmlChannelId: String,
+    displayNames: List<String>,
+    channelIdMap: Map<String, String>?
+): String = matchEpgChannelId(xmlChannelId, displayNames, channelIdMap) ?: xmlChannelId
 
 internal fun epgLookupKeys(value: String): List<String> = buildList {
     addEpgLookupKeys(value)

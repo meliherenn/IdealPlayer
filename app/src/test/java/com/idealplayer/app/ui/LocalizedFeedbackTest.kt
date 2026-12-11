@@ -49,7 +49,9 @@ class LocalizedFeedbackTest {
         val ids = listOf(
             R.string.error_playlist_add, R.string.error_playlist_edit,
             R.string.error_playlist_unavailable, R.string.error_source_unreadable,
-            R.string.error_episodes_load, R.string.catalog_sync_failed
+            R.string.error_episodes_load, R.string.catalog_sync_failed,
+            R.string.catalog_sync_initial_failed, R.string.catalog_sync_failed_size_limit,
+            R.string.catalog_sync_initial_failed_size_limit
         )
         val tr = localized("tr")
         val en = localized("en")

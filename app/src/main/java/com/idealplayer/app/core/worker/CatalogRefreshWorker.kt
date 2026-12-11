@@ -13,6 +13,7 @@ import androidx.work.WorkerParameters
 import com.idealplayer.app.core.common.Resource
 import com.idealplayer.app.core.common.DeviceUtils
 import com.idealplayer.app.core.common.rethrowIfCancellation
+import com.idealplayer.app.core.database.MetadataCacheDao
 import com.idealplayer.app.core.database.PlaylistDao
 import com.idealplayer.app.core.database.toModel
 import com.idealplayer.app.data.repository.ContentRepository
@@ -35,6 +36,7 @@ class CatalogRefreshWorker @AssistedInject constructor(
     private val playlistDao: PlaylistDao,
     private val playlistRepository: PlaylistRepository,
     private val contentRepository: ContentRepository,
+    private val metadataCacheDao: MetadataCacheDao,
     private val secretCodec: SecretEnvelopeCodec
 ) : CoroutineWorker(appContext, params) {
 
@@ -72,6 +74,8 @@ class CatalogRefreshWorker @AssistedInject constructor(
                 .putInt(movieKey, refresh.nextMovieOffset)
                 .putInt(seriesKey, refresh.nextSeriesOffset)
                 .apply()
+
+            pruneExpiredMetadataCache(metadataCacheDao, System.currentTimeMillis())
 
             Timber.i(
                 "Catalog refreshed: movies=%d series=%d metadataUpdated=%d",
@@ -135,3 +139,20 @@ internal const val CATALOG_FOREGROUND_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1_000L
 internal fun catalogNeedsForegroundRefresh(lastUpdated: Long, hasContent: Boolean, now: Long): Boolean =
     !hasContent || lastUpdated <= 0L || now < lastUpdated ||
         now - lastUpdated >= CATALOG_FOREGROUND_REFRESH_INTERVAL_MS
+
+internal const val METADATA_CACHE_RETENTION_MS = 30L * 24L * 60L * 60L * 1_000L
+
+internal fun metadataCacheEvictionCutoff(nowMs: Long): Long =
+    (nowMs - METADATA_CACHE_RETENTION_MS).coerceAtLeast(0L)
+
+internal suspend fun pruneExpiredMetadataCache(
+    metadataCacheDao: MetadataCacheDao,
+    nowMs: Long
+) {
+    runCatching {
+        metadataCacheDao.deleteOld(metadataCacheEvictionCutoff(nowMs))
+    }.onFailure { error ->
+        error.rethrowIfCancellation()
+        Timber.w("Metadata cache pruning failed: %s", error.javaClass.simpleName)
+    }
+}

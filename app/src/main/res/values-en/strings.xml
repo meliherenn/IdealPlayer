@@ -22,6 +22,9 @@
     <string name="catalog_sync_scheduling_epg">Scheduling EPG refresh…</string>
     <string name="catalog_sync_completed">Catalog is ready.</string>
     <string name="catalog_sync_failed">The catalog could not be refreshed. Existing content remains available.</string>
+    <string name="catalog_sync_initial_failed">The playlist could not be imported. Check the source and your connection, then try again.</string>
+    <string name="catalog_sync_failed_size_limit">The playlist exceeds the 200 MB size limit. Existing content remains available.</string>
+    <string name="catalog_sync_initial_failed_size_limit">The playlist could not be imported because it exceeds the 200 MB size limit.</string>
     <string name="delete">Delete</string>
     <string name="edit">Edit</string>
     <string name="search">Search</string>

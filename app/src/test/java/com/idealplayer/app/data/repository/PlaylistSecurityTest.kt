@@ -23,6 +23,8 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import okio.BufferedSource
 import okio.ForwardingSource
+import okio.Source
+import okio.Timeout
 import okio.buffer
 import org.junit.After
 import org.junit.Before
@@ -71,12 +73,48 @@ class PlaylistSecurityTest {
         }
         assertThat(fixture.playlists(client { truncated }).syncPlaylist(playlist)).isInstanceOf(Resource.Error::class.java)
         assertThat(snapshot(playlist.id)).isEqualTo(before)
+        val knownTooLarge = object : ResponseBody() {
+            override fun contentType(): MediaType? = null
+            override fun contentLength() = PlaylistRepository.MAX_PLAYLIST_BYTES + 1L
+            override fun source(): BufferedSource = Buffer()
+        }
+        val knownTooLargeResult = fixture.playlists(client { knownTooLarge }).syncPlaylist(playlist)
+        assertThat(knownTooLargeResult).isInstanceOf(Resource.Error::class.java)
+        assertThat((knownTooLargeResult as Resource.Error).catalogSyncFailure()).isEqualTo(CatalogSyncFailure.SIZE_LIMIT)
+        assertThat(snapshot(playlist.id)).isEqualTo(before)
+
         val tooLarge = object : ResponseBody() {
             override fun contentType(): MediaType? = null
             override fun contentLength() = -1L
-            override fun source(): BufferedSource = Buffer().writeUtf8(valid("New") + "#".repeat(10 * 1024 * 1024))
+            override fun source(): BufferedSource = object : Source {
+                private val prefix = valid("New").toByteArray(Charsets.UTF_8)
+                private var prefixOffset = 0
+                private var remainingPadding = PlaylistRepository.MAX_PLAYLIST_BYTES + 1L
+                private val paddingLine = ByteArray(8192) { index ->
+                    if (index == 8191) '\n'.code.toByte() else '#'.code.toByte()
+                }
+
+                override fun read(sink: Buffer, byteCount: Long): Long {
+                    if (prefixOffset < prefix.size) {
+                        val toWrite = minOf(byteCount, (prefix.size - prefixOffset).toLong()).toInt()
+                        sink.write(prefix, prefixOffset, toWrite)
+                        prefixOffset += toWrite
+                        return toWrite.toLong()
+                    }
+                    if (remainingPadding <= 0L) return -1L
+                    val toWrite = minOf(byteCount, paddingLine.size.toLong(), remainingPadding).toInt()
+                    sink.write(paddingLine, 0, toWrite)
+                    remainingPadding -= toWrite
+                    return toWrite.toLong()
+                }
+
+                override fun timeout(): Timeout = Timeout.NONE
+                override fun close() = Unit
+            }.buffer()
         }
-        assertThat(fixture.playlists(client { tooLarge }).syncPlaylist(playlist)).isInstanceOf(Resource.Error::class.java)
+        val tooLargeResult = fixture.playlists(client { tooLarge }).syncPlaylist(playlist)
+        assertThat(tooLargeResult).isInstanceOf(Resource.Error::class.java)
+        assertThat((tooLargeResult as Resource.Error).catalogSyncFailure()).isEqualTo(CatalogSyncFailure.SIZE_LIMIT)
         assertThat(snapshot(playlist.id)).isEqualTo(before)
     }
 
