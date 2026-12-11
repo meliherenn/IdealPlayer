@@ -21,6 +21,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -154,15 +156,23 @@ fun CatalogSortMenu(
         )
     ) {
         if (isTv) {
+            val interactionSource = remember { MutableInteractionSource() }
+            val focused by interactionSource.collectIsFocusedAsState()
             FilledTonalButton(
                 onClick = { expanded = true },
                 modifier = Modifier.fillMaxSize(),
+                interactionSource = interactionSource,
                 colors = androidx.compose.material3.ButtonDefaults.filledTonalButtonColors(
                     containerColor = IdealPlayerColors.SurfaceSelected,
                     contentColor = IdealPlayerColors.TextPrimary
                 ),
                 shape = RoundedCornerShape(14.dp),
-                border = BorderStroke(2.dp, IdealPlayerColors.SelectedBorder)
+                // The resting blue border marks the active sort; focus needs the app's red ring on top.
+                border = if (focused) {
+                    BorderStroke(4.dp, IdealPlayerColors.FocusBorder)
+                } else {
+                    BorderStroke(2.dp, IdealPlayerColors.SelectedBorder)
+                }
             ) {
                 Icon(
                     Icons.Filled.FilterList,

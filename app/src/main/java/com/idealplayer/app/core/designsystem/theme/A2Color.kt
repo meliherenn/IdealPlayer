@@ -54,6 +54,8 @@ object IdealPlayerColors {
     val Disabled = Color(0xFF545466)
 
     val FocusBorder = Primary
+    /** Focus ring drawn on red (PrimaryAction) fills, where the red FocusBorder would disappear. */
+    val FocusBorderOnAccent = Color.White
     val SelectedBorder = Secondary
     val FocusGlow = Color(0x24FF1744)
 

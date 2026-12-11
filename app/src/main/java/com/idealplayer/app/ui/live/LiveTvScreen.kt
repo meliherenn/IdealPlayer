@@ -951,7 +951,7 @@ private fun LiveSearchField(
         textStyle = if (isTv) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
         placeholder = {
             Text(
-                text = stringResource(R.string.search_hint),
+                text = stringResource(R.string.live_search_hint),
                 color = IdealPlayerColors.TextSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1132,8 +1132,9 @@ private fun TvChannelPreview(
             )
             Spacer(Modifier.height(6.dp))
             Text(
+                // Without EPG the title above already is the channel name; don't repeat it here.
                 text = listOfNotNull(
-                    channel.name,
+                    channel.name.takeIf { epgProgram != null },
                     channel.groupTitle.takeIf(String::isNotBlank)
                 ).joinToString(" · "),
                 style = MaterialTheme.typography.bodyLarge,
@@ -1145,6 +1146,8 @@ private fun TvChannelPreview(
                 Spacer(Modifier.height(12.dp))
                 LinearProgressIndicator(
                     progress = { program.progressFraction },
+                    drawStopIndicator = {},
+                    gapSize = 0.dp,
                     modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape),
                     color = IdealPlayerColors.Primary,
                     trackColor = IdealPlayerColors.CardBorder
@@ -1367,6 +1370,8 @@ private fun ChannelListItem(
                 Spacer(modifier = Modifier.height(6.dp))
                 LinearProgressIndicator(
                     progress = { program.progressFraction },
+                    drawStopIndicator = {},
+                    gapSize = 0.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(if (isTv) 4.dp else 3.dp)

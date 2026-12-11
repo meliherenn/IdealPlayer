@@ -97,6 +97,29 @@ internal fun isPlausibleDirectMetadataMatch(
     }
 }
 
+/**
+ * A candidate of the other media type is only trusted when one of the requested title's search
+ * variants equals its title exactly. A series that started after the requested year cannot be
+ * the source of an episode filed under that year.
+ */
+internal fun isExactCrossMediaMatch(
+    requestedTitle: String,
+    requestedYear: Int,
+    candidateTitle: String?,
+    candidateOriginalTitle: String?,
+    candidateYear: Int?
+): Boolean {
+    val candidates = listOfNotNull(candidateTitle, candidateOriginalTitle)
+        .map(StringUtils::normalizeTitle)
+        .filter { it.count(Char::isLetterOrDigit) > 3 }
+    if (candidates.isEmpty()) return false
+    val titleMatches = StringUtils.metadataSearchTitleVariants(requestedTitle)
+        .map(StringUtils::normalizeTitle)
+        .any { it in candidates }
+    val yearPlausible = requestedYear <= 0 || candidateYear == null || candidateYear <= requestedYear + 1
+    return titleMatches && yearPlausible
+}
+
 @Singleton
 class MetadataProvider @Inject constructor(
     private val tmdbApi: TmdbApi,
@@ -244,29 +267,23 @@ class MetadataProvider @Inject constructor(
                 .sortedByDescending { it.second }
                 .toList()
 
-            val bestPair = scoredResults.firstOrNull() ?: return null
-            val bestMatch = bestPair.first
-            val bestScore = bestPair.second
-
-            // Confidence threshold — NEVER accept low-confidence matches
-            val isShortTitle = normalizedSearchLength(cleanTitle) <= SHORT_TITLE_THRESHOLD
-            val requiredConfidence = if (isShortTitle) SHORT_TITLE_MIN_CONFIDENCE else MIN_CONFIDENCE_SCORE
-
-            if (bestScore < requiredConfidence) {
-                Timber.w("Best match for '$cleanTitle' scored $bestScore (threshold=$requiredConfidence) — rejecting to prevent wrong metadata")
-                return null
+            val acceptedSameType = scoredResults.firstOrNull()?.let { (candidate, score) ->
+                candidate.takeIf { isConfidentSameTypeMatch(cleanTitle, title, effectiveYear, candidate, score) }
             }
-
-            val bestTitleSim = getBestTitleSimilarity(cleanTitle, title, bestMatch.result)
-            val requiredTitleSimilarity = if (effectiveYear > 0) {
-                MIN_TITLE_SIMILARITY_WITH_YEAR
-            } else {
-                MIN_TITLE_SIMILARITY_WITHOUT_YEAR
-            }
-            if (bestTitleSim < requiredTitleSimilarity) {
-                Timber.w("Metadata title similarity below threshold; rejecting candidate")
-                return null
-            }
+            // Providers file the newest episodes of TV shows in their movie bucket (and the odd
+            // film in the series bucket). Only an exact title match may cross media types.
+            val bestMatch = acceptedSameType ?: searchResults.firstOrNull { candidate ->
+                candidate.detailType != contentType &&
+                    isExactCrossMediaMatch(
+                        requestedTitle = title,
+                        requestedYear = effectiveYear,
+                        candidateTitle = candidate.result.title ?: candidate.result.name,
+                        candidateOriginalTitle = candidate.result.originalTitle ?: candidate.result.originalName,
+                        candidateYear = StringUtils.extractYear(candidate.result.releaseDate ?: candidate.result.firstAirDate)
+                    )
+            }?.also { Timber.d("Cross-media exact title match accepted: requested=%s found=%s", contentType, it.detailType) }
+                ?: return null
+            val bestScore = if (acceptedSameType != null) scoredResults.first().second else 100.0
 
             Timber.d("TMDB match accepted: type=%s score=%.2f", bestMatch.detailType, bestScore)
 
@@ -295,6 +312,34 @@ class MetadataProvider @Inject constructor(
             Timber.e("Metadata fetch failed: %s", e.javaClass.simpleName)
             return null
         }
+    }
+
+    private fun isConfidentSameTypeMatch(
+        cleanTitle: String,
+        title: String,
+        effectiveYear: Int,
+        candidate: SearchCandidate,
+        score: Double
+    ): Boolean {
+        // Confidence threshold — NEVER accept low-confidence matches
+        val isShortTitle = normalizedSearchLength(cleanTitle) <= SHORT_TITLE_THRESHOLD
+        val requiredConfidence = if (isShortTitle) SHORT_TITLE_MIN_CONFIDENCE else MIN_CONFIDENCE_SCORE
+        if (score < requiredConfidence) {
+            Timber.w("Best match for '$cleanTitle' scored $score (threshold=$requiredConfidence) — rejecting to prevent wrong metadata")
+            return false
+        }
+
+        val bestTitleSim = getBestTitleSimilarity(cleanTitle, title, candidate.result)
+        val requiredTitleSimilarity = if (effectiveYear > 0) {
+            MIN_TITLE_SIMILARITY_WITH_YEAR
+        } else {
+            MIN_TITLE_SIMILARITY_WITHOUT_YEAR
+        }
+        if (bestTitleSim < requiredTitleSimilarity) {
+            Timber.w("Metadata title similarity below threshold; rejecting candidate")
+            return false
+        }
+        return true
     }
 
     private suspend fun currentLanguageTag(): String {

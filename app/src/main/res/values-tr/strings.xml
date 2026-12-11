@@ -137,6 +137,7 @@
     <string name="app_version">Uygulama Sürümü</string>
     <string name="no_results">Sonuç bulunamadı</string>
     <string name="search_hint">Film, dizi veya kanal ara…</string>
+    <string name="live_search_hint">Kanal ara…</string>
     <string name="all_categories">Tüm Kategoriler</string>
     <string name="refresh">Yenile</string>
     <string name="categories">Kategoriler</string>
@@ -258,6 +259,8 @@
     <string name="category_all">Tümü</string>
     <string name="action_browse_all">Tümüne Göz At</string>
     <string name="loading_details">Detaylar yükleniyor…</string>
+    <string name="detail_no_overview">Bu içerik için açıklama bulunamadı.</string>
+    <string name="detail_category">Kategori</string>
     <string name="loading_episodes">Bölümler yükleniyor…</string>
     <string name="no_episodes_available">Bölüm bulunamadı</string>
     <string name="season_format">%1$d. Sezon</string>
@@ -303,6 +306,8 @@
         <item quantity="one">%1$d dakika</item>
         <item quantity="other">%1$d dakika</item>
     </plurals>
+    <string name="duration_hours_minutes">%1$d sa %2$d dk</string>
+    <string name="duration_minutes_only">%1$d dk</string>
     <string name="error_playlist_add">Liste eklenemedi. Bilgileri denetleyip yeniden deneyin.</string>
     <string name="error_playlist_edit">Liste güncellenemedi. Yeniden deneyin.</string>
     <string name="error_playlist_unavailable">Bu liste artık kullanılamıyor.</string>

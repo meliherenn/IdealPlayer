@@ -61,6 +61,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -224,7 +225,13 @@ private fun TvHomeContent(
             state.favoriteSeries.isNotEmpty()
     }
     val initialContentFocusRequester = remember { FocusRequester() }
-    var hasRequestedInitialContentFocus by remember(state.playlist?.id) { mutableStateOf(false) }
+    val contentFocusRequester = remember { FocusRequester() }
+    // Saveable: survives a trip to Detail/Player and back, so re-entry restores the last focused
+    // card instead of re-targeting the hero (which may be scrolled out and not composed).
+    var hasRequestedInitialContentFocus by rememberSaveable(state.playlist?.id) { mutableStateOf(false) }
+    // Plain remember: true once per entry into composition, false after focus was placed, so later
+    // flow updates never pull focus back.
+    var entryFocusPending by remember(state.playlist?.id) { mutableStateOf(true) }
     val initialContentFocusKey = remember(layout, isLoading) {
         if (isLoading) null else resolveInitialTvFocusKey(layout)
     }
@@ -232,12 +239,19 @@ private fun TvHomeContent(
     // The collapsed drawer deliberately does not take entry focus. Give each populated TV
     // home state one stable content target, but never re-request it for later flow updates.
     LaunchedEffect(initialContentFocusKey, state.playlist?.id) {
-        if (initialContentFocusKey != null && !hasRequestedInitialContentFocus) {
+        if (initialContentFocusKey != null && entryFocusPending) {
             repeat(6) {
                 withFrameNanos { }
-                val focused = runCatching { initialContentFocusRequester.requestFocus() }.isSuccess
+                val requester = if (hasRequestedInitialContentFocus) {
+                    // Returning to Home: entering the list lets its focus restorer pick the saved card.
+                    contentFocusRequester
+                } else {
+                    initialContentFocusRequester
+                }
+                val focused = runCatching { requester.requestFocus() }.getOrDefault(false)
                 if (focused) {
                     hasRequestedInitialContentFocus = true
+                    entryFocusPending = false
                     return@LaunchedEffect
                 }
             }
@@ -246,7 +260,9 @@ private fun TvHomeContent(
 
     Box(modifier = Modifier.fillMaxSize().background(IdealPlayerColors.Background)) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize().tvRememberedScrollFocus(),
+            modifier = Modifier.fillMaxSize()
+                .focusRequester(contentFocusRequester)
+                .tvRememberedScrollFocus(),
             contentPadding = PaddingValues(top = 20.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
@@ -1656,7 +1672,8 @@ private fun continueWatchingSubtitle(item: WatchHistoryItem): String {
                 episodeLabel
             }
         }
-        item.title.isNotBlank() && item.title != item.seriesName -> item.title
+        // Movies show their title as the card title already (seriesName is blank); don't repeat it.
+        item.seriesName.isNotBlank() && item.title.isNotBlank() && item.title != item.seriesName -> item.title
         else -> ""
     }
 }

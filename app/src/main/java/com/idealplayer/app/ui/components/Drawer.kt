@@ -617,7 +617,7 @@ private fun TvDrawerPlate(
             text = item.label,
             modifier = Modifier.align(Alignment.CenterStart)
                 .wrapContentWidth(Alignment.Start, unbounded = true)
-                .requiredWidth((dimens.drawerWidth - 20.dp - labelStart).coerceAtLeast(1.dp))
+                .requiredWidth((dimens.drawerWidth - 20.dp - labelStart - 12.dp).coerceAtLeast(1.dp)) // end inset: ellipsize inside the plate border
                 .graphicsLayer { translationX = startDirection * labelStart.toPx(); alpha = labelAlpha.value }
                 .then(if (isExpanded) Modifier else Modifier.clearAndSetSemantics { }),
             style = MaterialTheme.typography.titleMedium,

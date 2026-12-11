@@ -1454,9 +1454,9 @@ fun PlayerScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (episode.duration > 0) {
+                                        if (episode.durationMinutes > 0) {
                                             Text(
-                                                text = "${episode.duration} min",
+                                                text = com.idealplayer.app.ui.components.runtimeLabel(episode.durationMinutes),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = IdealPlayerColors.TextSecondary
                                             )

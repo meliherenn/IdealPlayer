@@ -1166,11 +1166,9 @@ internal fun TvEpisodeCarouselCard(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
-                    if (episode.duration > 0) {
+                    if (episode.durationMinutes > 0) {
                         Text(
-                            text = androidx.compose.ui.res.pluralStringResource(
-                                R.plurals.player_minutes, episode.duration, episode.duration
-                            ),
+                            text = com.idealplayer.app.ui.components.runtimeLabel(episode.durationMinutes),
                             style = MaterialTheme.typography.labelSmall,
                             color = IdealPlayerColors.TextSecondary
                         )
@@ -1189,6 +1187,8 @@ internal fun TvEpisodeCarouselCard(
             if (progressFraction != null) {
                 LinearProgressIndicator(
                     progress = { progressFraction },
+                    drawStopIndicator = {},
+                    gapSize = 0.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(4.dp)

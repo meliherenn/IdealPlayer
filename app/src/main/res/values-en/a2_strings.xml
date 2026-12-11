@@ -56,7 +56,7 @@
     </plurals>
     <string name="a2_no_playlists_title">No playlists yet</string>
     <string name="a2_no_playlists_message">Start by adding an M3U, a file, or an Xtream account. IdealPlayer does not provide channels or playlists.</string>
-    <string name="a2_brand_prefix">IdealPlayer</string>
+    <string name="a2_brand_prefix">Ideal</string>
     <string name="a2_brand_suffix">\u0020Player</string>
     <string name="a2_tv_add_media_sources">Add media sources for TV</string>
     <string name="a2_tv_playlist_center">TV playlist center</string>

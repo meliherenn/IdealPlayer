@@ -26,6 +26,7 @@ object StringUtils {
     private val parenthesizedYearPattern = Regex("\\((19|20)\\d{2}\\)")
     private val bracketedYearPattern = Regex("\\[(19|20)\\d{2}\\]")
     private val anyYearPattern = Regex("(19|20)\\d{2}")
+    private val firstInstallmentSuffixPattern = Regex("\\s+1$")
 
     fun normalizeTitle(title: String): String {
         return Normalizer.normalize(transliterateSpecialLetters(title), Normalizer.Form.NFD)
@@ -140,10 +141,16 @@ object StringUtils {
         val splitParts = titleWithoutYear.split(alternateTitleSeparatorPattern)
         val noiseTokens = setOf("tr", "en", "eng", "vod", "film", "movie", "sinema")
 
-        return buildList {
+        val cleaned = buildList {
             add(cleanTitleForSearch(title))
             splitParts.forEach { part -> add(cleanTitleForSearch(part)) }
         }
+        // Providers number the first film of a series ("Sentetik Yol 1"); TMDB lists it unnumbered.
+        val unnumberedFirstParts = cleaned.mapNotNull { candidate ->
+            candidate.replace(firstInstallmentSuffixPattern, "").takeIf { it != candidate }
+        }
+
+        return (cleaned + unnumberedFirstParts)
             .map(String::trim)
             .filter { candidate ->
                 val normalized = normalizeTitle(candidate)
@@ -272,10 +279,10 @@ object StringUtils {
         }
     }
 
-    fun formatDurationMinutes(minutes: Int): String {
-        val h = minutes / 60
-        val m = minutes % 60
-        return if (h > 0) "${h}h ${m}m" else "${m}m"
+    /** Splits a runtime in minutes into whole hours and remaining minutes; negative input counts as zero. */
+    fun splitHoursMinutes(minutes: Int): Pair<Int, Int> {
+        val safe = minutes.coerceAtLeast(0)
+        return safe / 60 to safe % 60
     }
 
     fun extractYear(text: String?): Int? {

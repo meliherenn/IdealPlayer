@@ -62,6 +62,21 @@ class A2ActionsTest {
     }
 
     @Test
+    fun `focused primary button uses a white ring that stays visible on the red fill`() {
+        val tvFocused = resolveA2ActionBorder(
+            variant = A2ActionVariant.Primary,
+            focused = true,
+            selected = false,
+            isTv = true,
+            focusBorderWidth = TvDimens.focusBorderWidth
+        )
+
+        assertThat(tvFocused.color).isEqualTo(IdealPlayerColors.FocusBorderOnAccent)
+        assertThat(tvFocused.color).isNotEqualTo(IdealPlayerColors.PrimaryAction)
+        assertThat(tvFocused.width).isEqualTo(TvDimens.focusBorderWidth)
+    }
+
+    @Test
     fun `TV selected state preserves 2dp SelectedBorder when unfocused`() {
         val tvSelected = resolveA2ActionBorder(
             variant = A2ActionVariant.Secondary,

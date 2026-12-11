@@ -619,6 +619,8 @@ internal fun TvChannelZapBanner(
                     }
                     LinearProgressIndicator(
                         progress = { currentProgram.progressFraction },
+                        drawStopIndicator = {},
+                        gapSize = 0.dp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(5.dp)

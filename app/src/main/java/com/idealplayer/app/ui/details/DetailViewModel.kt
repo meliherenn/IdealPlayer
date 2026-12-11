@@ -132,7 +132,7 @@ class DetailViewModel @Inject constructor(
     private fun enrichMovieMetadata(movie: Movie) {
         activeContentScope?.launch {
             _state.update { it.copy(isEnrichingMetadata = true) }
-            val metadata = contentRepository.enrichMetadata(movie.name, movie.year, ContentType.MOVIE, movie.tmdbId)
+            val metadata = contentRepository.enrichMovieDetails(movie)
             if (metadata != null) {
                 val identityCorrected = movie.tmdbId > 0 && metadata.tmdbId > 0 &&
                     movie.tmdbId != metadata.tmdbId
@@ -190,7 +190,7 @@ class DetailViewModel @Inject constructor(
     private fun enrichSeriesMetadata(series: Series) {
         activeContentScope?.launch {
             _state.update { it.copy(isEnrichingMetadata = true) }
-            val metadata = contentRepository.enrichMetadata(series.name, series.year, ContentType.SERIES, series.tmdbId)
+            val metadata = contentRepository.enrichSeriesDetails(series)
             if (metadata != null) {
                 val identityCorrected = series.tmdbId > 0 && metadata.tmdbId > 0 &&
                     series.tmdbId != metadata.tmdbId

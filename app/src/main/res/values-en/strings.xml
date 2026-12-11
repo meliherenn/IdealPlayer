@@ -137,6 +137,7 @@
     <string name="app_version">App Version</string>
     <string name="no_results">No results found</string>
     <string name="search_hint">Search movies, series, channels…</string>
+    <string name="live_search_hint">Search channels…</string>
     <string name="all_categories">All Categories</string>
     <string name="refresh">Refresh</string>
     <string name="categories">Categories</string>
@@ -258,6 +259,8 @@
     <string name="category_all">All</string>
     <string name="action_browse_all">Browse All</string>
     <string name="loading_details">Loading details…</string>
+    <string name="detail_no_overview">No description is available for this title.</string>
+    <string name="detail_category">Category</string>
     <string name="loading_episodes">Loading episodes…</string>
     <string name="no_episodes_available">No episodes available</string>
     <string name="season_format">Season %1$d</string>
@@ -303,6 +306,8 @@
         <item quantity="one">%1$d minute</item>
         <item quantity="other">%1$d minutes</item>
     </plurals>
+    <string name="duration_hours_minutes">%1$dh %2$dm</string>
+    <string name="duration_minutes_only">%1$dm</string>
     <string name="error_playlist_add">Could not add the playlist. Check its details and try again.</string>
     <string name="error_playlist_edit">Could not update the playlist. Try again.</string>
     <string name="error_playlist_unavailable">This playlist is no longer available.</string>

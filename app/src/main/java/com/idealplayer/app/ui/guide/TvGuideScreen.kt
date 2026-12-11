@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -55,6 +57,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -63,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
@@ -86,6 +90,7 @@ import com.idealplayer.app.core.model.PlaylistType
 import com.idealplayer.app.data.parser.EpgProgram
 import com.idealplayer.app.ui.components.IdealPlayerDrawer
 import com.idealplayer.app.ui.components.channelMonogram
+import com.idealplayer.app.ui.components.tvRememberedScrollFocus
 import com.idealplayer.app.ui.navigation.PlaybackDestination
 import com.idealplayer.app.ui.navigation.Routes
 import java.time.Instant
@@ -536,6 +541,75 @@ private fun a2GuideFilterChipColors() = FilterChipDefaults.filterChipColors(
     selectedLabelColor = IdealPlayerColors.TextPrimary
 )
 
+/**
+ * Guide header action. Material buttons have almost no visible focus state on TV, so the app
+ * focus ring is drawn while focused (white on the red "now" button, where red would vanish).
+ */
+@Composable
+private fun GuideHeaderButton(
+    onClick: () -> Unit,
+    isTv: Boolean,
+    modifier: Modifier = Modifier,
+    primary: Boolean = false,
+    enabled: Boolean = true,
+    content: @Composable RowScope.() -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val focusBorder = if (focused) {
+        BorderStroke(
+            3.dp,
+            if (primary) IdealPlayerColors.FocusBorderOnAccent else IdealPlayerColors.FocusBorder
+        )
+    } else {
+        null
+    }
+    val sizedModifier = modifier.heightIn(min = if (isTv) 56.dp else 48.dp)
+    if (primary) {
+        Button(
+            onClick = onClick,
+            modifier = sizedModifier,
+            enabled = enabled,
+            border = focusBorder,
+            interactionSource = interactionSource,
+            content = content
+        )
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            modifier = sizedModifier,
+            enabled = enabled,
+            border = focusBorder ?: ButtonDefaults.outlinedButtonBorder(enabled),
+            interactionSource = interactionSource,
+            content = content
+        )
+    }
+}
+
+@Composable
+private fun GuideFilterChip(
+    selected: Boolean,
+    onClick: () -> Unit,
+    isTv: Boolean,
+    label: @Composable () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = label,
+        modifier = Modifier.heightIn(min = if (isTv) 56.dp else 48.dp),
+        colors = a2GuideFilterChipColors(),
+        border = if (focused) {
+            BorderStroke(3.dp, IdealPlayerColors.FocusBorder)
+        } else {
+            FilterChipDefaults.filterChipBorder(enabled = true, selected = selected)
+        },
+        interactionSource = interactionSource
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun GuideContent(
@@ -576,7 +650,13 @@ internal fun GuideContent(
     val zone = remember { ZoneId.systemDefault() }
     val windowEnd = state.windowStart + GUIDE_WINDOW_MS
     val refreshFocusRequester = remember { FocusRequester() }
+    val guideListFocusRequester = remember { FocusRequester() }
     var hasRequestedInitialFocus by remember { mutableStateOf(false) }
+    // Survives Player round trips: on re-entry, restore the last focused guide row instead of
+    // jumping back to the refresh action.
+    var hasFocusedGuideBefore by rememberSaveable { mutableStateOf(false) }
+    var lastFocusedGuideChannelId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val restoreRowFocusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
     CatalogScrollResetEffect(state.selectedGroup) { listState.requestScrollToItem(0) }
 
@@ -595,8 +675,25 @@ internal fun GuideContent(
     LaunchedEffect(isTv, state.isLoading, state.isSyncing) {
         if (isTv && !state.isLoading && !state.isSyncing && !hasRequestedInitialFocus) {
             withFrameNanos { }
-            runCatching { refreshFocusRequester.requestFocus() }
+            var restored = false
+            if (hasFocusedGuideBefore && state.rows.isNotEmpty()) {
+                val targetId = lastFocusedGuideChannelId
+                val rowIndex = targetId?.let { id -> state.rows.indexOfFirst { it.channel.id == id } } ?: -1
+                if (rowIndex >= 0) {
+                    if (listState.layoutInfo.visibleItemsInfo.none { it.key == targetId }) {
+                        // Item 0 is the sticky time header.
+                        listState.scrollToItem(rowIndex + 1)
+                        withFrameNanos { }
+                    }
+                    restored = runCatching { restoreRowFocusRequester.requestFocus() }.getOrDefault(false)
+                }
+                if (!restored) {
+                    restored = runCatching { guideListFocusRequester.requestFocus() }.getOrDefault(false)
+                }
+            }
+            if (!restored) runCatching { refreshFocusRequester.requestFocus() }
             hasRequestedInitialFocus = true
+            hasFocusedGuideBefore = true
         }
     }
 
@@ -623,11 +720,11 @@ internal fun GuideContent(
                     color = IdealPlayerColors.TextSecondary
                 )
             }
-            OutlinedButton(
+            GuideHeaderButton(
                 onClick = onRefresh,
+                isTv = isTv,
                 enabled = !state.isSyncing,
                 modifier = Modifier
-                    .heightIn(min = if (isTv) 56.dp else 48.dp)
                     .testTag("guide-refresh")
                     .then(if (isTv) Modifier.focusRequester(refreshFocusRequester) else Modifier)
             ) {
@@ -641,40 +738,27 @@ internal fun GuideContent(
             contentPadding = PaddingValues(end = 16.dp)
         ) {
             item {
-                OutlinedButton(
-                    onClick = { onShiftWindow(-GUIDE_DAY_MS) },
-                    modifier = Modifier.heightIn(min = if (isTv) 56.dp else 48.dp)
-                ) {
+                GuideHeaderButton(onClick = { onShiftWindow(-GUIDE_DAY_MS) }, isTv = isTv) {
                     Text(stringResource(R.string.guide_previous_day))
                 }
             }
             item {
-                OutlinedButton(
-                    onClick = { onShiftWindow(-GUIDE_SHIFT_MS) },
-                    modifier = Modifier.heightIn(min = if (isTv) 56.dp else 48.dp)
-                ) {
+                GuideHeaderButton(onClick = { onShiftWindow(-GUIDE_SHIFT_MS) }, isTv = isTv) {
                     Text(stringResource(R.string.guide_previous_two_hours))
                 }
             }
             item {
-                Button(
-                    onClick = onNow,
-                    modifier = Modifier.heightIn(min = if (isTv) 56.dp else 48.dp)
-                ) { Text(stringResource(R.string.guide_now)) }
+                GuideHeaderButton(onClick = onNow, isTv = isTv, primary = true) {
+                    Text(stringResource(R.string.guide_now))
+                }
             }
             item {
-                OutlinedButton(
-                    onClick = { onShiftWindow(GUIDE_SHIFT_MS) },
-                    modifier = Modifier.heightIn(min = if (isTv) 56.dp else 48.dp)
-                ) {
+                GuideHeaderButton(onClick = { onShiftWindow(GUIDE_SHIFT_MS) }, isTv = isTv) {
                     Text(stringResource(R.string.guide_next_two_hours))
                 }
             }
             item {
-                OutlinedButton(
-                    onClick = { onShiftWindow(GUIDE_DAY_MS) },
-                    modifier = Modifier.heightIn(min = if (isTv) 56.dp else 48.dp)
-                ) {
+                GuideHeaderButton(onClick = { onShiftWindow(GUIDE_DAY_MS) }, isTv = isTv) {
                     Text(stringResource(R.string.guide_next_day))
                 }
             }
@@ -686,21 +770,19 @@ internal fun GuideContent(
             contentPadding = PaddingValues(end = 16.dp)
         ) {
             item {
-                FilterChip(
+                GuideFilterChip(
                     selected = state.selectedGroup == null,
                     onClick = { onSelectGroup(null) },
-                    label = { Text(stringResource(R.string.category_all)) },
-                    modifier = Modifier.heightIn(min = if (isTv) 56.dp else 48.dp),
-                    colors = a2GuideFilterChipColors()
+                    isTv = isTv,
+                    label = { Text(stringResource(R.string.category_all)) }
                 )
             }
             items(state.groups, key = { group -> group }) { group ->
-                FilterChip(
+                GuideFilterChip(
                     selected = state.selectedGroup == group,
                     onClick = { onSelectGroup(group) },
-                    label = { Text(group, maxLines = 1) },
-                    modifier = Modifier.heightIn(min = if (isTv) 56.dp else 48.dp),
-                    colors = a2GuideFilterChipColors()
+                    isTv = isTv,
+                    label = { Text(group, maxLines = 1) }
                 )
             }
         }
@@ -730,7 +812,14 @@ internal fun GuideContent(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .testTag("guide-list"),
+                .testTag("guide-list")
+                .then(
+                    if (isTv) {
+                        Modifier.focusRequester(guideListFocusRequester).tvRememberedScrollFocus()
+                    } else {
+                        Modifier
+                    }
+                ),
             state = listState,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -765,7 +854,16 @@ internal fun GuideContent(
 
             items(state.rows, key = { row -> row.channel.id }) { row ->
                 val rowNowMs = System.currentTimeMillis()
-                Row(modifier = Modifier.height(rowHeight)) {
+                Row(modifier = Modifier.height(rowHeight)
+                    .onFocusChanged { if (it.hasFocus) lastFocusedGuideChannelId = row.channel.id }
+                    .then(
+                        if (isTv && row.channel.id == lastFocusedGuideChannelId) {
+                            Modifier.focusRequester(restoreRowFocusRequester)
+                        } else {
+                            Modifier
+                        }
+                    )
+                ) {
                     GuideChannelCell(
                         channel = row.channel,
                         width = channelWidth,
@@ -949,7 +1047,9 @@ private fun GuideProgramCell(
     val color by animateColorAsState(
         targetValue = when {
         showFocus -> IdealPlayerColors.SurfaceFocus
-        isCurrent -> IdealPlayerColors.SurfaceFocus
+        // Airing now is marked by the red "now" label and progress bar; keep fill and border neutral
+        // so the red focus treatment stays unique to the D-pad focus.
+        isCurrent -> IdealPlayerColors.SurfaceElevated
         isPast -> IdealPlayerColors.SurfaceVariant.copy(alpha = 0.55f)
         else -> IdealPlayerColors.SurfaceVariant
         },
@@ -979,7 +1079,7 @@ private fun GuideProgramCell(
             }
             .border(
                 if (showFocus) 4.dp else 1.dp,
-                if (showFocus || isCurrent) IdealPlayerColors.FocusBorder else IdealPlayerColors.CardBorder,
+                if (showFocus) IdealPlayerColors.FocusBorder else IdealPlayerColors.CardBorder,
                 A2Shape.medium
             )
             .clickable(
@@ -1012,6 +1112,8 @@ private fun GuideProgramCell(
                 Spacer(Modifier.height(8.dp))
                 LinearProgressIndicator(
                     progress = { program.progressFraction },
+                    drawStopIndicator = {},
+                    gapSize = 0.dp,
                     modifier = Modifier.fillMaxWidth().height(if (isTv) 5.dp else 3.dp).clip(A2Shape.full),
                     color = IdealPlayerColors.Primary,
                     trackColor = IdealPlayerColors.CardBorder
@@ -1021,7 +1123,9 @@ private fun GuideProgramCell(
                 Text(
                     text = stringResource(R.string.guide_catchup),
                     color = IdealPlayerColors.TextTertiary,
-                    style = MaterialTheme.typography.labelSmall
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

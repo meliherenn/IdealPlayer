@@ -117,7 +117,10 @@ data class Movie(
     val addedAt: Long = 0,
     val sourceOrder: Int = 0,
     val playbackAvailable: Boolean = streamUrl.isNotBlank()
-)
+) {
+    /** Runtime rounded to whole minutes for display. */
+    val durationMinutes: Int get() = (duration.coerceAtLeast(0) + 30) / 60
+}
 
 data class Series(
     val id: Long = 0,
@@ -164,6 +167,7 @@ data class Episode(
     val plot: String = "",
     val posterUrl: String = "",
     val streamUrl: String,
+    /** Provider runtime in seconds (Xtream `duration_secs`). */
     val duration: Int = 0,
     val rating: Double = 0.0,
     val containerExtension: String = "",
@@ -172,7 +176,10 @@ data class Episode(
     val lastWatched: Long = 0,
     val totalDuration: Long = 0,
     val playbackAvailable: Boolean = streamUrl.isNotBlank()
-)
+) {
+    /** Provider runtime rounded to whole minutes for display. */
+    val durationMinutes: Int get() = (duration.coerceAtLeast(0) + 30) / 60
+}
 
 data class Category(
     val id: Long = 0,

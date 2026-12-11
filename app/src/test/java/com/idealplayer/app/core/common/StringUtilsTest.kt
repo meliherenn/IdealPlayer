@@ -37,9 +37,10 @@ class StringUtilsTest {
     }
 
     @Test
-    fun `formatDurationMinutes formats correctly`() {
-        assertThat(StringUtils.formatDurationMinutes(90)).isEqualTo("1h 30m")
-        assertThat(StringUtils.formatDurationMinutes(45)).isEqualTo("45m")
+    fun `splitHoursMinutes splits runtime`() {
+        assertThat(StringUtils.splitHoursMinutes(90)).isEqualTo(1 to 30)
+        assertThat(StringUtils.splitHoursMinutes(45)).isEqualTo(0 to 45)
+        assertThat(StringUtils.splitHoursMinutes(-5)).isEqualTo(0 to 0)
     }
 
     @Test
@@ -81,5 +82,14 @@ class StringUtilsTest {
             "Sentetik Yol",
             "Synthetic Road"
         ).inOrder()
+    }
+
+    @Test
+    fun `metadata variants also try a numbered first installment without its number`() {
+        assertThat(StringUtils.metadataSearchTitleVariants("Sentetik Yol 1 (2017)"))
+            .containsExactly("Sentetik Yol 1", "Sentetik Yol")
+            .inOrder()
+        assertThat(StringUtils.metadataSearchTitleVariants("Sentetik Yol 2 (2017)"))
+            .containsExactly("Sentetik Yol 2")
     }
 }

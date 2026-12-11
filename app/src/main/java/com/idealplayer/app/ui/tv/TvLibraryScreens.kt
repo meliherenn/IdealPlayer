@@ -816,7 +816,8 @@ private fun continueWatchingSubtitle(item: WatchHistoryItem): String {
             }
         }
 
-        item.title.isNotBlank() -> item.title
+        // Movies show their title as the card title already (seriesName is blank); don't repeat it.
+        item.seriesName.isNotBlank() && item.title.isNotBlank() && item.title != item.seriesName -> item.title
         else -> ""
     }
 }

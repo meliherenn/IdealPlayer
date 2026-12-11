@@ -841,6 +841,64 @@ class ContentRepository @Inject constructor(
         }
     }
 
+    /** Detail-page metadata: TMDB first, then the provider's own VOD info (see [resolveDetailMetadata]). */
+    suspend fun enrichMovieDetails(movie: Movie): MetadataResult? = withContext(Dispatchers.IO) {
+        resolveDetailMetadata(
+            knownTmdbId = movie.tmdbId,
+            lookupTmdb = { tmdbId -> enrichMetadata(movie.name, movie.year, ContentType.MOVIE, tmdbId) },
+            loadProvider = {
+                val playlist = xtreamPlaylistFor(movie.playlistId)
+                if (playlist == null || movie.streamId <= 0) {
+                    null
+                } else {
+                    xtreamClient.loadVodMetadata(
+                        serverUrl = playlist.serverUrl,
+                        username = playlist.username,
+                        password = playlist.password,
+                        vodId = movie.streamId
+                    ).let { info -> (info?.toMetadataResult()).also { logProviderDetailFallback(it) } }
+                }
+            }
+        )
+    }
+
+    /** Detail-page metadata: TMDB first, then the provider's own series info. */
+    suspend fun enrichSeriesDetails(series: Series): MetadataResult? = withContext(Dispatchers.IO) {
+        resolveDetailMetadata(
+            knownTmdbId = series.tmdbId,
+            lookupTmdb = { tmdbId -> enrichMetadata(series.name, series.year, ContentType.SERIES, tmdbId) },
+            loadProvider = {
+                val playlist = xtreamPlaylistFor(series.playlistId)
+                if (playlist == null || series.seriesId <= 0) {
+                    null
+                } else {
+                    xtreamClient.loadSeriesMetadata(
+                        serverUrl = playlist.serverUrl,
+                        username = playlist.username,
+                        password = playlist.password,
+                        seriesId = series.seriesId
+                    ).let { info -> (info?.toMetadataResult()).also { logProviderDetailFallback(it) } }
+                }
+            }
+        )
+    }
+
+    private fun logProviderDetailFallback(result: MetadataResult?) {
+        Timber.d(
+            "Provider detail fallback: found=%b plot=%b genre=%b cast=%b poster=%b tmdbId=%b",
+            result != null,
+            result?.overview?.isNotBlank() == true,
+            result?.genre?.isNotBlank() == true,
+            result?.cast?.isNotBlank() == true,
+            result?.posterUrl?.isNotBlank() == true,
+            (result?.tmdbId ?: 0) > 0
+        )
+    }
+
+    private suspend fun xtreamPlaylistFor(playlistId: Long): Playlist? =
+        playlistDao.getById(playlistId)?.toModel(secretCodec)
+            ?.takeIf { it.type == PlaylistType.XTREAM_CODES }
+
     suspend fun getCachedMetadata(title: String, year: Int, contentType: ContentType): MetadataResult? {
         return withContext(Dispatchers.IO) {
             try {

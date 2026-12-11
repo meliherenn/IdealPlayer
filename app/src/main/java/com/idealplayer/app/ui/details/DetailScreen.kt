@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -153,6 +154,8 @@ internal fun TvDetailContent(
     val genre = movie?.genre ?: series?.genre ?: ""
     val cast = movie?.cast ?: series?.cast ?: ""
     val director = movie?.director ?: series?.director ?: ""
+    // Without a genre the provider category is the only hint of what the title is.
+    val categoryName = (movie?.categoryName ?: series?.categoryName).orEmpty().takeIf { genre.isBlank() }.orEmpty()
     val heroArtworkUrl = backdropUrl.takeIf(::isUsableArtworkUrl) ?: posterUrl
     val onArtworkError: () -> Unit = { movie?.id?.let(onRepairMovieArtwork) }
     val scrollState = rememberScrollState()
@@ -239,22 +242,31 @@ internal fun TvDetailContent(
                             lineHeight = 24.sp,
                             modifier = Modifier.widthIn(max = 640.dp)
                         )
-                    } else if (state.isEnrichingMetadata) {
+                    } else if (!state.isEnrichingMetadata) {
+                        // Neither TMDB nor the provider had a description; say so instead of a blank gap.
                         Spacer(modifier = Modifier.height(16.dp))
                         Text(
-                            text = stringResource(R.string.loading_details),
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = stringResource(R.string.detail_no_overview),
+                            style = MaterialTheme.typography.bodyLarge,
                             color = IdealPlayerColors.TextTertiary
                         )
                     }
+                    // The indicator carries the "loading details" label; a second plain copy duplicated it.
                     MetadataLoadingIndicator(state.isEnrichingMetadata)
                     Spacer(modifier = Modifier.height(22.dp))
                     DetailActionButtons(state, onToggleFavorite, onPlay, isTv = true)
                     // With TMDB cast photos the cast strip below replaces the plain name list.
                     val showCastText = cast.isNotBlank() && state.castMembers.isEmpty()
-                    if (showCastText || director.isNotBlank()) {
+                    if (showCastText || director.isNotBlank() || categoryName.isNotBlank()) {
                         Spacer(modifier = Modifier.height(20.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                            if (categoryName.isNotBlank()) {
+                                TvDetailCredit(
+                                    label = stringResource(R.string.detail_category),
+                                    value = categoryName,
+                                    modifier = Modifier.widthIn(max = 260.dp)
+                                )
+                            }
                             if (director.isNotBlank()) {
                                 TvDetailCredit(
                                     label = stringResource(R.string.director),
@@ -622,7 +634,7 @@ private fun TvDetailMetaRow(
         }
         if (year > 0) TvDetailPill(text = year.toString())
         if (runtimeMinutes > 0) {
-            TvDetailPill(text = com.idealplayer.app.core.common.StringUtils.formatDurationMinutes(runtimeMinutes))
+            TvDetailPill(text = com.idealplayer.app.ui.components.runtimeLabel(runtimeMinutes))
         }
         if (seasonCount > 1) {
             TvDetailPill(text = pluralStringResource(R.plurals.detail_season_count, seasonCount, seasonCount))
@@ -674,7 +686,8 @@ private fun TvDetailPill(
 private fun TvDetailCredit(label: String, value: String, modifier: Modifier = Modifier) {
     Column(modifier = modifier) {
         Text(
-            text = label.uppercase(),
+            // Locale-aware so Turkish "Kategori" becomes "KATEGORİ", not "KATEGORI".
+            text = label.uppercase(LocalConfiguration.current.locales[0]),
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
             color = IdealPlayerColors.TextTertiary,
             letterSpacing = 1.5.sp
@@ -1123,7 +1136,7 @@ private fun DetailMetaRow(year: Int, rating: Double, genre: String, runtime: Int
         if (runtime > 0) {
             Surface(shape = RoundedCornerShape(6.dp), color = IdealPlayerColors.SurfaceVariant) {
                 Text(
-                    com.idealplayer.app.core.common.StringUtils.formatDurationMinutes(runtime),
+                    com.idealplayer.app.ui.components.runtimeLabel(runtime),
                     style = MaterialTheme.typography.labelMedium, 
                     color = IdealPlayerColors.TextSecondary,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -1427,8 +1440,8 @@ private fun EpisodeRow(
                 Text(episode.plot, style = MaterialTheme.typography.bodySmall, color = IdealPlayerColors.TextTertiary,
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
-            if (episode.duration > 0) {
-                Text(com.idealplayer.app.core.common.StringUtils.formatDurationMinutes(episode.duration),
+            if (episode.durationMinutes > 0) {
+                Text(com.idealplayer.app.ui.components.runtimeLabel(episode.durationMinutes),
                     style = MaterialTheme.typography.labelSmall, color = IdealPlayerColors.TextTertiary)
             }
         }
@@ -1545,15 +1558,15 @@ private fun TvEpisodeRow(
                 }
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (episode.duration > 0) {
+                    if (episode.durationMinutes > 0) {
                         Text(
-                            text = com.idealplayer.app.core.common.StringUtils.formatDurationMinutes(episode.duration),
+                            text = com.idealplayer.app.ui.components.runtimeLabel(episode.durationMinutes),
                             style = MaterialTheme.typography.labelMedium,
                             color = focusState.secondaryContentColor
                         )
                     }
                     if (episode.lastPosition > 0) {
-                        if (episode.duration > 0) Spacer(modifier = Modifier.width(10.dp))
+                        if (episode.durationMinutes > 0) Spacer(modifier = Modifier.width(10.dp))
                         Text(
                             text = stringResource(R.string.action_resume),
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
