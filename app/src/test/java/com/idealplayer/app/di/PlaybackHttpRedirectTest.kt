@@ -67,6 +67,37 @@ class PlaybackHttpRedirectTest {
         assertThat(jar.loadForRequest("https://example.test/live/segment".toHttpUrl())).hasSize(1)
     }
 
+    @Test fun `live profile applies 8s connect and 10s read timeout while VOD keeps base timeouts`() {
+        val baseClient = OkHttpClient.Builder()
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+
+        val liveTimeouts = com.idealplayer.app.core.player.resolvePlaybackHttpTimeouts(
+            com.idealplayer.app.core.player.PlaybackProfile.LIVE
+        )
+        val liveClient = buildPlaybackOkHttpClient(
+            baseClient = baseClient,
+            cookieJar = SessionCookieJar(),
+            connectTimeoutMs = liveTimeouts.connectTimeoutMs,
+            readTimeoutMs = liveTimeouts.readTimeoutMs
+        )
+        assertThat(liveClient.connectTimeoutMillis).isEqualTo(8_000)
+        assertThat(liveClient.readTimeoutMillis).isEqualTo(10_000)
+
+        val vodTimeouts = com.idealplayer.app.core.player.resolvePlaybackHttpTimeouts(
+            com.idealplayer.app.core.player.PlaybackProfile.VOD
+        )
+        val vodClient = buildPlaybackOkHttpClient(
+            baseClient = baseClient,
+            cookieJar = SessionCookieJar(),
+            connectTimeoutMs = vodTimeouts.connectTimeoutMs,
+            readTimeoutMs = vodTimeouts.readTimeoutMs
+        )
+        assertThat(vodClient.connectTimeoutMillis).isEqualTo(15_000)
+        assertThat(vodClient.readTimeoutMillis).isEqualTo(30_000)
+    }
+
     private class Server(val respond: (String, Map<String, String>, Int) -> Pair<String, List<String>>) : Closeable {
         private val socket = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
         val requests = Collections.synchronizedList(mutableListOf<Map<String, String>>())

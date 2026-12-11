@@ -166,10 +166,127 @@ class PlayerManagerTest {
     }
 
     @Test
+    fun `automatic fallback is blocked for HTTP status and network transport failures`() {
+        val blockedHttpStatuses = listOf(401, 403, 404, 406, 410, 429, 500, 502, 503)
+        blockedHttpStatuses.forEach { status ->
+            val state = PlayerState(
+                playbackState = PlaybackState.ERROR,
+                httpStatus = status,
+                errorMessage = "HTTP $status",
+                isPlaybackConfirmed = false
+            )
+            assertThat(
+                shouldAttemptAutomaticFallback(
+                    enabled = true,
+                    activeEngineType = PlayerEngineType.EXOPLAYER,
+                    state = state,
+                    hasPreviouslyConfirmed = false,
+                    alreadyAttempted = false,
+                    hasPlaybackRequest = true
+                )
+            ).isFalse()
+        }
+
+        val blockedFailures = listOf(
+            PlaybackFailure.Network,
+            PlaybackFailure.Timeout,
+            PlaybackFailure.Authorization,
+            PlaybackFailure.NotFound,
+            PlaybackFailure.ConnectionLimit,
+            PlaybackFailure.ServerError
+        )
+        blockedFailures.forEach { failure ->
+            assertThat(failure.allowsEngineFallback()).isFalse()
+            val state = PlayerState(
+                playbackState = PlaybackState.ERROR,
+                failure = failure,
+                isPlaybackConfirmed = false
+            )
+            assertThat(
+                shouldAttemptAutomaticFallback(
+                    enabled = true,
+                    activeEngineType = PlayerEngineType.EXOPLAYER,
+                    state = state,
+                    hasPreviouslyConfirmed = false,
+                    alreadyAttempted = false,
+                    hasPlaybackRequest = true
+                )
+            ).isFalse()
+        }
+    }
+
+    @Test
+    fun `automatic fallback is allowed for codec format parse surface and renderer failures`() {
+        val allowedFailures = listOf(
+            PlaybackFailure.Decoder,
+            PlaybackFailure.UnsupportedFormat,
+            PlaybackFailure.UnsupportedSource,
+            PlaybackFailure.SurfaceLost,
+            PlaybackFailure.Unknown
+        )
+        allowedFailures.forEach { failure ->
+            assertThat(failure.allowsEngineFallback()).isTrue()
+            val state = PlayerState(
+                playbackState = PlaybackState.ERROR,
+                failure = failure,
+                isPlaybackConfirmed = false
+            )
+            assertThat(
+                shouldAttemptAutomaticFallback(
+                    enabled = true,
+                    activeEngineType = PlayerEngineType.EXOPLAYER,
+                    state = state,
+                    hasPreviouslyConfirmed = false,
+                    alreadyAttempted = false,
+                    hasPlaybackRequest = true
+                )
+            ).isTrue()
+        }
+    }
+
+    @Test
     fun `playback errors are reduced to privacy safe categories`() {
         assertThat(classifyPlaybackError("HTTP 403 for a private URL")).isEqualTo("authorization")
         assertThat(classifyPlaybackError("Decoder failed for video HEVC")).isEqualTo("decoder")
         assertThat(classifyPlaybackError(null)).isEqualTo("unknown")
+    }
+
+    @Test
+    fun `only codec format and unsupported source fallbacks persist VLC channel profile`() {
+        listOf(
+            PlaybackFailure.Decoder,
+            PlaybackFailure.UnsupportedFormat,
+            PlaybackFailure.UnsupportedSource
+        ).forEach { failure ->
+            assertThat(failure.shouldPersistVlcProfile()).isTrue()
+            assertThat(
+                shouldPersistPlaybackEngineProfile(
+                    automaticFallbackUsed = true,
+                    activeEngineType = PlayerEngineType.VLC,
+                    fallbackFailure = failure
+                )
+            ).isTrue()
+        }
+
+        listOf(
+            PlaybackFailure.Network,
+            PlaybackFailure.Timeout,
+            PlaybackFailure.Authorization,
+            PlaybackFailure.NotFound,
+            PlaybackFailure.ConnectionLimit,
+            PlaybackFailure.ServerError,
+            PlaybackFailure.SurfaceLost,
+            PlaybackFailure.Unknown
+        ).forEach { failure ->
+            assertThat(failure.shouldPersistVlcProfile()).isFalse()
+            assertThat(
+                shouldPersistPlaybackEngineProfile(
+                    automaticFallbackUsed = true,
+                    activeEngineType = PlayerEngineType.VLC,
+                    fallbackFailure = failure
+                )
+            ).isFalse()
+        }
     }
 
     @Test

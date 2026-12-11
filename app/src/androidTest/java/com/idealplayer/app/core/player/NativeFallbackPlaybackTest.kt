@@ -58,11 +58,12 @@ class NativeFallbackPlaybackTest {
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             if (injectFailure.get()) {
                 failedRequests.incrementAndGet()
-                // Immediate non-retryable HTTP error. VLC has its own transport and receives
-                // the valid synthetic fixture at the very same URL.
+                // Malformed container payload so Media3 fails with a container/parse error
+                // (eligible for automatic VLC fallback, unlike HTTP 4xx transport rejections).
+                // VLC uses its own transport and receives the valid synthetic fixture at the same URL.
                 Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
-                    .code(403).message("Synthetic Media3 transport rejection")
-                    .body("synthetic".toResponseBody("text/plain".toMediaType())).build()
+                    .code(200).message("OK")
+                    .body("not-a-valid-matroska-container".toResponseBody("video/x-matroska".toMediaType())).build()
             } else {
                 chain.proceed(chain.request())
             }

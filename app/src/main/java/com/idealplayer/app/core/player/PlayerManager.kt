@@ -64,6 +64,8 @@ class PlayerManager @Inject constructor(
     private var lastPlaybackRequest: PlaybackRequest? = null
     private var currentPlaybackProfileKey: String? = null
     private var automaticFallbackAttempted = false
+    private var lastFallbackFailure: PlaybackFailure? = null
+    private var usedRememberedEngineProfile = false
     private var profilePersistedForRequest = false
     private var hasConfirmedCurrentRequest = false
     private val playbackRequestSequence = AtomicLong(0L)
@@ -277,6 +279,7 @@ class PlayerManager @Inject constructor(
                 ) {
                     automaticFallbackAttempted = true
                     val failure = classifyPlaybackFailure(engineState.errorMessage, engineState)
+                    lastFallbackFailure = failure
                     val errorCategory = failure.category
                     _recoveryState.value = PlaybackRecoveryState(
                         isRecovering = true,
@@ -332,28 +335,47 @@ class PlayerManager @Inject constructor(
                 if (engineState.isPlaybackConfirmed) {
                     val currentType = activeEngineTypeFor(engine)
                     val profileKey = currentPlaybackProfileKey
+                    val fallbackFailure = lastFallbackFailure
                     if (
-                        _recoveryState.value.automaticFallbackUsed &&
-                        currentType == PlayerEngineType.VLC &&
+                        shouldPersistPlaybackEngineProfile(
+                            automaticFallbackUsed = _recoveryState.value.automaticFallbackUsed,
+                            activeEngineType = currentType,
+                            fallbackFailure = fallbackFailure
+                        ) &&
                         profileKey != null &&
                         !profilePersistedForRequest
                     ) {
                         profilePersistedForRequest = true
                         managerScope.launch(Dispatchers.IO) {
-                            settingsDataStore.updatePlaybackEngineProfile(profileKey, PlayerEngineType.VLC.name)
+                            settingsDataStore.updatePlaybackEngineProfile(
+                                profileKey = profileKey,
+                                engine = PlayerEngineType.VLC.name,
+                                reason = fallbackFailure?.category
+                            )
                         }
                     }
                     if (_recoveryState.value.isRecovering) {
                         _recoveryState.value = _recoveryState.value.copy(isRecovering = false)
                     }
-                } else if (
-                    engineState.playbackState == PlaybackState.ERROR &&
-                    _recoveryState.value.isRecovering
-                ) {
-                    _recoveryState.value = _recoveryState.value.copy(
-                        isRecovering = false,
-                        lastErrorCategory = classifyPlaybackFailure(engineState.errorMessage, engineState).category
-                    )
+                } else if (engineState.playbackState == PlaybackState.ERROR) {
+                    if (_recoveryState.value.isRecovering) {
+                        _recoveryState.value = _recoveryState.value.copy(
+                            isRecovering = false,
+                            lastErrorCategory = classifyPlaybackFailure(engineState.errorMessage, engineState).category
+                        )
+                    }
+                    val profileKey = currentPlaybackProfileKey
+                    if (
+                        usedRememberedEngineProfile &&
+                        !hasConfirmedCurrentRequest &&
+                        activeEngineTypeFor(engine) == PlayerEngineType.VLC &&
+                        profileKey != null
+                    ) {
+                        usedRememberedEngineProfile = false
+                        managerScope.launch(Dispatchers.IO) {
+                            settingsDataStore.removePlaybackEngineProfile(profileKey)
+                        }
+                    }
                 }
                 updateDiagnostics(engine.engineName)
             }
@@ -406,7 +428,22 @@ class PlayerManager @Inject constructor(
      * Guarantees old engine is released before the new one is instantiated.
      */
     suspend fun switchEngine(targetType: PlayerEngineType) {
+        if (targetType == PlayerEngineType.EXOPLAYER) {
+            currentPlaybackProfileKey?.let { profileKey ->
+                usedRememberedEngineProfile = false
+                withContext(Dispatchers.IO) {
+                    settingsDataStore.removePlaybackEngineProfile(profileKey)
+                }
+            }
+        }
         switchEngineInternal(targetType, replayRequest = true, expectedRequestId = playbackRequestSequence.get())
+    }
+
+    suspend fun clearRememberedEngineProfiles() {
+        usedRememberedEngineProfile = false
+        withContext(Dispatchers.IO) {
+            settingsDataStore.clearPlaybackEngineProfiles()
+        }
     }
 
     private suspend fun switchEngineInternal(
@@ -434,6 +471,8 @@ class PlayerManager @Inject constructor(
                 lastPlaybackRequest = null
                 currentPlaybackProfileKey = null
                 automaticFallbackAttempted = false
+                lastFallbackFailure = null
+                usedRememberedEngineProfile = false
                 profilePersistedForRequest = false
                 hasConfirmedCurrentRequest = false
             }
@@ -619,6 +658,8 @@ class PlayerManager @Inject constructor(
 
                 currentPlaybackProfileKey = profileKey
                 automaticFallbackAttempted = false
+                lastFallbackFailure = null
+                usedRememberedEngineProfile = rememberedEngine == PlayerEngineType.VLC
                 profilePersistedForRequest = false
                 hasConfirmedCurrentRequest = false
                 _recoveryState.value = PlaybackRecoveryState()
@@ -841,6 +882,8 @@ class PlayerManager @Inject constructor(
                         lastPlaybackRequest = null
                         currentPlaybackProfileKey = null
                         automaticFallbackAttempted = false
+                        lastFallbackFailure = null
+                        usedRememberedEngineProfile = false
                         profilePersistedForRequest = false
                         hasConfirmedCurrentRequest = false
 
@@ -1043,6 +1086,44 @@ internal fun shouldPreparePlaybackEngine(
     engineSwitchAttempted: Boolean
 ): Boolean = !engineSwitchAttempted && activeEngineType != preferredEngineType
 
+internal fun PlaybackFailure.allowsEngineFallback(): Boolean = when (this) {
+    PlaybackFailure.Decoder,
+    PlaybackFailure.UnsupportedFormat,
+    PlaybackFailure.UnsupportedSource,
+    PlaybackFailure.SurfaceLost,
+    PlaybackFailure.Unknown -> true
+
+    PlaybackFailure.Network,
+    PlaybackFailure.Timeout,
+    PlaybackFailure.Authorization,
+    PlaybackFailure.NotFound,
+    PlaybackFailure.ConnectionLimit,
+    PlaybackFailure.ServerError -> false
+}
+
+internal fun PlaybackFailure.shouldPersistVlcProfile(): Boolean = when (this) {
+    PlaybackFailure.Decoder,
+    PlaybackFailure.UnsupportedFormat,
+    PlaybackFailure.UnsupportedSource -> true
+
+    PlaybackFailure.Network,
+    PlaybackFailure.Timeout,
+    PlaybackFailure.Authorization,
+    PlaybackFailure.NotFound,
+    PlaybackFailure.ConnectionLimit,
+    PlaybackFailure.ServerError,
+    PlaybackFailure.SurfaceLost,
+    PlaybackFailure.Unknown -> false
+}
+
+internal fun shouldPersistPlaybackEngineProfile(
+    automaticFallbackUsed: Boolean,
+    activeEngineType: PlayerEngineType?,
+    fallbackFailure: PlaybackFailure?
+): Boolean = automaticFallbackUsed &&
+    activeEngineType == PlayerEngineType.VLC &&
+    fallbackFailure?.shouldPersistVlcProfile() == true
+
 internal fun shouldAttemptAutomaticFallback(
     enabled: Boolean,
     activeEngineType: PlayerEngineType?,
@@ -1056,7 +1137,8 @@ internal fun shouldAttemptAutomaticFallback(
     !state.isPlaybackConfirmed &&
     !hasPreviouslyConfirmed &&
     !alreadyAttempted &&
-    hasPlaybackRequest
+    hasPlaybackRequest &&
+    classifyPlaybackFailure(state.errorMessage, state).allowsEngineFallback()
 
 internal fun classifyPlaybackError(message: String?): String {
     return classifyPlaybackFailure(message).category

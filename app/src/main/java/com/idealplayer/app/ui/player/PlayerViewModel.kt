@@ -47,6 +47,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -55,6 +56,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
@@ -109,6 +111,12 @@ private data class AutoPlayNextSnapshot(
     val playbackState: PlaybackState,
     val currentPosition: Long,
     val duration: Long
+)
+
+private data class LiveBufferingWatchSnapshot(
+    val requestId: Long,
+    val isBuffering: Boolean,
+    val bufferBucket: Long
 )
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -175,9 +183,11 @@ class PlayerViewModel @Inject constructor(
     private var liveHistoryDwellJob: Job? = null
     private var contentPlaybackJob: Job? = null
     private var httpRetryJob: Job? = null
+    private var liveReconnectJob: Job? = null
     private var destinationResolutionJob: Job? = null
     private var destinationResolutionSequence = 0L
     private val playbackOperationMutex = Mutex()
+    private val liveReconnectBudget = LiveReconnectBudget()
     private var liveNavigationAnchorChannelId: Long? = null
     private var liveNavigationChannels: List<Channel> = emptyList()
     private var liveEpgAutoDiscoveryPlaylistId: Long? = null
@@ -237,6 +247,7 @@ class PlayerViewModel @Inject constructor(
                         livePlaybackJob?.cancelAndJoin()
                         contentPlaybackJob?.cancelAndJoin()
                         httpRetryJob?.cancelAndJoin()
+                        liveReconnectJob?.cancelAndJoin()
                         blockContentAccess()
                     } else if (!accessDenied && policyChanged) {
                         // Drop cached browser/neighbour data on policy changes as well.
@@ -294,6 +305,56 @@ class PlayerViewModel @Inject constructor(
                 .distinctUntilChanged()
                 .collect { recovery ->
                     if (accessDenied || !playbackAllowed || exitRequested || !playerManager.isOwner(playbackOwner) || recovery.requestId != contentRequestId) return@collect
+                    if (recovery.playbackState == PlaybackState.ENDED) {
+                        val isLiveStream = currentContentType.equals(ContentType.LIVE.name, ignoreCase = true)
+                        val canConsumeBudget = isLiveStream &&
+                            currentCatchup == null &&
+                            hasConfirmedCurrentContent &&
+                            settings.value.liveReconnectOnFailure &&
+                            !retryManager.state.value.isRetrying &&
+                            !isManagedLivePlaybackRunning()
+                        val endedAction = resolveLiveEndedAction(
+                            isLiveContent = isLiveStream,
+                            isCatchup = currentCatchup != null,
+                            playbackState = recovery.playbackState,
+                            hasConfirmedCurrentContent = hasConfirmedCurrentContent,
+                            autoReconnectEnabled = settings.value.liveReconnectOnFailure,
+                            isRetryRunning = retryManager.state.value.isRetrying,
+                            isManagedLivePlaybackRunning = isManagedLivePlaybackRunning(),
+                            hasReconnectBudget = if (canConsumeBudget) {
+                                liveReconnectBudget.tryAcquire(android.os.SystemClock.elapsedRealtime())
+                            } else {
+                                false
+                            }
+                        )
+                        when (endedAction) {
+                            LiveEndedAction.IGNORE -> Unit
+                            LiveEndedAction.SILENT_RECONNECT -> scheduleSilentLiveReconnect(reason = "ended")
+                            LiveEndedAction.ESCALATE_TO_RETRY -> {
+                                Timber.w("LivePlayback ENDED silent reconnect budget exhausted; escalating to retry manager")
+                                playerManager.reportPlaybackFailure(PlaybackFailure.Network, playbackOwner)
+                                publishLivePlaybackFailure(
+                                    channelId = currentContentId,
+                                    title = currentTitle,
+                                    errorMessage = "Live stream ended unexpectedly",
+                                    failure = PlaybackFailure.Network,
+                                    allowAutoRetry = true
+                                )
+                            }
+                            LiveEndedAction.REPORT_ERROR_ONLY -> {
+                                Timber.w("LivePlayback ENDED with auto-reconnect disabled; reporting failure")
+                                playerManager.reportPlaybackFailure(PlaybackFailure.Network, playbackOwner)
+                                publishLivePlaybackFailure(
+                                    channelId = currentContentId,
+                                    title = currentTitle,
+                                    errorMessage = "Live stream ended unexpectedly",
+                                    failure = PlaybackFailure.Network,
+                                    allowAutoRetry = false
+                                )
+                            }
+                        }
+                        return@collect
+                    }
                     if (recovery.playbackState == PlaybackState.ERROR &&
                         !retryManager.state.value.isRetrying &&
                         !isManagedLivePlaybackRunning()
@@ -348,7 +409,7 @@ class PlayerViewModel @Inject constructor(
                                 retryManager.startRetry(
                                     errorMessage = errorMessage,
                                     failure = failure,
-                                    onRetry = { retryCurrent() },
+                                    onRetry = ::performAutomaticLiveRetryAttempt,
                                     onExhausted = { Timber.w("Auto-retry exhausted") }
                                 )
                             } else if (isNonRetryablePlaybackError &&
@@ -368,6 +429,8 @@ class PlayerViewModel @Inject constructor(
                         httpRetryCount = 0
                         httpRetryJob?.cancel()
                         httpRetryJob = null
+                        liveReconnectJob?.cancel()
+                        liveReconnectJob = null
                         retryManager.onPlaybackSuccess()
                     }
                 }
@@ -384,6 +447,50 @@ class PlayerViewModel @Inject constructor(
                 }
                 .distinctUntilChanged()
                 .collect(::maybeAutoPlayNextEpisode)
+        }
+
+        viewModelScope.launch {
+            var trackedRequestId = -1L
+            var maxBufferedInBuffering = -1L
+            state
+                .map { playerState ->
+                    val isBuffering = playerState.playbackState == PlaybackState.BUFFERING
+                    if (!isBuffering || playerState.requestId != trackedRequestId) {
+                        trackedRequestId = playerState.requestId
+                        maxBufferedInBuffering = if (isBuffering) playerState.bufferedPosition else -1L
+                    } else if (playerState.bufferedPosition > maxBufferedInBuffering) {
+                        maxBufferedInBuffering = playerState.bufferedPosition
+                    }
+                    LiveBufferingWatchSnapshot(
+                        requestId = playerState.requestId,
+                        isBuffering = isBuffering,
+                        bufferBucket = if (isBuffering) {
+                            maxBufferedInBuffering.coerceAtLeast(0L) / LIVE_BUFFERING_PROGRESS_BUCKET_MS
+                        } else {
+                            -1L
+                        }
+                    )
+                }
+                .distinctUntilChanged()
+                .collectLatest { watch ->
+                    if (!watch.isBuffering) return@collectLatest
+                    if (
+                        accessDenied ||
+                        !playbackAllowed ||
+                        exitRequested ||
+                        !playerManager.isOwner(playbackOwner) ||
+                        watch.requestId != contentRequestId ||
+                        !hasConfirmedCurrentContent ||
+                        !currentContentType.equals(ContentType.LIVE.name, ignoreCase = true) ||
+                        currentCatchup != null ||
+                        retryManager.state.value.isRetrying ||
+                        isManagedLivePlaybackRunning()
+                    ) {
+                        return@collectLatest
+                    }
+                    delay(resolveLiveBufferingStallTimeoutMs(settings.value.liveLatencyMode))
+                    handleConfirmedLiveBufferingStall(watch.requestId)
+                }
         }
     }
 
@@ -617,6 +724,9 @@ class PlayerViewModel @Inject constructor(
         retryManager.cancel()
         httpRetryJob?.cancel()
         httpRetryJob = null
+        liveReconnectJob?.cancel()
+        liveReconnectJob = null
+        liveReconnectBudget.reset()
 
         val initializeAndPlay: suspend () -> Unit = initializeAndPlay@{
             // A previous live switch may finish its cancellation cleanup before this block
@@ -828,7 +938,14 @@ class PlayerViewModel @Inject constructor(
             ?: currentStartPosition
     )
 
-    fun retryCurrent() {
+    fun retryCurrent(manual: Boolean = false) {
+        if (manual) {
+            retryManager.cancel()
+            httpRetryJob?.cancel()
+            httpRetryJob = null
+            liveReconnectJob?.cancel()
+            liveReconnectJob = null
+        }
         if (!playbackAllowed || exitRequested || !playerManager.isOwner(playbackOwner)) return
         val failedChannel = if (currentContentType == ContentType.LIVE.name && currentCatchup == null) {
             val failedTargetId = _liveChannelSwitch.value.targetChannelId
@@ -839,27 +956,12 @@ class PlayerViewModel @Inject constructor(
         }
 
         if (failedChannel != null) {
-            requestLiveChannel(failedChannel, cancelAutomaticRetry = false)
+            requestLiveChannel(failedChannel, cancelAutomaticRetry = manual)
             return
         }
 
         if (currentContentType == ContentType.LIVE.name && currentCatchup == null) {
-            launchLatestLivePlayback {
-                clearLiveChannelSwitchError()
-                val candidates = currentPlaybackCandidates.ifEmpty {
-                    resolvePlaybackCandidates(currentOriginalUrl.ifBlank { currentUrl }, currentContentType)
-                }
-                val started = startLiveChannelPlayback(candidates, startPosition = 0L)
-                if (!started) {
-                    publishLivePlaybackFailure(
-                        channelId = currentContentId,
-                        title = currentTitle,
-                        errorMessage = state.value.errorMessage,
-                        failure = state.value.failure,
-                        allowAutoRetry = false
-                    )
-                }
-            }
+            retryCurrentLive(allowAutoRetryOnFailure = false)
         } else {
             contentPlaybackJob?.cancel()
             val position = retryPosition()
@@ -871,6 +973,166 @@ class PlayerViewModel @Inject constructor(
                         profile = currentPlaybackProfile()
                     )
                 }
+            }
+        }
+    }
+
+    private suspend fun performAutomaticLiveRetryAttempt(): Boolean {
+        if (!playbackAllowed || exitRequested || accessDenied || !playerManager.isOwner(playbackOwner)) {
+            return false
+        }
+        if (!currentContentType.equals(ContentType.LIVE.name, ignoreCase = true) || currentCatchup != null) {
+            return false
+        }
+        val failedChannel = _liveChannelSwitch.value.targetChannelId?.let { failedTargetId ->
+            liveNavigationChannels.firstOrNull { it.id == failedTargetId }
+                ?: session.value.availableChannels.firstOrNull { it.id == failedTargetId }
+        }
+        val result = CompletableDeferred<Boolean>()
+        launchLatestLivePlayback {
+            try {
+                if (failedChannel != null) {
+                    switchLiveChannel(failedChannel)
+                    result.complete(_liveChannelSwitch.value.errorMessage.isNullOrBlank())
+                } else {
+                    clearLiveChannelSwitchError()
+                    val candidates = buildList {
+                        if (currentUrl.isNotBlank()) add(currentUrl)
+                        addAll(
+                            currentPlaybackCandidates.ifEmpty {
+                                resolvePlaybackCandidates(currentOriginalUrl.ifBlank { currentUrl }, currentContentType)
+                            }
+                        )
+                    }.distinct()
+                    val started = startLiveChannelPlayback(candidates, startPosition = 0L)
+                    if (!started) {
+                        publishLivePlaybackFailure(
+                            channelId = currentContentId,
+                            title = currentTitle,
+                            errorMessage = state.value.errorMessage,
+                            failure = state.value.failure,
+                            allowAutoRetry = false
+                        )
+                    }
+                    result.complete(started)
+                }
+            } catch (cancelled: CancellationException) {
+                result.complete(false)
+                throw cancelled
+            }
+        }
+        return result.await()
+    }
+
+    private fun retryCurrentLive(allowAutoRetryOnFailure: Boolean) {
+        launchLatestLivePlayback {
+            clearLiveChannelSwitchError()
+            val candidates = buildList {
+                if (currentUrl.isNotBlank()) add(currentUrl)
+                addAll(
+                    currentPlaybackCandidates.ifEmpty {
+                        resolvePlaybackCandidates(currentOriginalUrl.ifBlank { currentUrl }, currentContentType)
+                    }
+                )
+            }.distinct()
+            val started = startLiveChannelPlayback(candidates, startPosition = 0L)
+            if (!started) {
+                publishLivePlaybackFailure(
+                    channelId = currentContentId,
+                    title = currentTitle,
+                    errorMessage = state.value.errorMessage,
+                    failure = state.value.failure,
+                    allowAutoRetry = allowAutoRetryOnFailure && !retryManager.state.value.isRetrying
+                )
+            }
+        }
+    }
+
+    private fun scheduleSilentLiveReconnect(reason: String) {
+        val failedContentId = currentContentId
+        val failedOriginalUrl = currentOriginalUrl
+        liveReconnectJob?.cancel()
+        liveReconnectJob = viewModelScope.launch {
+            delay(LIVE_SILENT_RECONNECT_DELAY_MS)
+            if (!playbackAllowed || exitRequested || accessDenied || !playerManager.isOwner(playbackOwner)) {
+                return@launch
+            }
+            if (
+                currentContentId != failedContentId ||
+                currentOriginalUrl != failedOriginalUrl ||
+                !currentContentType.equals(ContentType.LIVE.name, ignoreCase = true) ||
+                currentCatchup != null
+            ) {
+                return@launch
+            }
+            Timber.w("LivePlayback silent reconnect triggered (%s)", reason)
+            retryCurrentLive(allowAutoRetryOnFailure = settings.value.liveReconnectOnFailure)
+        }
+    }
+
+    private fun handleConfirmedLiveBufferingStall(expectedRequestId: Long) {
+        if (
+            accessDenied ||
+            !playbackAllowed ||
+            exitRequested ||
+            !playerManager.isOwner(playbackOwner) ||
+            expectedRequestId != contentRequestId
+        ) {
+            return
+        }
+        val currentState = state.value
+        if (currentState.requestId != expectedRequestId) return
+        val isLiveStream = currentContentType.equals(ContentType.LIVE.name, ignoreCase = true)
+        val canConsumeBudget = isLiveStream &&
+            currentCatchup == null &&
+            currentState.playbackState == PlaybackState.BUFFERING &&
+            hasConfirmedCurrentContent &&
+            settings.value.liveReconnectOnFailure &&
+            !retryManager.state.value.isRetrying &&
+            !isManagedLivePlaybackRunning()
+        val stallAction = resolveLiveStallAction(
+            isLiveContent = isLiveStream,
+            isCatchup = currentCatchup != null,
+            playbackState = currentState.playbackState,
+            hasConfirmedCurrentContent = hasConfirmedCurrentContent,
+            autoReconnectEnabled = settings.value.liveReconnectOnFailure,
+            isRetryRunning = retryManager.state.value.isRetrying,
+            isManagedLivePlaybackRunning = isManagedLivePlaybackRunning(),
+            hasReconnectBudget = if (canConsumeBudget) {
+                liveReconnectBudget.tryAcquire(android.os.SystemClock.elapsedRealtime())
+            } else {
+                false
+            }
+        )
+        when (stallAction) {
+            LiveStallAction.IGNORE -> Unit
+            LiveStallAction.SILENT_RECONNECT -> {
+                liveReconnectJob?.cancel()
+                liveReconnectJob = null
+                Timber.w("LivePlayback confirmed stream stalled in BUFFERING; reconnecting from live edge")
+                retryCurrentLive(allowAutoRetryOnFailure = settings.value.liveReconnectOnFailure)
+            }
+            LiveStallAction.ESCALATE_TO_RETRY -> {
+                Timber.w("LivePlayback BUFFERING stall reconnect budget exhausted; escalating to retry manager")
+                playerManager.reportPlaybackFailure(PlaybackFailure.Timeout, playbackOwner)
+                publishLivePlaybackFailure(
+                    channelId = currentContentId,
+                    title = currentTitle,
+                    errorMessage = "Live stream stalled while buffering",
+                    failure = PlaybackFailure.Timeout,
+                    allowAutoRetry = true
+                )
+            }
+            LiveStallAction.REPORT_ERROR_ONLY -> {
+                Timber.w("LivePlayback BUFFERING stall with auto-reconnect disabled; reporting timeout")
+                playerManager.reportPlaybackFailure(PlaybackFailure.Timeout, playbackOwner)
+                publishLivePlaybackFailure(
+                    channelId = currentContentId,
+                    title = currentTitle,
+                    errorMessage = "Live stream stalled while buffering",
+                    failure = PlaybackFailure.Timeout,
+                    allowAutoRetry = false
+                )
             }
         }
     }
@@ -932,6 +1194,8 @@ class PlayerViewModel @Inject constructor(
         }
         httpRetryJob?.cancel()
         httpRetryJob = null
+        liveReconnectJob?.cancel()
+        liveReconnectJob = null
         liveNavigationAnchorChannelId = channel.id
         val navigationChannels = liveNavigationChannelsFor(channel)
         applyLiveNavigationContext(channel, navigationChannels)
@@ -1067,6 +1331,8 @@ class PlayerViewModel @Inject constructor(
         liveHistoryDwellJob = null
         contentPlaybackJob?.cancel()
         httpRetryJob?.cancel()
+        liveReconnectJob?.cancel()
+        liveReconnectJob = null
         destinationResolutionJob?.cancel()
         destinationResolutionSequence++
         retryManager.cancel()
@@ -1151,6 +1417,9 @@ class PlayerViewModel @Inject constructor(
         retryManager.cancel()
         httpRetryJob?.cancel()
         httpRetryJob = null
+        liveReconnectJob?.cancel()
+        liveReconnectJob = null
+        liveReconnectBudget.reset()
         liveHistoryDwellJob?.cancel()
         liveHistoryDwellJob = null
 
@@ -1220,6 +1489,7 @@ class PlayerViewModel @Inject constructor(
             currentContentId = channel.id
             currentContentType = ContentType.LIVE.name
             currentGroupContext = targetGroupContext
+            liveReconnectBudget.reset()
 
             val started = startLiveChannelPlayback(playbackCandidates)
             if (!started) {
@@ -1374,7 +1644,7 @@ class PlayerViewModel @Inject constructor(
             retryManager.startRetry(
                 errorMessage = resolvedError,
                 failure = resolvedFailure,
-                onRetry = { retryCurrent() },
+                onRetry = ::performAutomaticLiveRetryAttempt,
                 onExhausted = { Timber.w("Auto-retry exhausted") }
             )
         }

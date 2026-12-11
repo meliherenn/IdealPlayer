@@ -132,8 +132,14 @@ private data class PlaybackRequestOrigin(val url: HttpUrl, val headers: okhttp3.
 internal fun buildPlaybackOkHttpClient(
     baseClient: OkHttpClient,
     cookieJar: SessionCookieJar,
-    credentialOrigin: HttpUrl? = null
+    credentialOrigin: HttpUrl? = null,
+    connectTimeoutMs: Long? = null,
+    readTimeoutMs: Long? = null
 ): OkHttpClient = baseClient.newBuilder()
+    .apply {
+        if (connectTimeoutMs != null) connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+        if (readTimeoutMs != null) readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
+    }
     .cookieJar(CookieJar.NO_COOKIES)
     .addInterceptor { chain ->
         val request = chain.request()

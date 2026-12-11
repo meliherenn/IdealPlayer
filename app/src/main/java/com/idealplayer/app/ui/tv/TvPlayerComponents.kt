@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -90,6 +91,7 @@ import com.idealplayer.app.core.designsystem.theme.A2Shape
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
 import com.idealplayer.app.core.model.Channel
 import com.idealplayer.app.core.model.Episode
+import com.idealplayer.app.core.player.RetryState
 import com.idealplayer.app.core.player.resolveRelativeSeekPosition
 import com.idealplayer.app.ui.components.rememberTvFocusVisualState
 import timber.log.Timber
@@ -98,11 +100,13 @@ import timber.log.Timber
 @OptIn(ExperimentalComposeUiApi::class)
 internal fun TvErrorState(
     message: String,
+    retryState: RetryState = RetryState(),
     onRetry: () -> Unit,
     onExit: () -> Unit
 ) {
     val retryRequester = remember { FocusRequester() }
     val exitRequester = remember { FocusRequester() }
+    val displayMessage = retryState.userMessage.ifBlank { message }
 
     LaunchedEffect(Unit) {
         retryRequester.requestFocusWhenReady("player error retry action")
@@ -118,26 +122,48 @@ internal fun TvErrorState(
             modifier = Modifier.widthIn(max = 740.dp),
             shape = RoundedCornerShape(28.dp),
             color = IdealPlayerColors.Surface.copy(alpha = 0.96f),
-            border = BorderStroke(1.dp, IdealPlayerColors.Error.copy(alpha = 0.4f))
+            border = BorderStroke(
+                1.dp,
+                if (retryState.isRetrying) {
+                    IdealPlayerColors.Primary.copy(alpha = 0.45f)
+                } else {
+                    IdealPlayerColors.Error.copy(alpha = 0.4f)
+                }
+            )
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 32.dp, vertical = 28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Filled.ErrorOutline,
-                    contentDescription = null,
-                    tint = IdealPlayerColors.Error,
-                    modifier = Modifier.size(56.dp)
-                )
+                if (retryState.isRetrying) {
+                    CircularProgressIndicator(
+                        color = IdealPlayerColors.Primary,
+                        modifier = Modifier.size(48.dp),
+                        strokeWidth = 4.dp
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.ErrorOutline,
+                        contentDescription = null,
+                        tint = IdealPlayerColors.Error,
+                        modifier = Modifier.size(56.dp)
+                    )
+                }
                 Text(
-                    text = message,
+                    text = displayMessage,
                     style = MaterialTheme.typography.titleLarge,
                     color = Color.White,
                     maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (retryState.isRetrying && retryState.nextRetryInSeconds > 0) {
+                    Text(
+                        text = "${retryState.nextRetryInSeconds}s",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = IdealPlayerColors.Primary
+                    )
+                }
                 Row(
                     modifier = Modifier.focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -145,7 +171,9 @@ internal fun TvErrorState(
                 ) {
                     TvActionChip(
                         icon = Icons.Filled.PlayArrow,
-                        label = stringResource(R.string.retry),
+                        label = stringResource(
+                            if (retryState.isRetrying) R.string.player_retry_now else R.string.retry
+                        ),
                         focusRequester = retryRequester,
                         leftFocusRequester = FocusRequester.Cancel,
                         rightFocusRequester = exitRequester,

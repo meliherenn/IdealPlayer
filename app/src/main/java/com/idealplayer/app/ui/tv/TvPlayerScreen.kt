@@ -129,6 +129,7 @@ fun TvPlayerScreen(
     val channelListEpgPrograms by viewModel.channelListEpgPrograms.collectAsStateWithLifecycle()
     val currentChannelEpgPrograms by viewModel.currentChannelEpgPrograms.collectAsStateWithLifecycle()
     val channelBrowserChannels by viewModel.channelBrowserChannels.collectAsStateWithLifecycle()
+    val retryState by viewModel.retryState.collectAsStateWithLifecycle()
     val sleepTimerState by viewModel.sleepTimerState.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
@@ -1147,6 +1148,8 @@ fun TvPlayerScreen(
                                 stringResource(R.string.channel_list)
                             }
 
+                            retryState.isRetrying && retryState.userMessage.isNotBlank() -> retryState.userMessage
+
                             !playerReady -> stringResource(R.string.loading)
                             else -> stringResource(R.string.buffering)
                         },
@@ -1164,10 +1167,11 @@ fun TvPlayerScreen(
                 } else {
                     playbackFailureText(playerState.displayFailure())
                 },
+                retryState = retryState,
                 onRetry = {
                     showOverlay(TvOverlayAction.PLAY_PAUSE)
                     viewModel.clearLiveChannelSwitchError()
-                    viewModel.retryCurrent()
+                    viewModel.retryCurrent(manual = true)
                 },
                 onExit = ::exitPlayer
             )
@@ -1238,7 +1242,7 @@ fun TvPlayerScreen(
                     if (playerState.duration > 0L && playerState.isSeekable) {
                         viewModel.seekTo(playerState.duration)
                     } else {
-                        viewModel.retryCurrent()
+                        viewModel.retryCurrent(manual = true)
                     }
                 },
                 onSeekForward = {
@@ -1428,7 +1432,7 @@ fun TvPlayerScreen(
                     )
                 },
                 onRetry = {
-                    viewModel.retryCurrent()
+                    viewModel.retryCurrent(manual = true)
                     closePanel()
                 },
                 onCopyDiagnostics = {

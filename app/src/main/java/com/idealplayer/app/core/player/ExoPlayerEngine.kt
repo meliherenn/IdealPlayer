@@ -22,7 +22,6 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
-import androidx.media3.datasource.HttpEngineDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
@@ -35,7 +34,6 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.idealplayer.app.core.common.Constants
-import com.idealplayer.app.di.CronetSupport
 import com.idealplayer.app.di.SessionCookieJar
 import com.idealplayer.app.di.buildPlaybackOkHttpClient
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -53,7 +51,6 @@ import okhttp3.OkHttpClient
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import timber.log.Timber
 import java.util.Locale
-import java.util.concurrent.Executors
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -98,8 +95,6 @@ class ExoPlayerEngine @Inject constructor(
     private val mainScope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private val userAgent = "IdealPlayer/Android"
     private var sessionCookieJar = SessionCookieJar()
-    private val httpEngineExecutor by lazy { Executors.newCachedThreadPool() }
-    private val platformHttpEngine by lazy { CronetSupport.createPlatformHttpEngineOrNull(context) }
 
     private var player: ExoPlayer? = null
     private var playerListener: Player.Listener? = null
@@ -111,6 +106,9 @@ class ExoPlayerEngine @Inject constructor(
     private var surfaceBinding: SurfaceBinding? = null
     private var surfaceBindingGeneration = 0L
     private var pendingPlaybackRequest: PendingPlaybackRequest? = null
+    // The last Media3 error already reported through onPlayerError; a different non-null
+    // playerError seen while publishing state has not been delivered to the listener yet.
+    private var lastDeliveredPlayerError: PlaybackException? = null
     private var currentProfile: PlaybackProfile? = null
     private var activeRequestId = 0L
     private var playbackGeneration = 0L
@@ -237,7 +235,7 @@ class ExoPlayerEngine @Inject constructor(
             // publish an empty Tracks snapshot for the previous item; that callback must never
             // be followed by another playWhenReady=false assignment that pauses the new item.
             exoPlayer.playWhenReady = false
-            exoPlayer.setMediaSource(buildMediaSource(mediaItem, source))
+            exoPlayer.setMediaSource(buildMediaSource(mediaItem, source, profile))
             exoPlayer.volume = 1f
             exoPlayer.prepare()
 
@@ -747,7 +745,7 @@ class ExoPlayerEngine @Inject constructor(
         }
         trackSelector = selector
 
-        val dataSourceFactory = buildDataSourceFactory()
+        val dataSourceFactory = buildDataSourceFactory(profile = profile)
         val renderersFactory = IdealPlayerRenderersFactory(
             context = context,
             preferHardwareVideoDecoding = configuredPreferHw,
@@ -759,7 +757,10 @@ class ExoPlayerEngine @Inject constructor(
             .setRenderersFactory(renderersFactory)
             .setTrackSelector(selector)
             .setLoadControl(buildLoadControl(profile))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(dataSourceFactory)
+                    .setLoadErrorHandlingPolicy(IptvLoadErrorHandlingPolicy(profile == PlaybackProfile.LIVE))
+            )
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
@@ -840,6 +841,7 @@ class ExoPlayerEngine @Inject constructor(
 
             override fun onPlayerError(error: PlaybackException) {
                 if (player !== exoPlayer || playbackGeneration != generation) return
+                lastDeliveredPlayerError = error
                 val nowMs = android.os.SystemClock.elapsedRealtime()
                 if (shouldRecoverBehindLiveWindow(
                         errorCode = error.errorCode,
@@ -1070,11 +1072,18 @@ class ExoPlayerEngine @Inject constructor(
             .build()
     }
 
-    private fun buildMediaSource(mediaItem: MediaItem, source: PlaybackSource): MediaSource {
-        val dataSourceFactory = buildDataSourceFactory(source)
+    private fun buildMediaSource(
+        mediaItem: MediaItem,
+        source: PlaybackSource,
+        profile: PlaybackProfile
+    ): MediaSource {
+        val dataSourceFactory = buildDataSourceFactory(source, profile)
+        val loadErrorPolicy = IptvLoadErrorHandlingPolicy(profile == PlaybackProfile.LIVE)
         val subtitleConfigs = mediaItem.localConfiguration?.subtitleConfigurations.orEmpty()
         if (subtitleConfigs.isEmpty()) {
-            return DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(mediaItem)
+            return DefaultMediaSourceFactory(dataSourceFactory)
+                .setLoadErrorHandlingPolicy(loadErrorPolicy)
+                .createMediaSource(mediaItem)
         }
 
         // Attach external subtitles via SingleSampleMediaSource with a non-fatal load policy
@@ -1083,7 +1092,9 @@ class ExoPlayerEngine @Inject constructor(
         val primaryItem = mediaItem.buildUpon()
             .setSubtitleConfigurations(emptyList())
             .build()
-        val primarySource = DefaultMediaSourceFactory(dataSourceFactory).createMediaSource(primaryItem)
+        val primarySource = DefaultMediaSourceFactory(dataSourceFactory)
+            .setLoadErrorHandlingPolicy(loadErrorPolicy)
+            .createMediaSource(primaryItem)
         val subtitleDataSourceFactory = buildSubtitleDataSourceFactory(source)
         val subtitleSources = subtitleConfigs.map { subConfig ->
             SingleSampleMediaSource.Factory(subtitleDataSourceFactory)
@@ -1094,27 +1105,33 @@ class ExoPlayerEngine @Inject constructor(
         return MergingMediaSource(primarySource, *subtitleSources.toTypedArray())
     }
 
-    internal fun buildDataSourceFactory(source: PlaybackSource? = null): HttpDataSource.Factory {
+    internal fun buildDataSourceFactory(
+        source: PlaybackSource? = null,
+        profile: PlaybackProfile? = currentProfile
+    ): HttpDataSource.Factory {
         val cookies = sessionCookieJar
         val credentialOrigin = source?.url?.toHttpUrlOrNull()
-        val fallback = OkHttpDataSource.Factory(buildPlaybackOkHttpClient(okHttpClient, cookies, credentialOrigin))
-            .setUserAgent(source?.userAgent ?: userAgent)
-        val accelerated = if (android.os.Build.VERSION.SDK_INT >= 34 &&
-            android.os.ext.SdkExtensions.getExtensionVersion(android.os.Build.VERSION_CODES.S) >= 7
-        ) platformHttpEngine?.let { engine ->
-            HttpEngineDataSource.Factory(engine, httpEngineExecutor)
-                .setUserAgent(source?.userAgent ?: userAgent)
-                .setConnectionTimeoutMs(15_000)
-                .setReadTimeoutMs(30_000)
-        } else null
-        return SessionHttpDataSourceFactory(fallback, accelerated, cookies)
+        val timeouts = resolvePlaybackHttpTimeouts(profile)
+        val fallback = OkHttpDataSource.Factory(
+            buildPlaybackOkHttpClient(
+                baseClient = okHttpClient,
+                cookieJar = cookies,
+                credentialOrigin = credentialOrigin,
+                connectTimeoutMs = timeouts.connectTimeoutMs,
+                readTimeoutMs = timeouts.readTimeoutMs
+            )
+        ).setUserAgent(source?.userAgent ?: userAgent)
+        // Android 14+ HttpEngine is disabled for playback: SessionHttpDataSourceFactory replays
+        // redirected or failing HttpEngine GETs through OkHttp, which opens two concurrent stream
+        // connections on 302-redirected IPTV URLs and triggers single-connection 406/429 limits.
+        return SessionHttpDataSourceFactory(fallback, accelerated = null, cookies)
             .setDefaultRequestProperties(source?.requestProperties.orEmpty())
     }
 
     internal fun buildSubtitleDataSourceFactory(source: PlaybackSource): DataSource.Factory {
         // The transport enforces the stream origin for initial subtitle URLs AND redirects,
         // including scheme/port and custom headers. It also checks cookie domain/path/secure.
-        return buildDataSourceFactory(source)
+        return buildDataSourceFactory(source, profile = PlaybackProfile.VOD)
     }
 
     private fun inferMimeType(url: String): String? {
@@ -1369,7 +1386,7 @@ class ExoPlayerEngine @Inject constructor(
                     resetPlaybackAttemptState()
                     pendingPlaybackRequest = PendingPlaybackRequest(replayProfile, resumePos)
                     rebuiltPlayer.playWhenReady = false
-                    rebuiltPlayer.setMediaSource(buildMediaSource(mediaItem, source))
+                    rebuiltPlayer.setMediaSource(buildMediaSource(mediaItem, source, replayProfile))
                     rebuiltPlayer.volume = 1f
                     rebuiltPlayer.prepare()
                     if (resumePos > 0L) rebuiltPlayer.seekTo(resumePos)
@@ -1388,7 +1405,15 @@ class ExoPlayerEngine @Inject constructor(
 
         // Media3 moves to IDLE after onPlayerError and sends more state callbacks in the same batch.
         // Keep the failure visible to PlayerManager/UI until prepare/stop clears playerError.
-        val playbackState = if (exoPlayer.playerError != null || unsupportedTrackError != null) PlaybackState.ERROR else when (exoPlayer.playbackState) {
+        // Media3 may publish the IDLE/ERROR transition before onPlayerError runs; classify that
+        // undelivered error here so fallback and profile decisions never see an untyped failure.
+        // An error onPlayerError already handled is left alone: a new request clears its state.
+        val playerError = exoPlayer.playerError
+        val untypedPlayerError = playerError?.takeIf {
+            it !== lastDeliveredPlayerError && unsupportedTrackError == null && _state.value.failure == null
+        }
+        val classifiedPlayerError = untypedPlayerError?.let(::classifyMedia3Error)
+        val playbackState = if (playerError != null || unsupportedTrackError != null) PlaybackState.ERROR else when (exoPlayer.playbackState) {
             Player.STATE_IDLE -> PlaybackState.IDLE
             Player.STATE_BUFFERING -> PlaybackState.BUFFERING
             Player.STATE_READY -> if (exoPlayer.isPlaying) PlaybackState.PLAYING else PlaybackState.PAUSED
@@ -1427,8 +1452,11 @@ class ExoPlayerEngine @Inject constructor(
             requestId = activeRequestId,
             playbackState = playbackState,
             isPlaying = exoPlayer.isPlaying && playbackState == PlaybackState.PLAYING,
-            errorMessage = unsupportedTrackError ?: _state.value.errorMessage,
-            failure = if (unsupportedTrackError != null) PlaybackFailure.UnsupportedFormat else _state.value.failure,
+            errorMessage = unsupportedTrackError ?: _state.value.errorMessage
+                ?: untypedPlayerError?.let(::buildPlaybackErrorMessage),
+            failure = if (unsupportedTrackError != null) PlaybackFailure.UnsupportedFormat
+                else _state.value.failure ?: classifiedPlayerError?.failure,
+            httpStatus = _state.value.httpStatus ?: classifiedPlayerError?.httpStatus,
             currentPosition = exoPlayer.currentPosition.coerceAtLeast(0L),
             duration = exoPlayer.duration.takeIf { it > 0L } ?: 0L,
             bufferedPosition = exoPlayer.bufferedPosition.coerceAtLeast(0L),
@@ -2127,3 +2155,28 @@ internal fun buildSubtitleConfigurations(
                 .build()
         }
 }
+
+internal const val LIVE_CONNECT_TIMEOUT_MS = 8_000L
+internal const val LIVE_READ_TIMEOUT_MS = 10_000L
+
+internal data class PlaybackHttpTimeouts(
+    val connectTimeoutMs: Long?,
+    val readTimeoutMs: Long?
+)
+
+/**
+ * Tighter HTTP timeouts for live playback so half-open/stalled sockets fail in ~10s instead of
+ * waiting 30s on the shared OkHttp read timeout. VOD keeps the base client's longer timeouts.
+ */
+internal fun resolvePlaybackHttpTimeouts(profile: PlaybackProfile?): PlaybackHttpTimeouts =
+    when (profile) {
+        PlaybackProfile.LIVE -> PlaybackHttpTimeouts(
+            connectTimeoutMs = LIVE_CONNECT_TIMEOUT_MS,
+            readTimeoutMs = LIVE_READ_TIMEOUT_MS
+        )
+
+        PlaybackProfile.VOD, null -> PlaybackHttpTimeouts(
+            connectTimeoutMs = null,
+            readTimeoutMs = null
+        )
+    }
