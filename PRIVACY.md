@@ -2,9 +2,9 @@
 
 - Uygulama / App: **Ideal Player**
 - Paket adı / Package name: `com.idealplayer.app`
-- Uygulama işletmecisi / App operator: **MezTech**
+- Uygulama işletmecisi / App operator: **MezSoft**
 - Yürürlük tarihi / Effective date: **24 Temmuz 2026 / July 24, 2026**
-- Son güncelleme / Last updated: **8 Aralık 2026 / December 8, 2026**
+- Son güncelleme / Last updated: **18 Aralık 2026 / December 18, 2026**
 - Herkese açık sürüm / Public version: <https://idealplayer.netlify.app/privacy>
 - Gizlilik iletişimi / Privacy contact: <idealplayer.support@gmail.com>
 
@@ -12,7 +12,7 @@
 
 ### 1. Kapsam ve uygulamanın amacı
 
-Bu politika, MezTech tarafından sunulan **Ideal Player** Android uygulaması için geçerlidir.
+Bu politika, MezSoft tarafından sunulan **Ideal Player** Android uygulaması için geçerlidir.
 Ideal Player bir medya oynatıcısıdır; herhangi bir kanal, abonelik, oynatma listesi, yayın hizmeti
 veya başka medya içeriği sağlamaz. Uygulamada kullanılan kaynakları kullanıcı ekler ve bu kaynaklara
 erişim hakkından kullanıcı sorumludur.
@@ -88,7 +88,17 @@ bu verileri yeni cihaza otomatik taşımaz.
 Connected Ideal Player kayıtları yukarıdaki kısa süreli kurallara tabidir. Kullanıcının seçtiği
 üçüncü taraf sunucuların kendi saklama ve silme kuralları için ilgili hizmete başvurulmalıdır.
 
-### 7. Değişiklikler ve iletişim
+### 7. KVKK kapsamında bilgilendirme
+
+**Veri sorumlusu:** 6698 sayılı Kişisel Verilerin Korunması Kanunu ("KVKK") kapsamında veri sorumlusu MezSoft'tur. İletişim: <idealplayer.support@gmail.com>.
+
+**İşleme amaçları ve hukuki sebep:** Oynatma listesi, hesap ve tercih bilgileri yalnızca cihazınızda, uygulamanın çalışması için tutulur ve MezSoft'a iletilmez. İsteğe bağlı Connected Ideal Player eşleştirmesinde uçtan uca şifreli kurulum verisi yalnızca aktarımı tamamlamak için kısa süreli işlenir. Bu işleme, talep ettiğiniz hizmetin sunulması için zorunlu olması (KVKK md. 5/2-c) ve meşru menfaat (KVKK md. 5/2-f) hukuki sebeplerine dayanır. Reklam, analiz, profilleme veya veri satışı yapılmaz.
+
+**Yurt dışına aktarım:** Eşleştirme sunucusu Netlify (ABD merkezli) altyapısında çalışır; isteğe bağlı film ve dizi bilgileri TMDB'den alınabilir. Bu özellikleri kullandığınızda IP adresi gibi bağlantı verileri yurt dışındaki sunuculara ulaşabilir. Eşleştirme verisinin içeriği uçtan uca şifrelidir ve sunucu tarafından okunamaz. Bu özellikleri kullanmadan uygulamayı kullanmaya devam edebilirsiniz.
+
+**Haklarınız (KVKK md. 11):** Kişisel verilerinizin işlenip işlenmediğini öğrenme, buna ilişkin bilgi talep etme, işleme amacını ve amaca uygun kullanılıp kullanılmadığını öğrenme, aktarıldığı üçüncü kişileri bilme, eksik veya yanlış işlenmişse düzeltilmesini, silinmesini veya yok edilmesini isteme, otomatik sistemlerle analiz sonucu aleyhinize bir sonuca itiraz etme ve kanuna aykırı işleme nedeniyle zararın giderilmesini talep etme haklarına sahipsiniz. Başvurularınızı <idealplayer.support@gmail.com> adresine iletebilirsiniz; başvurular en geç 30 gün içinde ücretsiz olarak yanıtlanır.
+
+### 8. Değişiklikler ve iletişim
 
 Uygulamanın işlevleri veya hukuki gereksinimler değişirse politika güncellenebilir. Güncel sürüm
 herkese açık sayfada yayımlanır ve son güncelleme tarihi değiştirilir. Gizlilikle ilgili sorular
@@ -98,7 +108,7 @@ için <idealplayer.support@gmail.com> adresine yazabilirsiniz.
 
 ### 1. Scope and purpose of the app
 
-This policy applies to the **Ideal Player** Android application provided by MezTech.
+This policy applies to the **Ideal Player** Android application provided by MezSoft.
 Ideal Player is a media player. It does not provide any channels, subscriptions, playlists,
 streaming services, or other media content. Users add their own sources and are responsible for
 having the right to access them.
@@ -175,7 +185,17 @@ this data to a new device.
 Connected Ideal Player records follow the short retention rules above. For retention or deletion by
 a third-party server selected by the user, the user must contact that service under its own policy.
 
-### 7. Changes and contact
+### 7. Information under Turkish data protection law (KVKK)
+
+**Data controller:** Under Turkish Law No. 6698 on the Protection of Personal Data ("KVKK"), the data controller is MezSoft. Contact: <idealplayer.support@gmail.com>.
+
+**Purposes and legal basis:** Playlists, account details, and preferences are kept only on your device so the app can work, and are not sent to MezSoft. With the optional Connected Ideal Player pairing, end-to-end encrypted setup data is processed only briefly to complete the transfer. This processing is necessary to provide the service you request (KVKK Art. 5/2-c) and relies on legitimate interest (KVKK Art. 5/2-f). There is no advertising, analytics, profiling, or sale of data.
+
+**International transfers:** The pairing relay runs on Netlify (US-based) infrastructure, and optional movie and series metadata may come from TMDB. When you use these features, connection data such as your IP address may reach servers outside Turkey. Pairing content is end-to-end encrypted and cannot be read by the server. You can keep using the app without these features.
+
+**Your rights (KVKK Art. 11):** You may ask whether your personal data is processed, request information about it, learn the purpose of processing and whether it is used accordingly, know the third parties it is transferred to, request correction, deletion, or destruction, object to a result against you produced solely by automated analysis, and claim compensation for unlawful processing. Send requests to <idealplayer.support@gmail.com>; they are answered free of charge within 30 days.
+
+### 8. Changes and contact
 
 This policy may be updated when the app’s functionality or legal requirements change. The current
 version will be published on the public page and the last-updated date will be revised. For privacy
