@@ -66,10 +66,8 @@ class XtreamClientTest {
     }
 
     @Test
-    fun `content refresh fails instead of returning a destructive partial snapshot`() = runTest {
+    fun `a film outage keeps live television and reports films as not loaded`() = runTest {
         mockActiveAuthentication()
-        // Catalogs load concurrently. Leaving series unstubbed made the outcome depend on whether
-        // the VOD IOException or MockK's "no answer" for series surfaced first (flaky under load).
         coEvery {
             api.getCatalog(any(), any(), any(), any())
         } throws IOException("Synthetic catalog outage")
@@ -83,13 +81,27 @@ class XtreamClientTest {
             api.getCatalog(any(), any(), any(), "get_vod_categories")
         } throws IOException("Synthetic VOD timeout")
 
+        val result = client.loadContent(
+            serverUrl = "https://provider.example",
+            username = "user",
+            password = "pass",
+            playlistId = 1L
+        )
+
+        assertThat(result.channels).hasSize(1)
+        assertThat(result.loadedSections).containsExactly(XtreamContentSection.LIVE)
+    }
+
+    @Test
+    fun `a live outage still fails the whole refresh`() = runTest {
+        mockActiveAuthentication()
+        coEvery { api.getCatalog(any(), any(), any(), any()) } answers { "[]".toResponseBody() }
+        coEvery {
+            api.getCatalog(any(), any(), any(), "get_live_streams")
+        } throws IOException("Synthetic live outage")
+
         val error = runCatching {
-            client.loadContent(
-                serverUrl = "https://provider.example",
-                username = "user",
-                password = "pass",
-                playlistId = 1L
-            )
+            client.loadContent("https://provider.example", "user", "pass", 1L)
         }.exceptionOrNull()
 
         assertThat(error).isInstanceOf(IOException::class.java)

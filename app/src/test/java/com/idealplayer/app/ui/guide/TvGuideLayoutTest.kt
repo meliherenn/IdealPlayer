@@ -81,4 +81,12 @@ class TvGuideLayoutTest {
         assertThat(selectGuideHeaderProgram(listOf(ended), nowMs = 25_000L)).isNull()
         assertThat(selectGuideHeaderProgram(emptyList(), nowMs = 25_000L)).isNull()
     }
+
+    @Test
+    fun `window label names the day and stays readable past midnight`() {
+        val start = java.time.Instant.parse("2026-12-26T21:30:00Z").toEpochMilli()
+
+        assertThat(guideWindowLabel(start, java.time.ZoneId.of("UTC"), java.util.Locale.ENGLISH))
+            .isEqualTo("Sat 26 Dec · 21:30 – 01:30")
+    }
 }

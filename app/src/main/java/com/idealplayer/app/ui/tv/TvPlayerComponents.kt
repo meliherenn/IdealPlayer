@@ -91,6 +91,7 @@ import com.idealplayer.app.core.common.StringUtils
 import com.idealplayer.app.core.designsystem.theme.A2Shape
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
 import com.idealplayer.app.core.model.Channel
+import com.idealplayer.app.core.model.VirtualLiveGroups
 import com.idealplayer.app.core.model.Episode
 import com.idealplayer.app.core.player.RetryState
 import com.idealplayer.app.core.player.resolveRelativeSeekPosition
@@ -680,7 +681,7 @@ internal fun tvPlaybackSubtitle(
         isLivePlayback -> {
             listOfNotNull(
                 currentChannel?.groupTitle?.takeIf { it.isNotBlank() },
-                liveGroup.takeIf { it.isNotBlank() }
+                liveGroup.takeIf { it.isNotBlank() && !VirtualLiveGroups.isVirtual(it) }
             ).distinct().joinToString(" • ")
         }
 

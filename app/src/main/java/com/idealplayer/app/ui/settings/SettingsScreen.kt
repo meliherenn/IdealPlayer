@@ -21,7 +21,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -55,14 +54,15 @@ import com.idealplayer.app.ui.components.a2.A2Dialog
 import com.idealplayer.app.ui.navigation.Routes
 import kotlinx.coroutines.flow.*
 
-private const val PRIVACY_POLICY_URL = "https://idealplayer.netlify.app/privacy"
 internal const val ACCOUNT_REFRESH_MAX_AGE_MS = 15 * 60_000L
 
 data class CatalogRefreshUiState(
     val isRefreshing: Boolean = false,
     val progress: CatalogSyncProgress? = null,
     val failed: Boolean = false,
-    val failure: CatalogSyncFailure? = null
+    val failure: CatalogSyncFailure? = null,
+    /** The refresh worked, but films or series kept their previous content. */
+    val isPartial: Boolean = false
 )
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -78,6 +78,7 @@ fun SettingsScreen(
     isTv: Boolean,
     onNavigate: (String) -> Unit,
     onBackToOnboarding: () -> Unit,
+    onPlaylistDeleted: () -> Unit = onBackToOnboarding,
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -99,7 +100,8 @@ fun SettingsScreen(
                 settings = settings,
                 viewModel = viewModel,
                 isTv = true,
-                onBackToOnboarding = onBackToOnboarding
+                onBackToOnboarding = onBackToOnboarding,
+                onPlaylistDeleted = onPlaylistDeleted
             )
         }
     } else {
@@ -107,7 +109,8 @@ fun SettingsScreen(
             settings = settings,
             viewModel = viewModel,
             isTv = false,
-            onBackToOnboarding = onBackToOnboarding
+            onBackToOnboarding = onBackToOnboarding,
+            onPlaylistDeleted = onPlaylistDeleted
         )
     }
 }
@@ -139,11 +142,11 @@ private fun SettingsContent(
     settings: AppSettings,
     viewModel: SettingsViewModel,
     isTv: Boolean,
-    onBackToOnboarding: () -> Unit
+    onBackToOnboarding: () -> Unit,
+    onPlaylistDeleted: () -> Unit
 ) {
     val dimens = LocalIdealPlayerDimens.current
     val context = LocalContext.current
-    val uriHandler = LocalUriHandler.current
     val scrollState = rememberScrollState()
     val activePlaylist by viewModel.activePlaylist.collectAsStateWithLifecycle()
     val catalogRefresh by viewModel.catalogRefresh.collectAsStateWithLifecycle()
@@ -154,6 +157,8 @@ private fun SettingsContent(
     val categoryEditorFocusRequester = remember { FocusRequester() }
     var wasCategoryEditorVisible by remember { mutableStateOf(false) }
     var showExitDialog by remember { mutableStateOf(false) }
+    val parentalGate: ParentalGateViewModel = hiltViewModel()
+    val isDeletingPlaylist by viewModel.isDeletingPlaylist.collectAsStateWithLifecycle()
     var showClearHistoryDialog by remember { mutableStateOf(false) }
     var selectedTvGroup by rememberSaveable { mutableStateOf(TvSettingsGroup.PLAYER) }
     val initialFocusRequester = remember { FocusRequester() }
@@ -643,11 +648,13 @@ private fun SettingsContent(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(playlist.name, style = MaterialTheme.typography.bodyLarge, color = IdealPlayerColors.TextPrimary)
                         Text(
-                            when (playlist.type) {
-                                com.idealplayer.app.core.model.PlaylistType.XTREAM_CODES -> "Xtream Codes"
-                                com.idealplayer.app.core.model.PlaylistType.M3U_URL -> "M3U URL"
-                                com.idealplayer.app.core.model.PlaylistType.M3U_FILE -> "M3U File"
-                            },
+                            stringResource(
+                                when (playlist.type) {
+                                    com.idealplayer.app.core.model.PlaylistType.XTREAM_CODES -> R.string.a2_playlist_type_xtream
+                                    com.idealplayer.app.core.model.PlaylistType.M3U_URL -> R.string.a2_playlist_type_m3u_url
+                                    com.idealplayer.app.core.model.PlaylistType.M3U_FILE -> R.string.a2_playlist_type_local_file
+                                }
+                            ),
                             style = MaterialTheme.typography.bodySmall, color = IdealPlayerColors.TextTertiary
                         )
                     }
@@ -687,6 +694,15 @@ private fun SettingsContent(
                 )
             }
 
+            if (catalogRefresh.isPartial) {
+                Text(
+                    text = stringResource(R.string.catalog_sync_partial),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = IdealPlayerColors.TextSecondary,
+                    modifier = Modifier.padding(horizontal = A2Spacing.sm, vertical = A2Spacing.xs)
+                )
+            }
+
             SettingsActionButton(
                 icon = Icons.Filled.SwapHoriz,
                 label = stringResource(R.string.action_switch_playlist),
@@ -709,7 +725,7 @@ private fun SettingsContent(
                 isDanger = true,
                 isTv = isTv,
                 focusRequester = if (isTv) exitPlaylistFocusRequester else null,
-                onClick = { showExitDialog = true }
+                onClick = { parentalGate.run { showExitDialog = true } }
             )
         }
         if (!isTv) Spacer(modifier = Modifier.height(16.dp))
@@ -746,14 +762,17 @@ private fun SettingsContent(
             SettingsInfoRow(stringResource(R.string.app_version), "IdealPlayer v${BuildConfig.VERSION_NAME}")
 
             Spacer(modifier = Modifier.height(8.dp))
-            SettingsActionButton(
-                icon = Icons.Filled.PrivacyTip,
-                label = stringResource(R.string.privacy_policy),
-                isTv = isTv,
-                onClick = { uriHandler.openUri(PRIVACY_POLICY_URL) }
-            )
+            AboutActions(isTv = isTv)
 
             Spacer(modifier = Modifier.height(8.dp))
+            if (BuildConfig.TMDB_API_KEY.isNotBlank()) {
+                Text(
+                    stringResource(R.string.tmdb_attribution),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = IdealPlayerColors.TextTertiary,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+            }
             Text(stringResource(R.string.disclaimer), style = MaterialTheme.typography.labelSmall, color = IdealPlayerColors.TextTertiary)
             Text(stringResource(R.string.disclaimer_text),
                 style = MaterialTheme.typography.bodySmall, color = IdealPlayerColors.TextTertiary,
@@ -768,6 +787,19 @@ private fun SettingsContent(
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     // Delete playlist confirm dialog
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+    ParentalGateDialog(parentalGate)
+    if (isDeletingPlaylist) {
+        A2Dialog(onDismissRequest = {}) {
+            A2DialogShell(
+                title = stringResource(R.string.settings_deleting_playlist),
+                modifier = Modifier.padding(A2Spacing.md),
+                content = {
+                    Spacer(Modifier.height(A2Spacing.md))
+                    CircularProgressIndicator(color = IdealPlayerColors.Primary)
+                }
+            )
+        }
+    }
     SettingsConfirmationDialog(
         visible = showExitDialog,
         title = stringResource(R.string.settings_delete_playlist),
@@ -778,8 +810,7 @@ private fun SettingsContent(
         onDismiss = { showExitDialog = false },
         onConfirm = {
             showExitDialog = false
-            viewModel.exitPlaylist()
-            onBackToOnboarding()
+            viewModel.deleteActivePlaylist(onPlaylistDeleted)
         }
     )
 
@@ -1011,7 +1042,7 @@ private fun SettingsSwitch(
         title = label,
         checked = checked,
         onCheckedChange = onCheckedChange,
-        stateDescription = if (checked) "Açık" else "Kapalı",
+        stateDescription = stringResource(if (checked) R.string.a2_state_on else R.string.a2_state_off),
         modifier = Modifier.padding(vertical = A2Spacing.xs)
     )
 }

@@ -50,4 +50,20 @@ class XmltvTimeParsingTest {
         assertThat(parseXmltvTimeToEpochMillis("   ")).isEqualTo(-1L)
         assertThat(parseXmltvTimeToEpochMillis("not-a-time")).isEqualTo(-1L)
     }
+
+    @Test
+    fun `zone names colons and short times are understood`() {
+        val zone = ZoneId.of("Europe/Istanbul")
+        val noonUtc = parseXmltvTimeToEpochMillis("20260419120000 +0000", zone)
+        for (text in listOf(
+            "20260419120000 UTC", "20260419120000 GMT", "20260419120000 Z", "20260419120000Z",
+            "20260419150000 +03:00", "202604191200 +0000", "2026041912 UTC", "20260419150000 Europe/Istanbul",
+            "20260419150000", "20260419150000 nonsense"
+        )) {
+            assertThat(parseXmltvTimeToEpochMillis(text, zone)).isEqualTo(noonUtc)
+        }
+        for (text in listOf("20261319120000", "2026041", "20260419256000 +0000")) {
+            assertThat(parseXmltvTimeToEpochMillis(text, zone)).isEqualTo(-1L)
+        }
+    }
 }

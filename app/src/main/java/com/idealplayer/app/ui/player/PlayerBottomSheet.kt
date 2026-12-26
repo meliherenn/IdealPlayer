@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.BottomSheetScaffold
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberBottomSheetScaffoldState
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -54,21 +53,10 @@ import kotlinx.coroutines.launch
 internal fun PlayerBottomSheet(
     title: String,
     onDismissRequest: () -> Unit,
-    isTv: Boolean = false,
     tonalElevation: Dp = 0.dp,
     dismissRequested: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    if (isTv) {
-        ModalBottomSheet(
-            onDismissRequest = onDismissRequest,
-            containerColor = IdealPlayerColors.Surface,
-            tonalElevation = tonalElevation,
-            content = content
-        )
-        return
-    }
-
     val state = rememberModalBottomSheetState(
         skipPartiallyExpanded = true,
         // The scaffold must not offer a collapse accessibility action for a skipped state.

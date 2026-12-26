@@ -1,6 +1,7 @@
 package com.idealplayer.app.core.security
 
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import java.security.KeyStore
 import java.util.Base64
@@ -32,6 +33,10 @@ internal class AndroidKeystoreSecretKeyProvider @Inject constructor() : Resettab
     override fun getOrCreate(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        // Generating over an existing entry would silently discard the key of every stored secret.
+        if (keyStore.containsAlias(KEY_ALIAS)) {
+            throw java.security.UnrecoverableKeyException("Stored key is not readable")
+        }
         return generateKey()
     }
 
@@ -82,40 +87,39 @@ class SecretEnvelopeCodec private constructor(
     internal constructor(keyProvider: SecretKeyProvider, testOnly: Unit = Unit) : this(keyProvider)
     fun encrypt(plaintext: String): String {
         if (plaintext.isBlank() || isEncrypted(plaintext)) return plaintext
-        return try {
-            encryptWithKey(plaintext, provider.getOrCreate())
-        } catch (_: java.security.InvalidKeyException) {
-            encryptWithReplacementKey(plaintext)
-        } catch (_: java.security.UnrecoverableKeyException) {
-            encryptWithReplacementKey(plaintext)
-        }
+        return PREFIX + sealWithStoredKey(plaintext.toByteArray(Charsets.UTF_8), AAD)
     }
 
-    private fun encryptWithReplacementKey(plaintext: String): String {
+    /**
+     * Replacing the key makes every stored password, stream address and PIN unreadable. The Keystore
+     * service can fail for a moment, for example right after boot, so ask again before doing that.
+     */
+    private fun sealWithStoredKey(bytes: ByteArray, aad: ByteArray): String {
+        var attempt = 0
+        while (true) {
+            val failure = try {
+                return seal(bytes, provider.getOrCreate(), aad)
+            } catch (error: java.security.InvalidKeyException) {
+                error
+            } catch (error: java.security.UnrecoverableKeyException) {
+                error
+            }
+            if (failure is KeyPermanentlyInvalidatedException || attempt == KEY_RETRY_DELAYS_MS.size) break
+            Thread.sleep(KEY_RETRY_DELAYS_MS[attempt++])
+        }
         val resettableProvider = provider as? ResettableSecretKeyProvider ?: throw IllegalStateException(
             "Secret key is unavailable and cannot be recreated"
         )
         synchronized(batchKeys) { batchKeys.clear() }
-        return encryptWithKey(plaintext, resettableProvider.reset())
+        return seal(bytes, resettableProvider.reset(), aad)
     }
-
-    private fun encryptWithKey(plaintext: String, key: SecretKey): String =
-        PREFIX + seal(plaintext.toByteArray(Charsets.UTF_8), key, AAD)
 
     /** One Keystore wrap per bounded batch, with fresh AES-GCM nonces for every value. */
     fun encryptBatch(values: List<String>): List<String> {
         require(values.size <= 1_000) { "Secret batch must be bounded" }
         if (values.none { it.isNotBlank() && !isEncrypted(it) }) return values
         val key = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-        fun wrap(): String = seal(key.encoded, provider.getOrCreate(), KEY_AAD)
-        val wrapped = try {
-            wrap()
-        } catch (error: Exception) {
-            if (error !is java.security.InvalidKeyException && error !is java.security.UnrecoverableKeyException) throw error
-            val resettable = provider as? ResettableSecretKeyProvider ?: throw error
-            synchronized(batchKeys) { batchKeys.clear() }
-            seal(key.encoded, resettable.reset(), KEY_AAD)
-        }
+        val wrapped = sealWithStoredKey(key.encoded, KEY_AAD)
         synchronized(batchKeys) { batchKeys[wrapped] = key }
         return values.map { value ->
             if (value.isBlank() || isEncrypted(value)) value
@@ -214,6 +218,7 @@ class SecretEnvelopeCodec private constructor(
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val IV_BYTES = 12
         private const val TAG_BITS = 128
+        private val KEY_RETRY_DELAYS_MS = longArrayOf(50, 200, 500)
         private val AAD = "IdealPlayer:source-secret:v1".toByteArray(Charsets.UTF_8)
         private val KEY_AAD = "IdealPlayer:source-batch-key:v2".toByteArray(Charsets.UTF_8)
         private val BATCH_AAD = "IdealPlayer:source-batch-secret:v2".toByteArray(Charsets.UTF_8)

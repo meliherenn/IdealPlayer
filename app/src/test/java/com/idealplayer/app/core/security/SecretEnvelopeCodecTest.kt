@@ -123,4 +123,25 @@ class SecretEnvelopeCodecTest {
         assertThat(recoveringCodec.decode(encrypted))
             .isEqualTo(SecretDecodeResult.Available("new-secret", wasEncrypted = true))
     }
+
+    @Test
+    fun `a momentary keystore fault does not cost the stored secrets`() {
+        val key = javax.crypto.spec.SecretKeySpec(ByteArray(16) { 3 }, "AES")
+        var faults = 0
+        var resets = 0
+        val codec = SecretEnvelopeCodec(object : ResettableSecretKeyProvider {
+            override fun getOrCreate(): SecretKey {
+                if (faults > 0) { faults--; throw java.security.UnrecoverableKeyException("busy") }
+                return key
+            }
+            override fun reset(): SecretKey { resets++; return key }
+        })
+        val stored = codec.encrypt("first")
+        faults = 2
+        val single = codec.encrypt("second")
+        faults = 2
+        val batch = codec.encryptBatch(listOf("third")).single()
+        assertThat(resets).isEqualTo(0)
+        assertThat(listOf(stored, single, batch).map(codec::decryptOrEmpty)).containsExactly("first", "second", "third").inOrder()
+    }
 }

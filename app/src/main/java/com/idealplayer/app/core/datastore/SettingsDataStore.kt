@@ -1,5 +1,6 @@
 package com.idealplayer.app.core.datastore
 
+import com.idealplayer.app.core.common.retryOnStorageError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOn
 
@@ -21,7 +22,7 @@ val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "id
 
 data class AppSettings(
     // App General
-    val appLanguage: String = "tr",
+    val appLanguage: String = "system",
     val playerEngine: String = "EXOPLAYER",
 
 
@@ -157,9 +158,9 @@ class SettingsDataStore @Inject constructor(
         }
     }
 
-    val settings: Flow<AppSettings> = store.data.map { prefs ->
+    val settings: Flow<AppSettings> = store.data.retryOnStorageError().map { prefs ->
         AppSettings(
-            appLanguage = prefs[Keys.APP_LANGUAGE] ?: "tr",
+            appLanguage = prefs[Keys.APP_LANGUAGE] ?: "system",
             playerEngine = prefs[Keys.PLAYER_ENGINE] ?: "EXOPLAYER",
 
             seekForwardMs = prefs[Keys.SEEK_FORWARD] ?: Constants.DEFAULT_SEEK_FORWARD_MS,
@@ -211,6 +212,18 @@ class SettingsDataStore @Inject constructor(
         .flowOn(Dispatchers.IO)
 
     // ━━━━━━ App General ━━━━━━
+    /**
+     * New installs follow the device language. Earlier versions showed Turkish until a language was
+     * picked, so an install that already used a list keeps what its owner has been seeing.
+     */
+    suspend fun initializeAppLanguage() {
+        store.edit { prefs ->
+            if (Keys.APP_LANGUAGE !in prefs) {
+                prefs[Keys.APP_LANGUAGE] = if (Keys.LAST_PLAYLIST_ID in prefs) "tr" else "system"
+            }
+        }
+    }
+
     suspend fun updateAppLanguage(language: String) { store.edit { it[Keys.APP_LANGUAGE] = language } }
     suspend fun updatePlayerEngine(engine: String) { store.edit { it[Keys.PLAYER_ENGINE] = engine } }
 

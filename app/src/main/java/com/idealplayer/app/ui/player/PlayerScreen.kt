@@ -47,6 +47,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.platform.ClipEntry
@@ -91,10 +94,13 @@ fun PlayerScreen(
     contentType: String,
     startPosition: Long,
     groupContext: String,
-    isTv: Boolean,
     onBack: () -> Unit,
     catchupStart: Long = 0,
     catchupEnd: Long = 0,
+    /** Set only where the player shares the screen with a list, to use the whole screen and back. */
+    onToggleFullscreen: (() -> Unit)? = null,
+    isFullscreen: Boolean = false,
+    onLiveChannelChanged: (Long) -> Unit = {},
     viewModel: PlayerViewModel = hiltViewModel()
 ) {
     // The root only reacts to playback metadata. The moving position lives in this raw State,
@@ -124,7 +130,7 @@ fun PlayerScreen(
         sheetState = sheetState.open(
             sheet = sheet,
             settingsSection = section,
-            animateTransition = !isTv
+            animateTransition = true
         )
     }
     // Screen lock — mobile only
@@ -152,13 +158,15 @@ fun PlayerScreen(
     val playPauseFocusRequester = remember { FocusRequester() }
 
     val displayTitle = session.title.ifBlank { title }
-    val isLivePlayback = (contentType == ContentType.LIVE.name || session.currentChannel != null) && !session.isCatchup && catchupStart == 0L
+    val isLivePlayback = (contentType == ContentType.LIVE.name || session.currentChannel != null) && !session.isCatchup &&
+        // Until the session is loaded the route decides; after "go live" the session does.
+        !(catchupStart != 0L && session.currentChannel == null)
     val isSeriesPlayback = contentType == ContentType.SERIES.name || session.currentEpisode != null
     val liveLabel = stringResource(R.string.player_content_live)
     val overlaySubtitle = when {
         isLivePlayback -> listOfNotNull(
             session.currentChannel?.groupTitle?.takeIf { it.isNotBlank() },
-            session.liveGroup.takeIf { it.isNotBlank() },
+            session.liveGroup.takeIf { it.isNotBlank() && !VirtualLiveGroups.isVirtual(it) },
             liveLabel
         ).distinct().joinToString(" • ")
         isSeriesPlayback && session.currentEpisode != null -> episodeLabel(session.currentEpisode!!)
@@ -183,10 +191,9 @@ fun PlayerScreen(
         !playerState.isPlaybackConfirmed
     // Cancel hides the card for this next episode only; the following episode offers its own.
     var upNextDismissedForId by rememberSaveable { mutableStateOf<Long?>(null) }
-    val showUpNext by remember(isTv, isSeriesPlayback, session.nextEpisode, showSettingsSheet) {
+    val showUpNext by remember(isSeriesPlayback, session.nextEpisode, showSettingsSheet) {
         derivedStateOf {
         val progressState = rawPlayerState.value
-        !isTv &&
             !showSettingsSheet &&
             isSeriesPlayback &&
             session.nextEpisode != null &&
@@ -227,17 +234,9 @@ fun PlayerScreen(
             }
     }
 
-    // Register player screen as active so onUserLeaveHint() triggers PiP
-    DisposableEffect(Unit) {
-        (activity as? com.idealplayer.app.MainActivity)?.isPlayerScreenActive = true
-        onDispose {
-            (activity as? com.idealplayer.app.MainActivity)?.isPlayerScreenActive = false
-        }
-    }
-
     // Manual fullscreen/rotation toggle on phones (works even with system rotation lock enabled)
     val configuration = LocalConfiguration.current
-    val isPhoneDevice = !isTv && configuration.smallestScreenWidthDp < 600
+    val isPhoneDevice = configuration.smallestScreenWidthDp < 600
     val isCurrentlyLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val previousOrientation = remember(activity) {
         activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -266,6 +265,15 @@ fun PlayerScreen(
             isChannelSwitching
     }
 
+    // Leaving the app enters PiP only while something is playing; a paused film or an error card
+    // has nothing to show in a floating window.
+    DisposableEffect(activity, playbackActive) {
+        (activity as? com.idealplayer.app.MainActivity)?.isPlayerScreenActive = playbackActive
+        onDispose {
+            (activity as? com.idealplayer.app.MainActivity)?.isPlayerScreenActive = false
+        }
+    }
+
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
     // KEEP SCREEN ON — prevents screen from turning off during playback
     // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -289,16 +297,15 @@ fun PlayerScreen(
         }
     }
 
-    // Enter immersive on first composition, exit on dispose
+    // The activity already draws edge to edge; only the bars and the brightness are ours to undo.
     DisposableEffect(activity) {
-        activity?.window?.let { window ->
-            WindowCompat.setDecorFitsSystemWindows(window, false)
-        }
         onDispose {
-            activity?.window?.let { window ->
-                WindowCompat.setDecorFitsSystemWindows(window, true)
-            }
             insetsController?.show(WindowInsetsCompat.Type.systemBars())
+            activity?.window?.let { window ->
+                window.attributes = window.attributes.apply {
+                    screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                }
+            }
         }
     }
 
@@ -339,9 +346,8 @@ fun PlayerScreen(
 
     // Load EPG when channel changes
     val currentChannel = session.currentChannel
-    LaunchedEffect(currentChannel?.id, currentChannel?.epgChannelId, currentChannel?.name) {
-        viewModel.loadEpgForChannel(currentChannel)
-    }
+    LiveEpgRefreshEffect(viewModel, currentChannel)
+    FailedSwitchNoticeEffect(viewModel)
 
     LaunchedEffect(liveChannelSwitch.errorMessage) {
         if (!liveChannelSwitch.errorMessage.isNullOrBlank()) {
@@ -356,24 +362,33 @@ fun PlayerScreen(
     }
 
     // Auto-hide controls
-    LaunchedEffect(controlsVisible, playerState.isPlaying, isScrubbing) {
-        if (controlsVisible && playerState.isPlaying && !isScrubbing) {
-            delay(settings.controllerAutoHideMs)
+    val autoHideMs = controlsAutoHideMs(settings.controllerAutoHideMs)
+    LaunchedEffect(controlsVisible, playerState.isPlaying, isScrubbing, autoHideMs) {
+        if (autoHideMs != null && controlsVisible && playerState.isPlaying && !isScrubbing) {
+            delay(autoHideMs)
             controlsVisible = false
         }
+    }
+
+    val playingChannelId = session.currentChannel?.id
+    LaunchedEffect(playingChannelId) {
+        playingChannelId?.let(onLiveChannelChanged)
+    }
+    val leavePlayer: () -> Unit = {
+        if (isFullscreen && onToggleFullscreen != null) onToggleFullscreen() else viewModel.exitPlayer(onBack)
     }
 
     // Handle back — optimized: navigate FIRST, release async
     BackHandler {
         when {
-            isScreenLocked && !isTv -> {
+            isScreenLocked -> {
                 isScreenLocked = false
                 controlsVisible = true
             }
             sheetState.hasOpenSheet -> {
-                sheetState = sheetState.requestDismiss(animate = !isTv)
+                sheetState = sheetState.requestDismiss(animate = true)
             }
-            else -> viewModel.exitPlayer(onBack)
+            else -> leavePlayer()
         }
     }
 
@@ -382,52 +397,7 @@ fun PlayerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .playerSheetBackgroundHidden(!isTv && sheetState.hasOpenSheet)
-            .then(
-                if (isTv) {
-                    Modifier.onKeyEvent { event ->
-                        if (event.type == KeyEventType.KeyDown) {
-                            when (event.key) {
-                                Key.DirectionCenter, Key.Enter -> {
-                                    if (!controlsVisible) { controlsVisible = true; true }
-                                    else { viewModel.togglePlayPause(); true }
-                                }
-                                Key.DirectionRight -> { viewModel.seekForward(); controlsVisible = true; true }
-                                Key.DirectionLeft -> { viewModel.seekBackward(); controlsVisible = true; true }
-                                Key.DirectionUp -> {
-                                    if (!controlsVisible && isLivePlayback) {
-                                        viewModel.playNextChannel()
-                                        true
-                                    } else {
-                                        controlsVisible = true; true
-                                    }
-                                }
-                                Key.DirectionDown -> {
-                                    if (!controlsVisible && isLivePlayback) {
-                                        viewModel.playPreviousChannel()
-                                        true
-                                    } else {
-                                        controlsVisible = true; true
-                                    }
-                                }
-                                Key.Back, Key.Escape -> {
-                                    if (sheetState.hasOpenSheet) {
-                                        sheetState = sheetState.requestDismiss(animate = false); true
-                                    } else if (controlsVisible) {
-                                        controlsVisible = false; true
-                                    } else {
-                                        viewModel.exitPlayer(onBack); true
-                                    }
-                                }
-                                Key.MediaPlayPause, Key.Spacebar -> { viewModel.togglePlayPause(); controlsVisible = true; true }
-                                else -> false
-                            }
-                        } else false
-                    }
-                } else {
-                    Modifier
-                }
-            )
+            .playerSheetBackgroundHidden(sheetState.hasOpenSheet)
     ) {
         PlayerSurfaceHost(
             modifier = Modifier
@@ -462,104 +432,122 @@ fun PlayerScreen(
         // Keep mobile gestures above AndroidView/SurfaceView player implementations so the video
         // surface cannot consume the first tap that should reveal controls. Playback chrome and
         // the lock overlay are composed after this layer and therefore remain the topmost targets.
-        if (!isTv) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .zIndex(PLAYER_GESTURE_Z_INDEX)
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onTap = { if (!isDragging) controlsVisible = !controlsVisible },
-                            onDoubleTap = { offset ->
-                                if (isDragging) return@detectTapGestures
-                                val screenWidth = size.width
-                                if (offset.x < screenWidth / 3) viewModel.seekBackward()
-                                else if (offset.x > screenWidth * 2 / 3) viewModel.seekForward()
-                                else viewModel.togglePlayPause()
-                                controlsVisible = true
-                            }
-                        )
+        val toggleControlsLabel = stringResource(
+            if (controlsVisible) R.string.player_hide_controls else R.string.player_show_controls
+        )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .zIndex(PLAYER_GESTURE_Z_INDEX)
+                // pointerInput alone is invisible to TalkBack and switch access.
+                .semantics {
+                    contentDescription = toggleControlsLabel
+                    role = Role.Button
+                    onClick(label = toggleControlsLabel) {
+                        controlsVisible = !controlsVisible
+                        true
                     }
-                    .pointerInput(maxVolume) {
-                        detectDragGestures(
-                            onDragStart = { offset: androidx.compose.ui.geometry.Offset ->
-                                dragType = MobilePlayerGesturePolicy.targetFor(
-                                    startX = offset.x,
-                                    width = size.width.toFloat()
-                                )
-                                isDragging = true
-                                showDragIndicator = true
-                                dragValue = when (dragType) {
-                                    MobilePlayerGestureTarget.BRIGHTNESS -> {
-                                        val lp = activity?.window?.attributes
-                                        (lp?.screenBrightness ?: 0.5f).coerceIn(0f, 1f)
-                                    }
-                                    else -> audioManager.getStreamVolume(
-                                        android.media.AudioManager.STREAM_MUSIC
-                                    ).toFloat() / maxVolume.toFloat()
-                                }
-                                dragContinuousValue = dragValue
-                                lastAppliedVolume = audioManager.getStreamVolume(
-                                    android.media.AudioManager.STREAM_MUSIC
-                                )
-                            },
-                            onDragEnd = {
-                                isDragging = false
-                                dragType = null
-                            },
-                            onDragCancel = {
-                                isDragging = false
-                                dragType = null
-                            },
-                            onDrag = { _: androidx.compose.ui.input.pointer.PointerInputChange,
-                                       dragAmount: androidx.compose.ui.geometry.Offset ->
-                                when (dragType) {
-                                    MobilePlayerGestureTarget.BRIGHTNESS -> {
-                                        val win = activity?.window ?: return@detectDragGestures
-                                        val lp = win.attributes
-                                        val baseBrightness = lp.screenBrightness
-                                            .takeIf { it >= 0f }
-                                            ?: dragContinuousValue
-                                                .takeIf { it > 0f }
-                                            ?: 0.5f
-                                        val newBrightness = MobilePlayerGesturePolicy.adjustedFraction(
-                                            currentFraction = baseBrightness,
-                                            dragDeltaY = dragAmount.y,
-                                            height = size.height.toFloat(),
-                                            minimum = 0.01f
-                                        )
-                                        lp.screenBrightness = newBrightness
-                                        win.attributes = lp
-                                        dragValue = newBrightness
-                                        dragContinuousValue = newBrightness
-                                    }
-                                    MobilePlayerGestureTarget.VOLUME -> {
-                                        val newVolumeFraction = MobilePlayerGesturePolicy.adjustedFraction(
-                                            currentFraction = dragContinuousValue,
-                                            dragDeltaY = dragAmount.y,
-                                            height = size.height.toFloat()
-                                        )
-                                        val newVolume = (newVolumeFraction * maxVolume.toFloat())
-                                            .roundToInt()
-                                            .coerceIn(0, maxVolume)
-                                        if (newVolume != lastAppliedVolume) {
-                                            audioManager.setStreamVolume(
-                                                android.media.AudioManager.STREAM_MUSIC,
-                                                newVolume,
-                                                0
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = { if (!isDragging) controlsVisible = !controlsVisible },
+                        onDoubleTap = { offset ->
+                            if (isDragging) return@detectTapGestures
+                            val screenWidth = size.width
+                            if (offset.x < screenWidth / 3) viewModel.seekBackward()
+                            else if (offset.x > screenWidth * 2 / 3) viewModel.seekForward()
+                            else viewModel.togglePlayPause()
+                            controlsVisible = true
+                        }
+                    )
+                }
+                .pointerInput(maxVolume) {
+                    detectDragGestures(
+                        onDragStart = { offset: androidx.compose.ui.geometry.Offset ->
+                            dragType = MobilePlayerGesturePolicy.targetFor(
+                                startX = offset.x,
+                                width = size.width.toFloat()
+                            )
+                            isDragging = true
+                            showDragIndicator = true
+                            dragValue = when (dragType) {
+                                MobilePlayerGestureTarget.BRIGHTNESS -> {
+                                    val lp = activity?.window?.attributes
+                                    // Negative means "use the system setting", so start from that.
+                                    lp?.screenBrightness?.takeIf { it >= 0f }
+                                        ?: MobilePlayerGesturePolicy.systemBrightnessFraction(
+                                            android.provider.Settings.System.getInt(
+                                                context.contentResolver,
+                                                android.provider.Settings.System.SCREEN_BRIGHTNESS,
+                                                -1
                                             )
-                                            lastAppliedVolume = newVolume
-                                        }
-                                        dragContinuousValue = newVolumeFraction
-                                        dragValue = newVolumeFraction
-                                    }
-                                    null -> Unit
+                                        )
                                 }
+                                else -> audioManager.getStreamVolume(
+                                    android.media.AudioManager.STREAM_MUSIC
+                                ).toFloat() / maxVolume.toFloat()
                             }
-                        )
-                    }
-            )
-        }
+                            dragContinuousValue = dragValue
+                            lastAppliedVolume = audioManager.getStreamVolume(
+                                android.media.AudioManager.STREAM_MUSIC
+                            )
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            dragType = null
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            dragType = null
+                        },
+                        onDrag = { _: androidx.compose.ui.input.pointer.PointerInputChange,
+                                   dragAmount: androidx.compose.ui.geometry.Offset ->
+                            when (dragType) {
+                                MobilePlayerGestureTarget.BRIGHTNESS -> {
+                                    val win = activity?.window ?: return@detectDragGestures
+                                    val lp = win.attributes
+                                    val baseBrightness = lp.screenBrightness
+                                        .takeIf { it >= 0f }
+                                        ?: dragContinuousValue
+                                            .takeIf { it > 0f }
+                                        ?: 0.5f
+                                    val newBrightness = MobilePlayerGesturePolicy.adjustedFraction(
+                                        currentFraction = baseBrightness,
+                                        dragDeltaY = dragAmount.y,
+                                        height = size.height.toFloat(),
+                                        minimum = 0.01f
+                                    )
+                                    lp.screenBrightness = newBrightness
+                                    win.attributes = lp
+                                    dragValue = newBrightness
+                                    dragContinuousValue = newBrightness
+                                }
+                                MobilePlayerGestureTarget.VOLUME -> {
+                                    val newVolumeFraction = MobilePlayerGesturePolicy.adjustedFraction(
+                                        currentFraction = dragContinuousValue,
+                                        dragDeltaY = dragAmount.y,
+                                        height = size.height.toFloat()
+                                    )
+                                    val newVolume = (newVolumeFraction * maxVolume.toFloat())
+                                        .roundToInt()
+                                        .coerceIn(0, maxVolume)
+                                    if (newVolume != lastAppliedVolume) {
+                                        audioManager.setStreamVolume(
+                                            android.media.AudioManager.STREAM_MUSIC,
+                                            newVolume,
+                                            0
+                                        )
+                                        lastAppliedVolume = newVolume
+                                    }
+                                    dragContinuousValue = newVolumeFraction
+                                    dragValue = newVolumeFraction
+                                }
+                                null -> Unit
+                            }
+                        }
+                    )
+                }
+        )
 
         // Buffering indicator
         if (showBufferingOverlay) {
@@ -570,7 +558,7 @@ fun PlayerScreen(
         }
 
         // ─── Brightness / Volume drag indicator ─────────────────────────────────
-        if (!isTv && showDragIndicator && dragType != null) {
+        if (showDragIndicator && dragType != null) {
             LaunchedEffect(isDragging) {
                 if (!isDragging) {
                     delay(1500)
@@ -612,7 +600,7 @@ fun PlayerScreen(
         }
 
         // ─── Sleep Timer badge (top-right, always visible when active) ──────────
-        if (!isTv && sleepTimerState.isActive) {
+        if (sleepTimerState.isActive) {
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -870,7 +858,7 @@ fun PlayerScreen(
 
         // A2 touch overlay — Mobile and Tablet share behavior but use native Figma geometry.
         AnimatedVisibility(
-            visible = controlsVisible && !isTv && !isPipMode &&
+            visible = controlsVisible && !isPipMode &&
                 (!isChannelSwitching || isLivePlayback),
             enter = fadeIn(tween(200)),
             exit = fadeOut(tween(300))
@@ -903,7 +891,9 @@ fun PlayerScreen(
                     isSeriesPlayback -> session.nextEpisode != null
                     else -> false
                 },
-                onBack = { viewModel.exitPlayer(onBack) },
+                onBack = leavePlayer,
+                onToggleFullscreen = onToggleFullscreen,
+                isFullscreen = isFullscreen,
                 onPreviousContent = {
                     when {
                         isLivePlayback -> viewModel.playPreviousChannel()
@@ -932,9 +922,14 @@ fun PlayerScreen(
                         viewModel.seekTo(target)
                     }
                 },
+                isCatchup = session.isCatchup,
                 onGoLive = {
-                    if (playerState.duration > 0L && playerState.isSeekable) {
+                    if (session.isCatchup) {
+                        session.currentChannel?.let { viewModel.playChannel(it) }
+                    } else if (playerState.duration > 0L && playerState.isSeekable) {
                         viewModel.seekTo(playerState.duration)
+                    } else {
+                        viewModel.retryCurrent(manual = true)
                     }
                 },
                 onOpenAudio = { openSheet(PlayerModalSheet.SETTINGS, "audio") },
@@ -966,256 +961,11 @@ fun PlayerScreen(
             )
         }
 
-        // Compatibility overlay for legacy callers that still route TV through PlayerScreen.
-        AnimatedVisibility(
-            visible = controlsVisible && isTv && !isPipMode &&
-                (!isChannelSwitching || isLivePlayback),
-            enter = fadeIn(tween(200)),
-            exit = fadeOut(tween(300))
-        ) {
-            Box(
-                modifier = Modifier.fillMaxSize()
-                    .background(Brush.verticalGradient(
-                        colors = listOf(IdealPlayerColors.OverlayDark, Color.Transparent, Color.Transparent, IdealPlayerColors.OverlayDark),
-                        startY = 0f,
-                        endY = Float.MAX_VALUE
-                    ))
-            ) {
-                // Top bar
-                Row(
-                    modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter)
-                        .statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    PlayerControlButton(icon = Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.player_back),
-                        onClick = { viewModel.exitPlayer(onBack) })
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Text(displayTitle, style = MaterialTheme.typography.titleLarge, color = Color.White,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    Spacer(modifier = Modifier.width(12.dp))
-                    if (!isTv && isSeriesPlayback) {
-                        PlayerControlButton(
-                            icon = Icons.Filled.SkipPrevious,
-                            contentDescription = stringResource(R.string.previous_episode),
-                            size = 22.dp,
-                            onClick = { viewModel.playPreviousEpisode() },
-                            modifier = Modifier.alpha(if (session.previousEpisode != null) 1f else 0.45f)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        PlayerControlButton(
-                            icon = Icons.Filled.SkipNext,
-                            contentDescription = stringResource(R.string.next_episode),
-                            size = 22.dp,
-                            onClick = { viewModel.playNextEpisode() },
-                            modifier = Modifier.alpha(if (session.nextEpisode != null) 1f else 0.45f)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                    }
-                    if (!isTv && isLivePlayback) {
-                        PlayerControlButton(
-                            icon = Icons.AutoMirrored.Filled.List,
-                            contentDescription = stringResource(R.string.channel_list),
-                            size = 22.dp,
-                            onClick = { openSheet(PlayerModalSheet.CHANNELS, null) }
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                    }
-                }
-
-                // Center play/pause controls
-                Row(
-                    modifier = Modifier.align(Alignment.Center),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(if (isTv) 40.dp else 28.dp)
-                ) {
-                    if (isLivePlayback && !isTv) {
-                        PlayerControlButton(
-                            icon = Icons.Filled.SkipPrevious,
-                            contentDescription = stringResource(R.string.previous_channel),
-                            size = 40.dp,
-                            onClick = { viewModel.playPreviousChannel() },
-                            modifier = Modifier.alpha(
-                                if (previousLiveChannel != null) 1f else 0.45f
-                            )
-                        )
-                    } else {
-                        PlayerControlButton(icon = Icons.Filled.Replay10, contentDescription = pluralStringResource(R.plurals.seek_backward_short, (settings.seekBackwardMs / 1_000L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(), (settings.seekBackwardMs / 1_000L).coerceAtLeast(1L)),
-                            size = if (isTv) 48.dp else 40.dp,
-                            onClick = { viewModel.seekBackward() })
-                    }
-
-                    IconButton(
-                        onClick = { viewModel.togglePlayPause() },
-                        modifier = Modifier
-                            .size(if (isTv) 72.dp else 56.dp)
-                            .background(Color.Black.copy(alpha = 0.5f), CircleShape)
-                            .focusRequester(playPauseFocusRequester)
-                    ) {
-                        Icon(
-                            imageVector = if (playerState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = if (playerState.isPlaying) stringResource(R.string.action_pause) else stringResource(R.string.action_play),
-                            tint = Color.White,
-                            modifier = Modifier.size(if (isTv) 48.dp else 40.dp)
-                        )
-                    }
-
-                    if (isLivePlayback && !isTv) {
-                        PlayerControlButton(
-                            icon = Icons.Filled.SkipNext,
-                            contentDescription = stringResource(R.string.next_channel),
-                            size = 40.dp,
-                            onClick = { viewModel.playNextChannel() },
-                            modifier = Modifier.alpha(
-                                if (nextLiveChannel != null) 1f else 0.45f
-                            )
-                        )
-                    } else {
-                        PlayerControlButton(icon = Icons.Filled.Forward10, contentDescription = pluralStringResource(R.plurals.seek_forward_short, (settings.seekForwardMs / 1_000L).coerceIn(1L, Int.MAX_VALUE.toLong()).toInt(), (settings.seekForwardMs / 1_000L).coerceAtLeast(1L)),
-                            size = if (isTv) 48.dp else 40.dp,
-                            onClick = { viewModel.seekForward() })
-                    }
-                }
-
-                // Bottom controls
-                Column(
-                    modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter)
-                        .navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)
-                ) {
-                    // EPG mini strip — live TV only, when EPG data available
-                    if (isLivePlayback && currentEpgProgram != null && !isPipMode) {
-                        EpgMiniStrip(
-                            currentProgram = currentEpgProgram,
-                            nextProgram = nextEpgProgram
-                        )
-                        Spacer(Modifier.height(4.dp))
-                    }
-                    // Progress bar
-
-                    if (!isLivePlayback && playerState.duration > 0L) {
-                        val displayedPosition = if (isScrubbing || pendingSeekPosition != null) {
-                            scrubPosition
-                        } else {
-                            playerState.currentPosition
-                        }.coerceIn(0L, playerState.duration)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(StringUtils.formatDuration(displayedPosition),
-                                style = MaterialTheme.typography.labelSmall, color = Color.White)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Box(modifier = Modifier.weight(1f)) {
-                                Slider(
-                                    value = (displayedPosition.toDouble() / playerState.duration.toDouble())
-                                        .toFloat()
-                                        .coerceIn(0f, 1f),
-                                    onValueChange = { fraction ->
-                                        isScrubbing = true
-                                        pendingSeekPosition = null
-                                        scrubPosition = (fraction.coerceIn(0f, 1f) * playerState.duration)
-                                            .toLong()
-                                            .coerceIn(0L, playerState.duration)
-                                    },
-                                    onValueChangeFinished = {
-                                        if (isScrubbing) {
-                                            val target = scrubPosition.coerceIn(0L, playerState.duration)
-                                            isScrubbing = false
-                                            pendingSeekPosition = target
-                                            viewModel.seekTo(target)
-                                        }
-                                    },
-                                    enabled = playerState.isSeekable,
-                                    valueRange = 0f..1f,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = IdealPlayerColors.Primary,
-                                        activeTrackColor = IdealPlayerColors.Primary,
-                                        inactiveTrackColor = Color.White.copy(alpha = 0.3f)
-                                    ),
-                                    modifier = Modifier.focusable()
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(StringUtils.formatDuration(playerState.duration),
-                                style = MaterialTheme.typography.labelSmall, color = Color.White)
-                        }
-                    }
-
-                    // Bottom toolbar
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Speed button
-                        PlayerControlButton(
-                            icon = Icons.Filled.Speed,
-                            contentDescription = stringResource(R.string.setting_playback_speed),
-                            label = "${playerState.playbackSpeed}x",
-                            onClick = { /* handled in settings sheet */ openSheet(PlayerModalSheet.SETTINGS, null) }
-                        )
-
-                        if (isLivePlayback) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            PlayerControlButton(
-                                icon = Icons.AutoMirrored.Filled.List,
-                                contentDescription = stringResource(R.string.channel_list),
-                                label = session.liveGroup.ifBlank { stringResource(R.string.channels) },
-                                onClick = { openSheet(PlayerModalSheet.CHANNELS, null) }
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.weight(1f))
-
-                        // Resolution indicator (if adaptive stream)
-                        if (playerState.currentVideoResolution.isNotBlank()) {
-                            Surface(shape = RoundedCornerShape(4.dp), color = Color.White.copy(alpha = 0.15f)) {
-                                Text(playerState.currentVideoResolution,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.8f),
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-                            }
-                            Spacer(modifier = Modifier.width(4.dp))
-                        }
-
-                        // Sleep timer button — mobile only
-                        if (!isTv) {
-                            PlayerControlButton(
-                                icon = Icons.Filled.Bedtime,
-                                contentDescription = stringResource(R.string.player_sleep_timer),
-                                label = if (sleepTimerState.isActive) sleepTimerState.remainingFormatted else null,
-                                onClick = { openSheet(PlayerModalSheet.SLEEP_TIMER, null) }
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                        }
-
-                        // Screen lock button — mobile only
-                        if (!isTv) {
-                            PlayerControlButton(
-                                icon = Icons.Filled.Lock,
-                                contentDescription = stringResource(R.string.player_lock_screen),
-                                onClick = {
-                                    isScreenLocked = true
-                                    controlsVisible = false
-                                }
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                        }
-
-                        // Settings button (opens bottom sheet)
-                        PlayerControlButton(
-                            icon = Icons.Filled.Settings,
-                            contentDescription = stringResource(R.string.nav_settings),
-                            onClick = { openSheet(PlayerModalSheet.SETTINGS, null) }
-                        )
-                    }
-                }
-            }
-        }
     }
 
     // ─── Screen Lock Overlay ────────────────────────────────────────────────────
     // Sits above all content, blocks all touches when active
-    if (isScreenLocked && !isTv) {
+    if (isScreenLocked) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1243,14 +993,15 @@ fun PlayerScreen(
             ) {
                 Row(
                     modifier = Modifier
-                        .clickable { isScreenLocked = false; controlsVisible = true }
+                        .clickable(role = Role.Button) { isScreenLocked = false; controlsVisible = true }
+                        .heightIn(min = 48.dp)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Filled.LockOpen,
-                        contentDescription = stringResource(R.string.player_unlock_screen),
+                        contentDescription = null,
                         tint = Color.White,
                         modifier = Modifier.size(18.dp)
                     )
@@ -1269,7 +1020,6 @@ fun PlayerScreen(
             PlayerBottomSheet(
                 title = stringResource(R.string.player_sleep_timer),
                 onDismissRequest = { sheetState = sheetState.onActiveSheetDismissed() },
-                isTv = isTv,
                 tonalElevation = 8.dp,
                 dismissRequested = sheetState.isDismissing
             ) {
@@ -1303,7 +1053,7 @@ fun PlayerScreen(
                                 )
                                 .clickable {
                                     viewModel.setSleepTimer(minutes)
-                                    sheetState = sheetState.requestDismiss(animate = !isTv)
+                                    sheetState = sheetState.requestDismiss(animate = true)
                                 }
                                 .padding(horizontal = 12.dp, vertical = 14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1333,7 +1083,7 @@ fun PlayerScreen(
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable {
                                     viewModel.cancelSleepTimer()
-                                    sheetState = sheetState.requestDismiss(animate = !isTv)
+                                    sheetState = sheetState.requestDismiss(animate = true)
                                 }
                                 .padding(horizontal = 12.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1355,7 +1105,6 @@ fun PlayerScreen(
             ChannelSwitchSheet(
                 channels = session.availableChannels,
                 currentChannelId = liveChannelSwitch.targetChannelId ?: session.currentChannel?.id ?: contentId,
-                isTv = isTv,
                 epgPrograms = channelListEpgPrograms,
                 dismissRequested = sheetState.isDismissing,
                 onDismiss = { sheetState = sheetState.onActiveSheetDismissed() },
@@ -1371,7 +1120,6 @@ fun PlayerScreen(
             PlayerSettingsSheet(
                 playerState = playerState,
                 diagnostics = diagnostics,
-                isTv = isTv,
                 initialSection = sheetState.settingsInitialSection,
                 isLivePlayback = isLivePlayback,
                 sleepTimerRemaining = sleepTimerState.remainingFormatted.takeIf {
@@ -1415,7 +1163,6 @@ fun PlayerScreen(
                 PlayerBottomSheet(
                     title = stringResource(R.string.episodes),
                     onDismissRequest = { sheetState = sheetState.onActiveSheetDismissed() },
-                    isTv = isTv,
                     tonalElevation = 8.dp,
                     dismissRequested = sheetState.isDismissing
                 ) {
@@ -1528,6 +1275,7 @@ private fun A2TouchPlaybackOverlay(
     onNextContent: () -> Unit,
     onScrub: (Long) -> Unit,
     onScrubFinished: () -> Unit,
+    isCatchup: Boolean,
     onGoLive: () -> Unit,
     onOpenAudio: () -> Unit,
     onOpenSubtitles: () -> Unit,
@@ -1544,6 +1292,8 @@ private fun A2TouchPlaybackOverlay(
     showOrientationToggle: Boolean = false,
     isLandscape: Boolean = false,
     onToggleOrientation: () -> Unit = {},
+    onToggleFullscreen: (() -> Unit)? = null,
+    isFullscreen: Boolean = false,
     onLock: () -> Unit
 ) {
     val dimens = LocalIdealPlayerDimens.current
@@ -1645,6 +1395,18 @@ private fun A2TouchPlaybackOverlay(
                     iconSize = 24.dp
                 )
             }
+            if (onToggleFullscreen != null) {
+                A2IconButton(
+                    icon = if (isFullscreen) Icons.Filled.FullscreenExit else Icons.Filled.Fullscreen,
+                    contentDescription = stringResource(
+                        if (isFullscreen) R.string.player_fullscreen_exit else R.string.player_fullscreen_enter
+                    ),
+                    onClick = onToggleFullscreen,
+                    variant = A2ActionVariant.Ghost,
+                    size = 48.dp,
+                    iconSize = 28.dp
+                )
+            }
             if (showTopBarOptions) {
                 A2IconButton(
                     icon = Icons.Filled.Tune,
@@ -1706,7 +1468,7 @@ private fun A2TouchPlaybackOverlay(
                         onScrubFinished = onScrubFinished,
                         modifier = Modifier.weight(1f)
                     )
-                    if (isLivePlayback && canScrub) {
+                    if (isCatchup || (isLivePlayback && canScrub)) {
                         A2CompactPlayerAction(
                             icon = Icons.Filled.KeyboardDoubleArrowRight,
                             label = stringResource(R.string.player_go_live),
@@ -1792,7 +1554,8 @@ private fun A2TouchPlaybackOverlay(
                     onSeekBackward = onSeekBackward,
                     onPlayPause = onPlayPause,
                     onSeekForward = onSeekForward,
-                    onNextContent = onNextContent
+                    onNextContent = onNextContent,
+                    modifier = Modifier.fillMaxWidth()
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1848,10 +1611,12 @@ private fun A2TouchTransportRow(
     onSeekBackward: () -> Unit,
     onPlayPause: () -> Unit,
     onSeekForward: () -> Unit,
-    onNextContent: () -> Unit
+    onNextContent: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Row(
-        horizontalArrangement = Arrangement.spacedBy(A2Spacing.sm),
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(A2Spacing.sm, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
     ) {
         A2PlayerControlButton(
@@ -1915,7 +1680,8 @@ private fun A2TouchPlayerTimeline(
     val touchHeight = if (tablet) 34.dp else 28.dp
 
     Column(
-        modifier = modifier.height(if (tablet) 64.dp else 48.dp),
+        // At least the usual height; the time labels below the bar need more at large font sizes.
+        modifier = modifier.heightIn(min = if (tablet) 64.dp else 48.dp),
         verticalArrangement = Arrangement.Center
     ) {
         BoxWithConstraints(
@@ -2189,7 +1955,6 @@ private fun playerPlaybackStateLabel(state: PlaybackState): String = stringResou
 internal fun PlayerSettingsSheet(
     playerState: PlayerState,
     diagnostics: PlaybackDiagnostics,
-    isTv: Boolean,
     initialSection: String?,
     isLivePlayback: Boolean,
     sleepTimerRemaining: String?,
@@ -2209,46 +1974,6 @@ internal fun PlayerSettingsSheet(
 ) {
     var activeSection by remember(initialSection) { mutableStateOf(initialSection) }
 
-    if (isTv) {
-        com.idealplayer.app.ui.components.a2.A2Dialog(
-            onDismissRequest = onDismiss,
-            properties = androidx.compose.ui.window.DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false
-            )
-        ) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
-                Surface(
-                    modifier = Modifier.fillMaxHeight().width(340.dp).padding(16.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    color = IdealPlayerColors.Surface.copy(alpha = 0.95f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f))
-                ) {
-                    PlayerSettingsContent(
-                        playerState = playerState,
-                        diagnostics = diagnostics,
-                        isTv = true,
-                        isLivePlayback = isLivePlayback,
-                        sleepTimerRemaining = sleepTimerRemaining,
-                        activeSection = activeSection,
-                        onSectionChange = { activeSection = it },
-                        onOpenChannels = onOpenChannels,
-                        onOpenSleepTimer = onOpenSleepTimer,
-                        onLockScreen = onLockScreen,
-                        onSetAspectRatio = onSetAspectRatio,
-                        onSetSpeed = onSetSpeed,
-                        onSetQualityMode = onSetQualityMode,
-                        onSelectVideoTrack = onSelectVideoTrack,
-                        onSelectAudio = onSelectAudio,
-                        onSelectSubtitle = onSelectSubtitle,
-                        onDisableSubtitles = onDisableSubtitles,
-                        onCopyDiagnostics = onCopyDiagnostics
-                    )
-                }
-            }
-        }
-        return
-    }
 
     PlayerBottomSheet(
         title = stringResource(R.string.nav_settings),
@@ -2258,7 +1983,6 @@ internal fun PlayerSettingsSheet(
         PlayerSettingsContent(
             playerState = playerState,
             diagnostics = diagnostics,
-            isTv = false,
             isLivePlayback = isLivePlayback,
             sleepTimerRemaining = sleepTimerRemaining,
             activeSection = activeSection,
@@ -2282,7 +2006,6 @@ internal fun PlayerSettingsSheet(
 internal fun PlayerSettingsContent(
     playerState: PlayerState,
     diagnostics: PlaybackDiagnostics,
-    isTv: Boolean,
     isLivePlayback: Boolean,
     sleepTimerRemaining: String?,
     activeSection: String?,
@@ -2322,7 +2045,6 @@ internal fun PlayerSettingsContent(
                             icon = Icons.Filled.AspectRatio,
                             title = stringResource(R.string.setting_display_mode),
                             subtitle = playerAspectRatioLabel(playerState.aspectRatioMode),
-                            isTv = isTv,
                             onClick = { onSectionChange("aspect") }
                         )
                     }
@@ -2335,7 +2057,6 @@ internal fun PlayerSettingsContent(
                             subtitle = if (playerState.availableQualities.isNotEmpty())
                                 playerQualityModeLabel(playerState.videoQualityMode)
                             else stringResource(R.string.player_not_available),
-                            isTv = isTv,
                             onClick = { onSectionChange("quality") }
                         )
                     }
@@ -2346,7 +2067,6 @@ internal fun PlayerSettingsContent(
                             icon = Icons.Filled.Speed,
                             title = stringResource(R.string.setting_playback_speed),
                             subtitle = "${playerState.playbackSpeed}x",
-                            isTv = isTv,
                             onClick = { onSectionChange("speed") }
                         )
                     }
@@ -2360,7 +2080,6 @@ internal fun PlayerSettingsContent(
                                 title = stringResource(R.string.setting_audio_track),
                                 subtitle = selectedAudio?.title
                                     ?: stringResource(R.string.player_default_track),
-                                isTv = isTv,
                                 onClick = { onSectionChange("audio") }
                             )
                         }
@@ -2374,7 +2093,6 @@ internal fun PlayerSettingsContent(
                             title = stringResource(R.string.setting_subtitles),
                             subtitle = selectedSub?.title
                                 ?: stringResource(R.string.player_subtitles_off),
-                            isTv = isTv,
                             onClick = { onSectionChange("subtitle") }
                         )
                     }
@@ -2385,7 +2103,6 @@ internal fun PlayerSettingsContent(
                                 icon = Icons.AutoMirrored.Filled.List,
                                 title = stringResource(R.string.channel_list),
                                 subtitle = stringResource(R.string.channels),
-                                isTv = isTv,
                                 onClick = onOpenChannels
                             )
                         }
@@ -2397,21 +2114,17 @@ internal fun PlayerSettingsContent(
                             title = stringResource(R.string.player_sleep_timer),
                             subtitle = sleepTimerRemaining
                                 ?: stringResource(R.string.player_not_active),
-                            isTv = isTv,
                             onClick = onOpenSleepTimer
                         )
                     }
 
-                    if (!isTv) {
-                        item {
-                            SettingsMenuItem(
-                                icon = Icons.Filled.Lock,
-                                title = stringResource(R.string.player_lock_screen),
-                                subtitle = stringResource(R.string.player_lock_screen_description),
-                                isTv = false,
-                                onClick = onLockScreen
-                            )
-                        }
+                    item {
+                        SettingsMenuItem(
+                            icon = Icons.Filled.Lock,
+                            title = stringResource(R.string.player_lock_screen),
+                            subtitle = stringResource(R.string.player_lock_screen_description),
+                            onClick = onLockScreen
+                        )
                     }
 
                     // Stream Info
@@ -2420,7 +2133,6 @@ internal fun PlayerSettingsContent(
                             icon = Icons.Filled.Info,
                             title = stringResource(R.string.setting_stream_info),
                             subtitle = if (playerState.currentVideoResolution.isNotBlank()) playerState.currentVideoResolution else "—",
-                            isTv = isTv,
                             onClick = { onSectionChange("info") }
                         )
                     }
@@ -2476,7 +2188,6 @@ internal fun PlayerSettingsContent(
                                 SettingsOptionItem(
                                     label = playerAspectRatioLabel(mode),
                                     isSelected = playerState.aspectRatioMode == mode,
-                                    isTv = isTv,
                                     onClick = { onSetAspectRatio(mode); onSectionChange(null) }
                                 )
                             }
@@ -2487,7 +2198,6 @@ internal fun PlayerSettingsContent(
                                 SettingsOptionItem(
                                     label = playerQualityModeLabel(mode),
                                     isSelected = playerState.videoQualityMode == mode,
-                                    isTv = isTv,
                                     onClick = { onSetQualityMode(mode); onSectionChange(null) }
                                 )
                             }
@@ -2504,7 +2214,6 @@ internal fun PlayerSettingsContent(
                                         label = q.label,
                                         subtitle = if (q.bitrate > 0) "${q.bitrate / 1000} kbps" else null,
                                         isSelected = q.isSelected,
-                                        isTv = isTv,
                                         onClick = { onSelectVideoTrack(q.index); onSectionChange(null) }
                                     )
                                 }
@@ -2515,7 +2224,6 @@ internal fun PlayerSettingsContent(
                                 SettingsOptionItem(
                                     label = "${speed}x",
                                     isSelected = playerState.playbackSpeed == speed,
-                                    isTv = isTv,
                                     onClick = { onSetSpeed(speed); onSectionChange(null) }
                                 )
                             }
@@ -2526,7 +2234,6 @@ internal fun PlayerSettingsContent(
                                     label = item.title,
                                     subtitle = item.subtitle,
                                     isSelected = item.track.isSelected,
-                                    isTv = isTv,
                                     onClick = { onSelectAudio(item.track.index); onSectionChange(null) }
                                 )
                             }
@@ -2536,7 +2243,6 @@ internal fun PlayerSettingsContent(
                                 SettingsOptionItem(
                                     label = stringResource(R.string.player_subtitles_off),
                                     isSelected = playerState.selectedSubtitleTrack == -1,
-                                    isTv = isTv,
                                     onClick = { onDisableSubtitles(); onSectionChange(null) }
                                 )
                             }
@@ -2545,7 +2251,6 @@ internal fun PlayerSettingsContent(
                                     label = item.title,
                                     subtitle = item.subtitle,
                                     isSelected = item.track.isSelected,
-                                    isTv = isTv,
                                     onClick = { onSelectSubtitle(item.track.index); onSectionChange(null) }
                                 )
                             }
@@ -2627,7 +2332,6 @@ private fun SettingsMenuItem(
     icon: ImageVector,
     title: String,
     subtitle: String,
-    isTv: Boolean = false,
     onClick: () -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -2637,7 +2341,7 @@ private fun SettingsMenuItem(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = A2Spacing.sm, vertical = 2.dp)
-            .defaultMinSize(minHeight = if (isTv) 56.dp else 48.dp)
+            .defaultMinSize(minHeight = 48.dp)
             .clip(shape)
             .background(if (isFocused) IdealPlayerColors.SurfaceFocus else Color.Transparent)
             .border(
@@ -2676,7 +2380,6 @@ private fun SettingsOptionItem(
     label: String,
     isSelected: Boolean,
     onClick: () -> Unit,
-    isTv: Boolean = false,
     subtitle: String? = null
 ) {
     var isFocused by remember { mutableStateOf(false) }
@@ -2686,7 +2389,7 @@ private fun SettingsOptionItem(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = A2Spacing.sm, vertical = 2.dp)
-            .defaultMinSize(minHeight = if (isTv) 56.dp else 48.dp)
+            .defaultMinSize(minHeight = 48.dp)
             .clip(shape)
             .background(
                 when {
@@ -2709,9 +2412,7 @@ private fun SettingsOptionItem(
                 shape = shape
             )
             .onFocusChanged { isFocused = it.isFocused }
-            // clickable owns the TV focus target and OK handler. A preceding focusable
-            // creates a second target that can gain focus without reaching that handler.
-            .then(if (isTv) Modifier else Modifier.focusable())
+            .focusable()
             .semantics { selected = isSelected }
             .clickable(role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 14.dp),
@@ -2808,120 +2509,11 @@ private fun episodeLabel(episode: Episode): String {
 private fun ChannelSwitchSheet(
     channels: List<Channel>,
     currentChannelId: Long,
-    isTv: Boolean,
     epgPrograms: Map<Long, com.idealplayer.app.data.parser.EpgProgram>,
     onDismiss: () -> Unit,
     onChannelSelected: (Channel) -> Unit,
     dismissRequested: Boolean = false
 ) {
-    if (isTv) {
-        androidx.compose.ui.window.Dialog(
-            onDismissRequest = onDismiss,
-            properties = androidx.compose.ui.window.DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false
-            )
-        ) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
-                Surface(
-                    modifier = Modifier.fillMaxHeight().width(340.dp).padding(vertical = 16.dp).padding(end = 16.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    color = IdealPlayerColors.Surface.copy(alpha = 0.95f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.1f))
-                ) {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Text(
-                            text = stringResource(R.string.channel_list),
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = IdealPlayerColors.TextPrimary,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp)
-                        )
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(channels, key = { it.id }) { channel ->
-                                val isCurrent = channel.id == currentChannelId
-                                val epgProgram = epgPrograms[channel.id]
-                                val interactionSource = remember(channel.id) { MutableInteractionSource() }
-                                val isFocused by interactionSource.collectIsFocusedAsState()
-                                val itemShape = RoundedCornerShape(12.dp)
-                                
-                                Surface(
-                                    shape = itemShape,
-                                    color = when {
-                                        isFocused -> IdealPlayerColors.SurfaceElevated
-                                        isCurrent -> IdealPlayerColors.SurfaceSelected
-                                        else -> IdealPlayerColors.SurfaceVariant
-                                    },
-                                    border = BorderStroke(
-                                        width = when {
-                                            isFocused -> 4.dp
-                                            isCurrent -> 1.dp
-                                            else -> 0.dp
-                                        },
-                                        color = when {
-                                            isFocused -> IdealPlayerColors.FocusBorder
-                                            isCurrent -> IdealPlayerColors.SelectedBorder
-                                            else -> Color.Transparent
-                                        }
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .graphicsLayer {
-                                            scaleX = if (isFocused) 1.025f else 1f
-                                            scaleY = if (isFocused) 1.025f else 1f
-                                            shape = itemShape
-                                            clip = false
-                                        }
-                                        .clickable(
-                                            enabled = !isCurrent,
-                                            interactionSource = interactionSource,
-                                            indication = null
-                                        ) { onChannelSelected(channel) }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = channel.name,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                color = IdealPlayerColors.TextPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            ChannelSwitchEpgDetails(
-                                                epgProgram = epgProgram,
-                                                primaryColor = if (isFocused) IdealPlayerColors.TextSecondary else IdealPlayerColors.TextTertiary,
-                                                showProgress = true
-                                            )
-                                        }
-                                        if (isCurrent) {
-                                            Text(
-                                                text = stringResource(R.string.now_playing),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = IdealPlayerColors.Secondary
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Filled.PlayArrow,
-                                                contentDescription = null,
-                                                tint = IdealPlayerColors.Secondary
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return
-    }
 
     PlayerBottomSheet(
         title = stringResource(R.string.channel_list),

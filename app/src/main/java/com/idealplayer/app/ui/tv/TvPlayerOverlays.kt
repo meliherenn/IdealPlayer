@@ -149,6 +149,7 @@ internal fun TvPlaybackOverlay(
     }
     val timelineFocusRequester = overlayActionRequesters.getValue(timelineFocusAction)
     val utilityRowActions = listOf(
+        TvOverlayAction.GO_LIVE,
         TvOverlayAction.CHANNELS,
         TvOverlayAction.LAST_CHANNEL,
         TvOverlayAction.AUDIO,
@@ -420,6 +421,7 @@ internal fun TvPlaybackOverlay(
                 rightEdgeRequester = FocusRequester.Cancel,
                 upFocusRequester = overlayActionRequesters.getValue(TvOverlayAction.PLAY_PAUSE),
                 onActionFocused = onActionFocused,
+                onGoLive = onGoLive,
                 onOpenChannels = onOpenChannels,
                 onLastChannel = onLastChannel,
                 onOpenEpisodes = onOpenEpisodes,
@@ -445,6 +447,7 @@ internal fun TvA2UtilityRow(
     rightEdgeRequester: FocusRequester,
     upFocusRequester: FocusRequester,
     onActionFocused: (TvOverlayAction) -> Unit,
+    onGoLive: () -> Unit,
     onOpenChannels: () -> Unit,
     onLastChannel: () -> Unit,
     onOpenEpisodes: () -> Unit,
@@ -470,6 +473,7 @@ internal fun TvA2UtilityRow(
             key = { _, action -> action.name }
         ) { index, action ->
             val icon = when (action) {
+                TvOverlayAction.GO_LIVE -> Icons.Filled.KeyboardDoubleArrowRight
                 TvOverlayAction.CHANNELS -> Icons.AutoMirrored.Filled.List
                 TvOverlayAction.LAST_CHANNEL -> Icons.Filled.History
                 TvOverlayAction.EPISODES -> Icons.AutoMirrored.Filled.List
@@ -482,6 +486,7 @@ internal fun TvA2UtilityRow(
                 else -> Icons.Filled.Tune
             }
             val label = when (action) {
+                TvOverlayAction.GO_LIVE -> stringResource(R.string.player_go_live)
                 TvOverlayAction.CHANNELS -> stringResource(R.string.channels)
                 TvOverlayAction.LAST_CHANNEL -> stringResource(R.string.player_last_channel)
                 TvOverlayAction.EPISODES -> stringResource(R.string.episodes)
@@ -494,6 +499,7 @@ internal fun TvA2UtilityRow(
                 else -> stringResource(R.string.player_options)
             }
             val onClick = when (action) {
+                TvOverlayAction.GO_LIVE -> onGoLive
                 TvOverlayAction.CHANNELS -> onOpenChannels
                 TvOverlayAction.LAST_CHANNEL -> onLastChannel
                 TvOverlayAction.EPISODES -> onOpenEpisodes
@@ -769,351 +775,6 @@ internal fun TvPlayerControlButton(
                 tint = focusState.contentColor,
                 modifier = Modifier.size(40.dp)
             )
-        }
-    }
-}
-
-@Composable
-@OptIn(ExperimentalComposeUiApi::class)
-internal fun LegacyTvPlaybackOverlay(
-    title: String,
-    subtitle: String,
-    playbackKind: TvPlaybackKind,
-    utilityActions: List<TvOverlayAction>,
-    playerState: PlayerState,
-    isLivePlayback: Boolean,
-    isChannelSwitching: Boolean,
-    currentEpgProgram: com.idealplayer.app.data.parser.EpgProgram?,
-    nextEpgProgram: com.idealplayer.app.data.parser.EpgProgram?,
-    hasPreviousChannel: Boolean,
-    hasNextChannel: Boolean,
-    sleepTimerRemainingMs: Long?,
-    overlayActionRequesters: Map<TvOverlayAction, FocusRequester>,
-    onActionFocused: (TvOverlayAction) -> Unit,
-    seekBackwardMs: Long,
-    seekForwardMs: Long,
-    onBack: () -> Unit,
-    onPrevious: () -> Unit,
-    onPlayPause: () -> Unit,
-    onSeekTo: (Long) -> Unit,
-    onNext: () -> Unit,
-    onOpenChannels: () -> Unit,
-    onOpenEpg: () -> Unit,
-    onOpenAudio: () -> Unit,
-    onOpenSubtitle: () -> Unit,
-    onOpenScreenMode: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onPreviousEpisode: () -> Unit,
-    onNextEpisode: () -> Unit
-) {
-    val shouldShowProgress = !isLivePlayback && playerState.duration > 0L && playerState.isSeekable
-    val primaryUpRequester = overlayActionRequesters.getValue(
-        if (shouldShowProgress) TvOverlayAction.SEEK else TvOverlayAction.BACK
-    )
-    val headerDownRequester = overlayActionRequesters.getValue(
-        if (shouldShowProgress) TvOverlayAction.SEEK else TvOverlayAction.PLAY_PAUSE
-    )
-    val previousEnabled = if (isLivePlayback) hasPreviousChannel else playerState.isSeekable
-    val nextEnabled = if (isLivePlayback) hasNextChannel else playerState.isSeekable
-    val utilityListState = rememberLazyListState()
-    var focusedUtilityAction by remember { mutableStateOf<TvOverlayAction?>(null) }
-    val resolutionBadge = remember(
-        playerState.videoWidth,
-        playerState.videoHeight,
-        playerState.currentVideoResolution
-    ) {
-        videoResolutionBadge(playerState.videoWidth, playerState.videoHeight)
-            .ifBlank { playerState.currentVideoResolution }
-    }
-    val fpsBadge = remember(playerState.currentVideoFps) {
-        playerState.currentVideoFps.replace("fps", "FPS", ignoreCase = true)
-    }
-    val networkSpeedBadge = remember(playerState.networkSpeedKbps) {
-        formatNetworkSpeed(playerState.networkSpeedKbps)
-    }
-
-    LaunchedEffect(focusedUtilityAction, utilityActions) {
-        val focusedIndex = utilityActions.indexOf(focusedUtilityAction)
-        if (focusedIndex in utilityActions.indices) {
-            utilityListState.animateScrollToItem(focusedIndex)
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .focusGroup()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        IdealPlayerColors.Background.copy(alpha = 0.92f),
-                        Color.Transparent,
-                        Color.Transparent,
-                        IdealPlayerColors.Background.copy(alpha = 0.92f)
-                    )
-                )
-            )
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 54.dp, vertical = 38.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TvActionChip(
-                        icon = Icons.AutoMirrored.Filled.ArrowBack,
-                        label = stringResource(R.string.player_exit),
-                        focusRequester = overlayActionRequesters.getValue(TvOverlayAction.BACK),
-                        downFocusRequester = headerDownRequester,
-                        trapDirectionalFocus = true,
-                        onFocused = { onActionFocused(TvOverlayAction.BACK) },
-                        onClick = onBack
-                    )
-                    Spacer(modifier = Modifier.width(18.dp))
-                    TvContentBadge(playbackKind)
-                    Spacer(modifier = Modifier.width(14.dp))
-                    Column(modifier = Modifier.widthIn(max = 760.dp)) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.displaySmall,
-                            color = Color.White,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (subtitle.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = subtitle,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = IdealPlayerColors.TextSecondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    sleepTimerRemainingMs?.let { remainingMs ->
-                        TvStatusBadge(
-                            label = stringResource(
-                                R.string.player_sleep_timer_badge,
-                                StringUtils.formatDuration(remainingMs)
-                            ),
-                            compact = true
-                        )
-                    }
-                    if (resolutionBadge.isNotBlank()) {
-                        TvStatusBadge(label = resolutionBadge, compact = true)
-                    }
-                    if (fpsBadge.isNotBlank()) {
-                        TvStatusBadge(label = fpsBadge, compact = true)
-                    }
-                    if (networkSpeedBadge.isNotBlank()) {
-                        TvStatusBadge(
-                            label = stringResource(
-                                R.string.player_network_speed_badge,
-                                networkSpeedBadge
-                            ),
-                            compact = true
-                        )
-                    }
-                    if (isChannelSwitching) {
-                        TvStatusBadge(
-                            label = stringResource(R.string.buffering),
-                            background = IdealPlayerColors.Warning.copy(alpha = 0.22f),
-                            contentColor = IdealPlayerColors.Warning
-                        )
-                    } else if (playerState.playbackState == PlaybackState.BUFFERING) {
-                        TvStatusBadge(
-                            label = stringResource(R.string.buffering),
-                            background = IdealPlayerColors.Secondary.copy(alpha = 0.22f),
-                            contentColor = IdealPlayerColors.Secondary
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.weight(1f))
-
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding(),
-                shape = RoundedCornerShape(if (isLivePlayback) 22.dp else 28.dp),
-                color = Color.Black.copy(alpha = 0.72f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-                tonalElevation = 8.dp
-            ) {
-                Column(
-                    modifier = Modifier.padding(
-                        horizontal = if (isLivePlayback) 18.dp else 22.dp,
-                        vertical = if (isLivePlayback) 12.dp else 18.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(
-                        if (isLivePlayback) 10.dp else 18.dp
-                    )
-                ) {
-                    if (isLivePlayback && currentEpgProgram != null) {
-                        TvEpgStrip(
-                            currentProgram = currentEpgProgram,
-                            nextProgram = nextEpgProgram,
-                            compact = true
-                        )
-                    }
-
-                    if (shouldShowProgress) {
-                        TvSeekBar(
-                            currentPosition = playerState.currentPosition,
-                            duration = playerState.duration,
-                            bufferedPosition = playerState.bufferedPosition,
-                            backwardStepMs = seekBackwardMs,
-                            forwardStepMs = seekForwardMs,
-                            focusRequester = overlayActionRequesters.getValue(TvOverlayAction.SEEK),
-                            upFocusRequester = overlayActionRequesters.getValue(TvOverlayAction.BACK),
-                            downFocusRequester = overlayActionRequesters.getValue(TvOverlayAction.PLAY_PAUSE),
-                            onSeekTo = onSeekTo,
-                            onFocused = { onActionFocused(TvOverlayAction.SEEK) }
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.focusGroup(),
-                        horizontalArrangement = Arrangement.spacedBy(
-                            if (isLivePlayback) 12.dp else 18.dp
-                        ),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TvActionButton(
-                            icon = if (isLivePlayback) Icons.Filled.SkipPrevious else Icons.Filled.Replay10,
-                            label = if (isLivePlayback) stringResource(R.string.previous_channel) else
-                                pluralStringResource(R.plurals.seek_backward_short, tvSeekStepSeconds(seekBackwardMs).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), tvSeekStepSeconds(seekBackwardMs)),
-                            enabled = previousEnabled,
-                            focusRequester = overlayActionRequesters.getValue(TvOverlayAction.MAIN_PREVIOUS),
-                            leftFocusRequester = FocusRequester.Cancel,
-                            rightFocusRequester = overlayActionRequesters.getValue(TvOverlayAction.PLAY_PAUSE),
-                            upFocusRequester = primaryUpRequester,
-                            onFocused = { onActionFocused(TvOverlayAction.MAIN_PREVIOUS) },
-                            compact = isLivePlayback,
-                            onClick = onPrevious
-                        )
-                        TvActionButton(
-                            icon = if (playerState.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            label = if (playerState.isPlaying) stringResource(R.string.action_pause) else
-                                stringResource(R.string.action_play),
-                            enabled = true,
-                            primary = true,
-                            focusRequester = overlayActionRequesters.getValue(TvOverlayAction.PLAY_PAUSE),
-                            leftFocusRequester = overlayActionRequesters
-                                .getValue(TvOverlayAction.MAIN_PREVIOUS)
-                                .takeIf { previousEnabled } ?: FocusRequester.Cancel,
-                            rightFocusRequester = overlayActionRequesters
-                                .getValue(TvOverlayAction.MAIN_NEXT)
-                                .takeIf { nextEnabled } ?: FocusRequester.Cancel,
-                            upFocusRequester = primaryUpRequester,
-                            onFocused = { onActionFocused(TvOverlayAction.PLAY_PAUSE) },
-                            compact = isLivePlayback,
-                            onClick = onPlayPause
-                        )
-                        TvActionButton(
-                            icon = if (isLivePlayback) Icons.Filled.SkipNext else Icons.Filled.Forward10,
-                            label = if (isLivePlayback) stringResource(R.string.next_channel) else
-                                pluralStringResource(R.plurals.seek_forward_short, tvSeekStepSeconds(seekForwardMs).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), tvSeekStepSeconds(seekForwardMs)),
-                            enabled = nextEnabled,
-                            focusRequester = overlayActionRequesters.getValue(TvOverlayAction.MAIN_NEXT),
-                            leftFocusRequester = overlayActionRequesters.getValue(TvOverlayAction.PLAY_PAUSE),
-                            rightFocusRequester = FocusRequester.Cancel,
-                            upFocusRequester = primaryUpRequester,
-                            onFocused = { onActionFocused(TvOverlayAction.MAIN_NEXT) },
-                            compact = isLivePlayback,
-                            onClick = onNext
-                        )
-                    }
-
-                    LazyRow(
-                        state = utilityListState,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusGroup(),
-                        horizontalArrangement = Arrangement.spacedBy(
-                            if (isLivePlayback) 10.dp else 14.dp
-                        ),
-                        contentPadding = PaddingValues(
-                            horizontal = 2.dp,
-                            vertical = if (isLivePlayback) 1.dp else 2.dp
-                        )
-                    ) {
-                        itemsIndexed(
-                            items = utilityActions,
-                            key = { _, action -> action.name }
-                        ) { index, action ->
-                            val icon = when (action) {
-                                TvOverlayAction.CHANNELS -> Icons.AutoMirrored.Filled.List
-                                TvOverlayAction.EPG -> Icons.Filled.Info
-                                TvOverlayAction.PREVIOUS_EPISODE -> Icons.Filled.SkipPrevious
-                                TvOverlayAction.NEXT_EPISODE -> Icons.Filled.SkipNext
-                                TvOverlayAction.AUDIO -> Icons.Filled.Audiotrack
-                                TvOverlayAction.SUBTITLE -> Icons.Filled.Subtitles
-                                TvOverlayAction.SCREEN_MODE -> Icons.Filled.AspectRatio
-                                else -> Icons.Filled.Settings
-                            }
-                            val label = when (action) {
-                                TvOverlayAction.CHANNELS -> stringResource(R.string.channel_list)
-                                TvOverlayAction.EPG -> stringResource(R.string.epg)
-                                TvOverlayAction.PREVIOUS_EPISODE -> stringResource(R.string.previous_episode)
-                                TvOverlayAction.NEXT_EPISODE -> stringResource(R.string.next_episode)
-                                TvOverlayAction.AUDIO -> stringResource(R.string.setting_audio_track)
-                                TvOverlayAction.SUBTITLE -> stringResource(R.string.setting_subtitles)
-                                TvOverlayAction.SCREEN_MODE -> stringResource(R.string.setting_display_mode)
-                                else -> stringResource(R.string.nav_settings)
-                            }
-                            val clickAction = when (action) {
-                                TvOverlayAction.CHANNELS -> onOpenChannels
-                                TvOverlayAction.EPG -> onOpenEpg
-                                TvOverlayAction.PREVIOUS_EPISODE -> onPreviousEpisode
-                                TvOverlayAction.NEXT_EPISODE -> onNextEpisode
-                                TvOverlayAction.AUDIO -> onOpenAudio
-                                TvOverlayAction.SUBTITLE -> onOpenSubtitle
-                                TvOverlayAction.SCREEN_MODE -> onOpenScreenMode
-                                else -> onOpenSettings
-                            }
-                            TvActionChip(
-                                icon = icon,
-                                label = label,
-                                focusRequester = overlayActionRequesters.getValue(action),
-                                // Interior neighbors are intentionally left to LazyRow's
-                                // beyond-bounds focus search so an off-screen item is composed and
-                                // scrolled into view before focus moves. Only viewport edges trap.
-                                leftFocusRequester = FocusRequester.Cancel.takeIf { index == 0 },
-                                rightFocusRequester = FocusRequester.Cancel.takeIf {
-                                    index == utilityActions.lastIndex
-                                },
-                                upFocusRequester = overlayActionRequesters.getValue(TvOverlayAction.PLAY_PAUSE),
-                                downFocusRequester = FocusRequester.Cancel,
-                                onFocused = {
-                                    focusedUtilityAction = action
-                                    onActionFocused(action)
-                                },
-                                compact = isLivePlayback,
-                                onClick = clickAction
-                            )
-                        }
-                    }
-                }
-            }
         }
     }
 }

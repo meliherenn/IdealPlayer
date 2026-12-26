@@ -58,6 +58,10 @@ import androidx.navigation.navDeepLink
 import com.idealplayer.app.R
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
 import com.idealplayer.app.ui.navigation.Routes
+import com.idealplayer.app.ui.navigation.openHomeForNewPlaylist
+import com.idealplayer.app.ui.navigation.openPlaylists
+import com.idealplayer.app.ui.navigation.resetToPlaylists
+import com.idealplayer.app.core.model.VirtualLiveGroups
 import com.idealplayer.app.ui.navigation.startup.StartupRoute
 import com.idealplayer.app.ui.tv.TvContinueWatchingScreen
 import com.idealplayer.app.ui.tv.TvDetailScreen
@@ -148,11 +152,7 @@ fun TvNavGraph(
                 )
             }
 
-            destination == Routes.PLAYLISTS -> {
-                navController.navigate(Routes.PLAYLISTS) {
-                    popUpTo(0) { inclusive = true }
-                }
-            }
+            destination == Routes.PLAYLISTS -> navController.openPlaylists()
 
             else -> {
                 navController.navigate(destination) {
@@ -224,10 +224,10 @@ fun TvNavGraph(
         composable(Routes.PLAYLISTS) {
             TvPlaylistsScreen(
                 onNavigate = navigateToTopLevel,
-                onPlaylistSelected = {
-                    navController.navigate(Routes.HOME) {
-                        popUpTo(Routes.PLAYLISTS) { inclusive = true }
-                    }
+                onPlaylistSelected = navController::openHomeForNewPlaylist,
+                onActivePlaylistLost = {
+                    // Without a list there is nothing to go back to.
+                    if (navController.previousBackStackEntry != null) navController.resetToPlaylists()
                 }
             )
         }
@@ -257,8 +257,8 @@ fun TvNavGraph(
         composable(Routes.LIVE_TV) {
             TvLiveTvScreen(
                 onNavigate = navigateToTopLevel,
-                onPlayChannel = { _, _, id, _ ->
-                    navController.navigate(Routes.player(id, "LIVE"))
+                onPlayChannel = { _, _, id, group ->
+                    navController.navigate(Routes.player(id, "LIVE", group = group))
                 },
                 onPlayCatchup = { destination ->
                     navController.navigate(Routes.player(destination))
@@ -325,7 +325,7 @@ fun TvNavGraph(
                 onMovieClick = { id -> navController.navigate(Routes.detail(id, "MOVIE")) },
                 onSeriesClick = { id -> navController.navigate(Routes.detail(id, "SERIES")) },
                 onPlayChannel = { _, _, id, _ ->
-                    navController.navigate(Routes.player(id, "LIVE"))
+                    navController.navigate(Routes.player(id, "LIVE", group = VirtualLiveGroups.FAVORITES))
                 }
             )
         }
@@ -333,11 +333,8 @@ fun TvNavGraph(
         composable(Routes.SETTINGS) {
             TvSettingsScreen(
                 onNavigate = navigateToTopLevel,
-                onBackToPlaylists = {
-                    navController.navigate(Routes.PLAYLISTS) {
-                        popUpTo(0) { inclusive = true }
-                    }
-                }
+                onBackToPlaylists = navController::openPlaylists,
+                onPlaylistDeleted = navController::resetToPlaylists
             )
         }
 
@@ -366,7 +363,8 @@ fun TvNavGraph(
                 navArgument("contentType") { type = NavType.StringType },
                 navArgument("startPos") { type = NavType.LongType; defaultValue = 0L },
                 navArgument("catchupStart") { type = NavType.LongType; defaultValue = 0L },
-                navArgument("catchupEnd") { type = NavType.LongType; defaultValue = 0L }
+                navArgument("catchupEnd") { type = NavType.LongType; defaultValue = 0L },
+                navArgument("group") { type = NavType.StringType; defaultValue = "" }
             )
         ) { backStackEntry ->
             TvPlayerScreen(
@@ -377,7 +375,7 @@ fun TvNavGraph(
                 startPosition = backStackEntry.arguments?.getLong("startPos") ?: 0L,
                 catchupStart = backStackEntry.arguments?.getLong("catchupStart") ?: 0L,
                 catchupEnd = backStackEntry.arguments?.getLong("catchupEnd") ?: 0L,
-                groupContext = "",
+                groupContext = backStackEntry.arguments?.getString("group").orEmpty(),
                 onBack = {
                     popBackOrResetToHome()
                 },

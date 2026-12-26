@@ -147,12 +147,6 @@ interface ChannelDao {
     @Query("UPDATE channels SET lastWatched = 0")
     suspend fun clearWatchState()
 
-    @Query("UPDATE channels SET isOnline = :isOnline WHERE id = :id")
-    suspend fun setStreamOnline(id: Long, isOnline: Boolean)
-
-    @Query("SELECT * FROM channels WHERE playlistId = :playlistId AND isOnline = 0")
-    fun getDeadChannels(playlistId: Long): Flow<List<ChannelEntity>>
-
     @Query("DELETE FROM channels WHERE playlistId = :playlistId")
     suspend fun deleteByPlaylist(playlistId: Long)
 
@@ -277,9 +271,6 @@ interface MovieDao {
 
     @Update
     suspend fun update(entity: MovieEntity)
-
-    @Query("UPDATE movies SET posterUrl = \'\' WHERE id = :id")
-    suspend fun clearPoster(id: Long)
 
     @Query("UPDATE movies SET isFavorite = :favorite WHERE id = :id")
     suspend fun setFavorite(id: Long, favorite: Boolean)
@@ -431,9 +422,6 @@ interface SeriesDao {
 
     @Update
     suspend fun update(entity: SeriesEntity)
-
-    @Query("UPDATE series SET posterUrl = \'\' WHERE id = :id")
-    suspend fun clearPoster(id: Long)
 
     @Query("UPDATE series SET isFavorite = :favorite WHERE id = :id")
     suspend fun setFavorite(id: Long, favorite: Boolean)

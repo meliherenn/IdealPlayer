@@ -15,6 +15,10 @@ internal object MobilePlayerGesturePolicy {
         }
     }
 
+    /** The system brightness setting (0..255) as a window brightness; the middle when unknown. */
+    fun systemBrightnessFraction(setting: Int): Float =
+        if (setting < 0) 0.5f else (setting / 255f).coerceIn(0.01f, 1f)
+
     fun adjustedFraction(
         currentFraction: Float,
         dragDeltaY: Float,

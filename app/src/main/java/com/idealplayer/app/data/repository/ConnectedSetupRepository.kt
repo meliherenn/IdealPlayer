@@ -23,7 +23,10 @@ import java.security.interfaces.ECPublicKey
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -257,6 +260,13 @@ class ConnectedSetupRepository internal constructor(
                 ConnectedPairingPollResult.TransientError
             }
         }
+
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** For callers whose own scope is ending; the pairing would otherwise stay until it expires. */
+    fun deletePairingInBackground(session: ConnectedPairingSession) {
+        cleanupScope.launch { deletePairing(session) }
+    }
 
     suspend fun deletePairing(session: ConnectedPairingSession): Boolean =
         withContext(Dispatchers.IO) {

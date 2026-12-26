@@ -18,6 +18,7 @@ class IdealPlayerApp : Application(), Configuration.Provider {
     @Inject lateinit var workerFactory: HiltWorkerFactory
     @Inject lateinit var okHttpClient: OkHttpClient
     @Inject lateinit var parentalControl: ParentalControlManager
+    @Inject lateinit var healthLog: com.idealplayer.app.core.diagnostics.AppHealthLog
     @Inject lateinit var watchNextMaintenance: com.idealplayer.app.core.tv.WatchNextMaintenance
 
     private val appScope = kotlinx.coroutines.CoroutineScope(
@@ -34,6 +35,7 @@ class IdealPlayerApp : Application(), Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
+        healthLog.install()
         if (BuildConfig.DEBUG || BuildConfig.DIAGNOSTIC_LOGS) {
             Timber.plant(Timber.DebugTree())
         }

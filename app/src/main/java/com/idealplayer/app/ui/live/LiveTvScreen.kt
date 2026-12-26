@@ -91,6 +91,8 @@ import com.idealplayer.app.ui.player.withoutPlaybackProgress
 import kotlinx.coroutines.flow.*
 import androidx.compose.ui.res.stringResource
 import com.idealplayer.app.R
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.sp
 import com.idealplayer.app.BuildConfig
 import com.idealplayer.app.core.common.CompositionMetrics
 import com.idealplayer.app.core.common.LiveFocusMetrics
@@ -136,6 +138,8 @@ fun LiveTvScreen(
     onNavigate: (String) -> Unit,
     onPlayChannel: (String, String, Long, String?) -> Unit,
     onPlayCatchup: (PlaybackDestination) -> Unit = {},
+    /** The channel playing next to the list, marked in it; null when nothing plays here. */
+    playingChannelId: Long? = null,
     viewModel: LiveTvViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -152,7 +156,7 @@ fun LiveTvScreen(
             TvLiveTvContent(state, viewModel, onPlayChannel, onNavigate, onPlayCatchup)
         }
     } else {
-        MobileLiveTvContent(state, viewModel, onPlayChannel, onNavigate, onPlayCatchup)
+        MobileLiveTvContent(state, viewModel, onPlayChannel, onNavigate, onPlayCatchup, playingChannelId)
     }
 }
 
@@ -666,7 +670,8 @@ private fun MobileLiveTvContent(
     viewModel: LiveTvViewModel,
     onPlayChannel: (String, String, Long, String?) -> Unit,
     onNavigate: (String) -> Unit,
-    onPlayCatchup: (PlaybackDestination) -> Unit
+    onPlayCatchup: (PlaybackDestination) -> Unit,
+    playingChannelId: Long?
 ) {
     val dimens = LocalIdealPlayerDimens.current
     var showCategorySheet by remember { mutableStateOf(false) }
@@ -798,7 +803,7 @@ private fun MobileLiveTvContent(
                     ChannelListItem(
                         channel = channel,
                         isTv = false,
-                        selected = false,
+                        selected = channel.id == playingChannelId,
                         epgProgram = state.epgPrograms[channel.id],
                         onClick = { onPlayChannel(channel.streamUrl, channel.name, channel.id, state.selectedGroup) },
                         onLongClick = { viewModel.openChannelContextMenu(channel) },
@@ -946,7 +951,8 @@ private fun LiveSearchField(
     OutlinedTextField(
         value = query,
         onValueChange = onQueryChange,
-        modifier = modifier.height(if (isTv) 56.dp else 48.dp),
+        // The field adds 16 dp above and below the text, which has to fit at every font size.
+        modifier = modifier.height(maxOf(if (isTv) 56.dp else 48.dp, 32.dp + with(LocalDensity.current) { 20.sp.toDp() })),
         singleLine = true,
         textStyle = if (isTv) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodyMedium,
         placeholder = {
@@ -1479,6 +1485,7 @@ private fun ChannelContextMenuDialog(
     onDismiss: () -> Unit
 ) {
     val firstFocusRequester = remember(channel.id) { FocusRequester() }
+    val heldConfirmKeyGuard = remember(channel.id) { HeldConfirmKeyGuard() }
     A2Dialog(onDismissRequest = onDismiss) {
         LaunchedEffect(channel.id) {
             withFrameNanos { }
@@ -1488,7 +1495,15 @@ private fun ChannelContextMenuDialog(
             title = channel.name,
             message = channel.groupTitle.takeIf(String::isNotBlank),
             stateDescription = stringResource(R.string.channel_context_menu_open),
-            modifier = Modifier.padding(A2Spacing.md),
+            modifier = Modifier
+                .padding(A2Spacing.md)
+                .onPreviewKeyEvent { event ->
+                    heldConfirmKeyGuard.shouldSwallow(
+                        keyCode = event.nativeKeyEvent.keyCode,
+                        isKeyDown = event.type == KeyEventType.KeyDown,
+                        repeatCount = event.nativeKeyEvent.repeatCount
+                    )
+                },
             actions = {
                 Column(
                     modifier = Modifier.fillMaxWidth(),

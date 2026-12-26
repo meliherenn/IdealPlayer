@@ -15,6 +15,14 @@ import com.idealplayer.app.data.repository.PlaylistRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
+import com.idealplayer.app.core.model.CatalogAccountException
+import com.idealplayer.app.core.model.CatalogHttpException
+import com.idealplayer.app.core.model.CatalogSyncFailure
+import com.idealplayer.app.core.model.toSummary
+import com.idealplayer.app.data.repository.CatalogSyncReport
+import com.idealplayer.app.data.repository.PlaylistChange
+import io.mockk.slot
+import io.mockk.verify
 import io.mockk.mockk
 import java.security.interfaces.ECPrivateKey
 import java.security.interfaces.ECPublicKey
@@ -80,7 +88,7 @@ class OnboardingViewModelTest {
         coEvery { connectedSetupRepository.decryptAndPrepareDraft(session, envelope) } returns draft
         coEvery { connectedSetupRepository.saveConnectedPlaylist(draft) } returns savedPlaylist
         coEvery { playlistRepository.getPlaylistById(77L) } returns savedPlaylist
-        coEvery { playlistRepository.syncPlaylist(savedPlaylist) } returns Resource.Success(Unit)
+        coEvery { playlistRepository.syncPlaylist(savedPlaylist) } returns Resource.Success(com.idealplayer.app.data.repository.CatalogSyncReport())
 
         var selectedCalled = false
         val viewModel = OnboardingViewModel(
@@ -261,5 +269,91 @@ class OnboardingViewModelTest {
             claimHashBase64Url = ConnectedSetupCrypto.hashClaimSecret(claimBytes),
             privateKey = keyPair.private as ECPrivateKey
         )
+    }
+
+    private val stored = Playlist(
+        id = 5L, name = "Salon", type = PlaylistType.XTREAM_CODES,
+        serverUrl = "https://portal.example.test", username = "synthetic_user", password = "old"
+    )
+
+    private fun viewModel() = OnboardingViewModel(playlistRepository, connectedSetupRepository, 1_000L) { nowMs }
+
+    @Test
+    fun `a list with content opens at once and refreshes in the background`() = runTest(testDispatcher) {
+        coEvery { playlistRepository.canOpenWithoutSync(5L) } returns true
+        var opened = false
+
+        viewModel().selectPlaylist(stored.toSummary()) { opened = true }
+        advanceUntilIdle()
+
+        assertThat(opened).isTrue()
+        coVerify(exactly = 1) { playlistRepository.activatePlaylist(5L) }
+        verify(exactly = 1) { playlistRepository.refreshActiveCatalogInBackground() }
+        coVerify(exactly = 0) { playlistRepository.syncPlaylist(any<Playlist>()) }
+    }
+
+    @Test
+    fun `a rejected login names the reason and the list to correct`() = runTest(testDispatcher) {
+        coEvery { playlistRepository.getPlaylistById(5L) } returns stored
+        coEvery { playlistRepository.syncPlaylist(stored) } returns Resource.Error(
+            "failed", CatalogAccountException(CatalogSyncFailure.ACCESS_DENIED, "no")
+        )
+        var opened = false
+        val viewModel = viewModel()
+
+        viewModel.selectPlaylist(stored.toSummary()) { opened = true }
+        advanceUntilIdle()
+
+        assertThat(opened).isFalse()
+        assertThat(viewModel.state.value.syncError).isEqualTo(R.string.catalog_sync_initial_failed_access_denied)
+        assertThat(viewModel.state.value.syncErrorPlaylistId).isEqualTo(5L)
+        assertThat(viewModel.state.value.isSyncing).isFalse()
+    }
+
+    private fun OnboardingViewModel.edit(password: String, onOpen: () -> Unit = {}) = editPlaylist(
+        playlist = stored, name = "Salon", type = PlaylistType.XTREAM_CODES, url = "",
+        server = stored.serverUrl, username = stored.username, password = password, epgUrl = "",
+        onSuccess = {}, onOpen = onOpen
+    )
+
+    @Test
+    fun `correcting the password of the list in use fetches its catalog`() = runTest(testDispatcher) {
+        coEvery { playlistRepository.updatePlaylist(any()) } returns PlaylistChange.CATALOG
+        every { playlistRepository.getActivePlaylistSummary() } returns flowOf(null)
+        val corrected = stored.copy(password = "new")
+        coEvery { playlistRepository.getPlaylistById(5L) } returns corrected
+        coEvery { playlistRepository.syncPlaylist(corrected) } returns Resource.Success(CatalogSyncReport())
+        var opened = false
+
+        viewModel().edit("new") { opened = true }
+        advanceUntilIdle()
+
+        assertThat(opened).isTrue()
+        coVerify(exactly = 1) { playlistRepository.syncPlaylist(corrected) }
+    }
+
+    @Test
+    fun `renaming a list downloads nothing`() = runTest(testDispatcher) {
+        coEvery { playlistRepository.updatePlaylist(any()) } returns PlaylistChange.NONE
+        every { playlistRepository.getActivePlaylistSummary() } returns flowOf(stored.copy(isActive = true).toSummary())
+
+        viewModel().edit("old")
+        advanceUntilIdle()
+
+        coVerify(exactly = 0) { playlistRepository.syncPlaylist(any<Playlist>()) }
+        coVerify(exactly = 0) { playlistRepository.activatePlaylist(any()) }
+    }
+
+    @Test
+    fun `a connection test passes the picked file and the reason on`() = runTest(testDispatcher) {
+        val tested = slot<Playlist>()
+        coEvery { playlistRepository.testConnection(capture(tested)) } returns Result.failure(CatalogHttpException(404))
+        var result: ConnectionTestResult? = null
+
+        viewModel().testDraftConnection("", PlaylistType.M3U_FILE, "content://picked", "", "", "") { result = it }
+        advanceUntilIdle()
+
+        assertThat(tested.captured.filePath).isEqualTo("content://picked")
+        assertThat(result).isEqualTo(ConnectionTestResult(CatalogSyncFailure.INVALID_SOURCE))
     }
 }

@@ -31,6 +31,7 @@ import com.idealplayer.app.core.designsystem.theme.LocalIdealPlayerDimens
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.idealplayer.app.core.security.normalizeCategory
+import kotlinx.coroutines.delay
 import com.idealplayer.app.ui.components.rememberTvFocusVisualState
 import com.idealplayer.app.ui.components.a2.A2ActionButton
 import com.idealplayer.app.ui.components.a2.A2ActionVariant
@@ -231,7 +232,6 @@ fun ParentalControlSection(
 
     if (showVerifyPinDialog) {
         VerifyPinDialog(
-            isTv = isTv,
             busy = busy,
             title = when (verifyPinPurpose) {
                 ParentalAdminAction.TOGGLE_LOCK -> stringResource(
@@ -240,6 +240,7 @@ fun ParentalControlSection(
                 ParentalAdminAction.CLEAR_PIN -> stringResource(R.string.a2_verify_pin_delete)
                 ParentalAdminAction.CHANGE_PIN, ParentalAdminAction.CATEGORIES -> stringResource(R.string.a2_verify_pin_admin)
             },
+            lockedForMs = viewModel::lockedForMs,
             onVerify = { pin, complete ->
                 viewModel.verify(pin, verifyPinPurpose) { ok ->
                     if (ok) {
@@ -421,15 +422,31 @@ private fun SetPinDialog(
 
 // ─── Verify PIN Dialog ───────────────────────────────────────────────────────
 @Composable
-private fun VerifyPinDialog(
-    isTv: Boolean,
+internal fun VerifyPinDialog(
     busy: Boolean,
     title: String,
+    lockedForMs: suspend () -> Long,
     onVerify: (String, (Boolean) -> Unit) -> Unit,
     onDismiss: () -> Unit
 ) {
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf(false) }
+    var attempts by remember { mutableIntStateOf(0) }
+    var lockedSeconds by remember { mutableIntStateOf(0) }
+
+    // Several wrong entries block further attempts for a while; without this the right PIN is
+    // simply reported as wrong until the time is up.
+    LaunchedEffect(attempts) {
+        while (true) {
+            val remainingMs = lockedForMs()
+            if (lockedSeconds > 0 && remainingMs <= 0L) error = false
+            lockedSeconds = ((remainingMs + 999L) / 1_000L).toInt()
+            if (remainingMs <= 0L) break
+            delay(minOf(1_000L, remainingMs))
+        }
+    }
+    val lockedMessage = lockedSeconds.takeIf { it > 0 }
+        ?.let { pluralStringResource(R.plurals.parental_pin_locked, it, it) }
 
     A2PinDialog(
         visible = true,
@@ -441,18 +458,23 @@ private fun VerifyPinDialog(
             error = false
         },
         pinContentDescription = stringResource(R.string.a2_parental_pin_description),
-        pinStateDescription = if (error) {
+        pinStateDescription = lockedMessage ?: if (error) {
             stringResource(R.string.a2_incorrect_pin_state)
         } else {
             pluralStringResource(R.plurals.a2_pin_progress, pin.length, pin.length)
         },
-        errorMessage = if (error) stringResource(R.string.a2_incorrect_pin) else null,
+        errorMessage = lockedMessage ?: if (error) stringResource(R.string.a2_incorrect_pin) else null,
         confirmLabel = stringResource(R.string.a2_action_verify),
         dismissLabel = stringResource(R.string.cancel),
-        confirmEnabled = !busy && pin.length == 4,
+        confirmEnabled = !busy && lockedSeconds == 0 && pin.length == 4,
         stateDescription = title,
         onConfirm = {
-            onVerify(pin) { ok -> if (!ok) error = true }
+            onVerify(pin) { ok ->
+                if (!ok) {
+                    error = true
+                    attempts++
+                }
+            }
         },
         onDismiss = onDismiss
     )

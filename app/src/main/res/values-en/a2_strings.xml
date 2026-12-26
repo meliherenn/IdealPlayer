@@ -32,7 +32,6 @@
     <string name="a2_movie_singular">Movie</string>
     <string name="a2_series_singular">Series</string>
     <string name="a2_source_singular">Source</string>
-    <string name="a2_featured">FEATURED</string>
     <string name="a2_action_close">Close</string>
 
     <!-- Mobile welcome -->
@@ -72,7 +71,6 @@
     <string name="a2_playlist_type_label">Playlist Type</string>
     <string name="a2_provider_type_title">Provider Type</string>
     <string name="a2_playlist_details_title">Playlist Details</string>
-    <string name="a2_dialog_focus_locked">Dialog focus is locked</string>
     <string name="a2_file_selected">File selected</string>
     <string name="a2_epg_url_optional">EPG URL (Optional)</string>
     <string name="a2_playlist_name_placeholder">Living room playlist</string>
@@ -105,7 +103,6 @@
     <string name="a2_address">Connection URL</string>
     <string name="a2_pairing_opening">Opening secure pairing session…</string>
     <string name="a2_pairing_saving">Saving playlist…</string>
-    <string name="a2_pairing_completed">Pairing complete! Your playlist is transferring to the TV…</string>
     <string name="a2_pairing_expired">The pairing session expired. Generate a new code to try again.</string>
     <string name="a2_pairing_error">An error occurred while pairing.</string>
     <string name="a2_pairing_error_disabled">Connected IdealPlayer is not enabled in this build.</string>

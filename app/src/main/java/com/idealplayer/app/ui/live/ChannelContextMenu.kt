@@ -95,3 +95,20 @@ internal class TvRowConfirmKeyTracker {
         longPressTriggered = false
     }
 }
+
+/**
+ * The long press that opens a menu is still held when the menu takes focus. Its repeats and its
+ * release must not press the first menu item; only a press that starts inside the menu counts.
+ */
+internal class HeldConfirmKeyGuard {
+    private var freshPressSeen = false
+
+    fun shouldSwallow(keyCode: Int, isKeyDown: Boolean, repeatCount: Int): Boolean {
+        val isConfirmKey = keyCode == AndroidKeyEvent.KEYCODE_DPAD_CENTER ||
+            keyCode == AndroidKeyEvent.KEYCODE_ENTER ||
+            keyCode == AndroidKeyEvent.KEYCODE_NUMPAD_ENTER
+        if (!isConfirmKey || freshPressSeen) return false
+        freshPressSeen = isKeyDown && repeatCount == 0
+        return !freshPressSeen
+    }
+}

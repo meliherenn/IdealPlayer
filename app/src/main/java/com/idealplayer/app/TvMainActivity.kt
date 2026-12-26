@@ -5,4 +5,7 @@ package com.idealplayer.app
  * concrete activity lets the TV manifest declare a landscape-only contract without locking phone
  * and tablet users to landscape.
  */
-class TvMainActivity : MainActivity()
+class TvMainActivity : MainActivity() {
+    // A detail link can open this activity on a phone too.
+    override val declaresPictureInPicture: Boolean = false
+}

@@ -1,6 +1,5 @@
 package com.idealplayer.app.ui.onboarding
 
-import android.graphics.Bitmap
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -11,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -108,12 +108,18 @@ import com.idealplayer.app.core.designsystem.theme.A2Shape
 import com.idealplayer.app.core.designsystem.theme.A2Spacing
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
 import com.idealplayer.app.core.designsystem.theme.LocalIdealPlayerDimens
+import com.idealplayer.app.core.model.CatalogSyncFailure
 import com.idealplayer.app.core.model.CatalogSyncProgress
 import com.idealplayer.app.core.model.Playlist
 import com.idealplayer.app.core.model.PlaylistSummary
 import com.idealplayer.app.core.model.PlaylistType
 import com.idealplayer.app.data.repository.ConnectedSetupRepository
+import com.idealplayer.app.ui.components.createQrCode
+import com.idealplayer.app.ui.catalog.catalogSyncErrorRes
 import com.idealplayer.app.ui.components.CatalogSyncDialog
+import com.idealplayer.app.ui.settings.ParentalGateDialog
+import com.idealplayer.app.ui.settings.ParentalGateViewModel
+import androidx.annotation.StringRes
 import com.idealplayer.app.ui.components.CatalogSyncStatusSurface
 import com.idealplayer.app.ui.components.rememberTvFocusVisualState
 import com.idealplayer.app.ui.components.a2.A2ActionButton
@@ -131,10 +137,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import timber.log.Timber
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.MultiFormatWriter
-import com.google.zxing.EncodeHintType
-import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 
 private const val TV_ONBOARDING_LOG_TAG = "TvOnboarding"
 
@@ -146,6 +148,8 @@ data class OnboardingState(
     val isSyncing: Boolean = false,
     val syncProgress: CatalogSyncProgress? = null,
     val syncError: Int? = null,
+    /** The list [syncError] is about, so its details can be corrected from the message. */
+    val syncErrorPlaylistId: Long? = null,
     val pairingCode: String? = null,
     val pairingFingerprint: String? = null,
     val pairingUrl: String? = null,
@@ -164,9 +168,14 @@ data class OnboardingState(
 fun OnboardingScreen(
     isTv: Boolean,
     onPlaylistSelected: () -> Unit,
+    onActivePlaylistLost: () -> Unit = {},
     viewModel: OnboardingViewModel = hiltViewModel()
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val hasNoActivePlaylist = !state.isLoading && state.playlists.none { it.isActive }
+    LaunchedEffect(hasNoActivePlaylist) {
+        if (hasNoActivePlaylist) onActivePlaylistLost()
+    }
 
     if (isTv) {
         TvOnboardingContent(
@@ -321,6 +330,13 @@ private fun MobileOnboardingContent(
     val dimens = LocalIdealPlayerDimens.current
     var editingPlaylist by remember { mutableStateOf<Playlist?>(null) }
     var pendingDeletePlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
+    val parentalGate: ParentalGateViewModel = hiltViewModel()
+    val isAskingPin by parentalGate.isAsking.collectAsStateWithLifecycle()
+    ParentalGateDialog(parentalGate)
+    val failedPlaylist = state.playlists.firstOrNull { it.id == state.syncErrorPlaylistId }
+    val onFixFailedPlaylist: (() -> Unit)? = failedPlaylist?.let { failed ->
+        { parentalGate.run { viewModel.loadPlaylistForEditing(failed) { editingPlaylist = it } } }
+    }
 
     Box(
         modifier = Modifier
@@ -364,7 +380,7 @@ private fun MobileOnboardingContent(
                 )
             } else {
                 state.syncError?.let { error ->
-                    SyncErrorPanel(message = stringResource(error))
+                    SyncErrorPanel(message = stringResource(error), onFix = onFixFailedPlaylist)
                     Spacer(modifier = Modifier.height(20.dp))
                 }
 
@@ -397,9 +413,9 @@ private fun MobileOnboardingContent(
                                 isTv = false,
                                 onSelect = { viewModel.selectPlaylist(playlist, onPlaylistSelected) },
                                 onEdit = {
-                                    viewModel.loadPlaylistForEditing(playlist) { editingPlaylist = it }
+                                    parentalGate.run { viewModel.loadPlaylistForEditing(playlist) { editingPlaylist = it } }
                                 },
-                                onDelete = { pendingDeletePlaylist = playlist }
+                                onDelete = { parentalGate.run { pendingDeletePlaylist = playlist } }
                             )
                         }
                     }
@@ -434,7 +450,8 @@ private fun MobileOnboardingContent(
                         username = user,
                         password = pass,
                         epgUrl = epgUrl,
-                        onSuccess = { editingPlaylist = null }
+                        onSuccess = { editingPlaylist = null },
+                        onOpen = onPlaylistSelected
                     )
                 },
                 onTest = { name, type, url, server, user, pass, onResult ->
@@ -477,6 +494,13 @@ private fun TvOnboardingContent(
     }
     var editingPlaylist by remember { mutableStateOf<Playlist?>(null) }
     var pendingDeletePlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
+    val parentalGate: ParentalGateViewModel = hiltViewModel()
+    val isAskingPin by parentalGate.isAsking.collectAsStateWithLifecycle()
+    ParentalGateDialog(parentalGate)
+    val failedPlaylist = state.playlists.firstOrNull { it.id == state.syncErrorPlaylistId }
+    val onFixFailedPlaylist: (() -> Unit)? = failedPlaylist?.let { failed ->
+        { parentalGate.run { viewModel.loadPlaylistForEditing(failed) { editingPlaylist = it } } }
+    }
     var hasRequestedEntryFocus by remember { mutableStateOf(false) }
     var waitingToRestoreFocus by remember { mutableStateOf(false) }
     var restorePlaylistFocusId by remember { mutableStateOf<Long?>(null) }
@@ -490,6 +514,7 @@ private fun TvOnboardingContent(
         state.isLoading,
         state.isPairingDialogVisible,
         state.pendingConnectedPlaylist,
+        isAskingPin,
         playlistIds,
         waitingToRestoreFocus,
         restorePlaylistFocusId
@@ -498,6 +523,7 @@ private fun TvOnboardingContent(
             state.showAddDialog ||
                 editingPlaylist != null ||
                 pendingDeletePlaylist != null ||
+                isAskingPin ||
                 state.isSyncing ||
                 state.isPairingDialogVisible ||
                 state.pendingConnectedPlaylist != null
@@ -563,7 +589,7 @@ private fun TvOnboardingContent(
 
             state.syncError?.let { error ->
                 Box(modifier = Modifier.padding(horizontal = 72.dp)) {
-                    SyncErrorPanel(message = stringResource(error))
+                    SyncErrorPanel(message = stringResource(error), onFix = onFixFailedPlaylist)
                 }
                 Spacer(modifier = Modifier.height(16.dp))
             }
@@ -610,13 +636,13 @@ private fun TvOnboardingContent(
                         .padding(horizontal = 72.dp)
                 ) {
                     Text(
-                        "Listelerim",
+                        stringResource(R.string.a2_my_playlists_title),
                         style = MaterialTheme.typography.headlineMedium,
                         color = IdealPlayerColors.TextPrimary
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        "Kumandayla liste seç, bilgileri düzenle veya yeni kaynak ekle.",
+                        stringResource(R.string.playlists_tv_overview),
                         style = MaterialTheme.typography.titleMedium,
                         color = IdealPlayerColors.TextSecondary
                     )
@@ -638,11 +664,11 @@ private fun TvOnboardingContent(
                             onSelect = { viewModel.selectPlaylist(playlist, onPlaylistSelected) },
                             onEdit = {
                                 restorePlaylistFocusId = playlist.id
-                                viewModel.loadPlaylistForEditing(playlist) { editingPlaylist = it }
+                                parentalGate.run { viewModel.loadPlaylistForEditing(playlist) { editingPlaylist = it } }
                             },
                             onDelete = {
                                 restorePlaylistFocusId = playlist.id
-                                pendingDeletePlaylist = playlist
+                                parentalGate.run { pendingDeletePlaylist = playlist }
                             }
                         )
                     }
@@ -736,7 +762,8 @@ private fun TvOnboardingContent(
                         username = user,
                         password = pass,
                         epgUrl = epgUrl,
-                        onSuccess = { editingPlaylist = null }
+                        onSuccess = { editingPlaylist = null },
+                        onOpen = onPlaylistSelected
                     )
                 },
                 onTest = { name, type, url, server, user, pass, onResult ->
@@ -769,7 +796,7 @@ private fun TvOnboardingContent(
 }
 
 @Composable
-private fun SyncErrorPanel(message: String) {
+private fun SyncErrorPanel(message: String, onFix: (() -> Unit)? = null) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -793,8 +820,18 @@ private fun SyncErrorPanel(message: String) {
             Text(
                 text = message,
                 style = MaterialTheme.typography.bodyLarge,
-                color = IdealPlayerColors.Error
+                color = IdealPlayerColors.Error,
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
             )
+            if (onFix != null) {
+                A2ActionButton(
+                    text = stringResource(R.string.playlist_fix_details),
+                    onClick = onFix,
+                    variant = A2ActionVariant.Secondary
+                )
+            }
         }
     }
 }
@@ -1479,7 +1516,7 @@ private fun AddPlaylistDialog(
     isTv: Boolean,
     onDismiss: () -> Unit,
     onAdd: (String, PlaylistType, String, String, String, String, String) -> Unit,
-    onTest: (String, PlaylistType, String, String, String, String, (Boolean) -> Unit) -> Unit,
+    onTest: (String, PlaylistType, String, String, String, String, (ConnectionTestResult) -> Unit) -> Unit,
     onQrClick: (() -> Unit)? = null
 ) {
     if (isTv) {
@@ -1503,7 +1540,7 @@ private fun EditPlaylistDialog(
     playlist: Playlist,
     onDismiss: () -> Unit,
     onSave: (String, PlaylistType, String, String, String, String, String) -> Unit,
-    onTest: (String, PlaylistType, String, String, String, String, (Boolean) -> Unit) -> Unit
+    onTest: (String, PlaylistType, String, String, String, String, (ConnectionTestResult) -> Unit) -> Unit
 ) {
     TvAddPlaylistDialog(
         initialPlaylist = playlist,
@@ -1516,6 +1553,14 @@ private fun EditPlaylistDialog(
     )
 }
 
+@StringRes
+private fun connectionTestTextRes(result: ConnectionTestResult): Int = when (val failure = result.failure) {
+    null -> R.string.connection_success
+    CatalogSyncFailure.UNKNOWN -> R.string.connection_failed
+    else -> catalogSyncErrorRes(failure, hasExistingContent = false)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MobileAddPlaylistDialog(
     initialPlaylist: Playlist? = null,
@@ -1523,7 +1568,7 @@ internal fun MobileAddPlaylistDialog(
     primaryActionText: String? = null,
     onDismiss: () -> Unit,
     onAdd: (String, PlaylistType, String, String, String, String, String) -> Unit,
-    onTest: (String, PlaylistType, String, String, String, String, (Boolean) -> Unit) -> Unit
+    onTest: (String, PlaylistType, String, String, String, String, (ConnectionTestResult) -> Unit) -> Unit
 ) {
     val context = LocalContext.current
     val dialogTitle = title ?: stringResource(R.string.add_playlist)
@@ -1554,8 +1599,11 @@ internal fun MobileAddPlaylistDialog(
     var epgUrl by remember(initialPlaylist?.id) {
         mutableStateOf(initialPlaylist?.epgUrl.orEmpty())
     }
-    var isTesting by remember { mutableStateOf(false) }
-    var testSuccessful by remember { mutableStateOf<Boolean?>(null) }
+    // An answer belongs to the values it was asked for; editing a field makes it meaningless.
+    var isTesting by remember(selectedType, url, server, username, password) { mutableStateOf(false) }
+    var testResult by remember(selectedType, url, server, username, password) {
+        mutableStateOf<ConnectionTestResult?>(null)
+    }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             runCatching {
@@ -1565,7 +1613,6 @@ internal fun MobileAddPlaylistDialog(
                 )
             }
             url = uri.toString()
-            testSuccessful = null
         }
     }
 
@@ -1590,8 +1637,8 @@ internal fun MobileAddPlaylistDialog(
     }
 
     val testFeedbackBringIntoView = remember { BringIntoViewRequester() }
-    LaunchedEffect(isTesting, testSuccessful) {
-        if (!isTesting && testSuccessful != null) {
+    LaunchedEffect(isTesting, testResult) {
+        if (!isTesting && testResult != null) {
             withFrameNanos { }
             testFeedbackBringIntoView.bringIntoView()
         }
@@ -1599,7 +1646,8 @@ internal fun MobileAddPlaylistDialog(
 
     A2Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        // A stray tap next to the form must not throw away typed-in account details.
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
     ) {
         A2DialogShell(
             title = dialogTitle,
@@ -1610,7 +1658,7 @@ internal fun MobileAddPlaylistDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 420.dp)
+                        .heightIn(max = (LocalConfiguration.current.screenHeightDp - 330).coerceAtLeast(240).dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(A2Spacing.sm)
                 ) {
@@ -1619,7 +1667,11 @@ internal fun MobileAddPlaylistDialog(
                         style = MaterialTheme.typography.labelLarge,
                         color = IdealPlayerColors.TextSecondary
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(A2Spacing.xs)) {
+                    // Side by side, so the password field is on screen without scrolling.
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(A2Spacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(A2Spacing.xs)
+                    ) {
                         PlaylistType.entries.forEach { type ->
                             A2ActionButton(
                                 text = playlistTypeLabel(type),
@@ -1627,7 +1679,6 @@ internal fun MobileAddPlaylistDialog(
                                 iconContentDescription = null,
                                 selected = selectedType == type,
                                 onClick = { selectedType = type },
-                                modifier = Modifier.fillMaxWidth(),
                                 variant = A2ActionVariant.Secondary
                             )
                         }
@@ -1664,7 +1715,9 @@ internal fun MobileAddPlaylistDialog(
                                     filePicker.launch(
                                         arrayOf(
                                             "application/vnd.apple.mpegurl",
+                                            "application/x-mpegurl",
                                             "audio/x-mpegurl",
+                                            "audio/mpegurl",
                                             "text/plain",
                                             "application/octet-stream"
                                         )
@@ -1716,7 +1769,8 @@ internal fun MobileAddPlaylistDialog(
                 }
             },
             actions = {
-                testSuccessful?.let { succeeded ->
+                testResult?.let { result ->
+                    val succeeded = result.succeeded
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1729,7 +1783,7 @@ internal fun MobileAddPlaylistDialog(
                         }
                     ) {
                         Text(
-                            text = stringResource(if (succeeded) R.string.connection_success else R.string.connection_failed),
+                            text = stringResource(connectionTestTextRes(result)),
                             style = MaterialTheme.typography.bodySmall,
                             color = if (succeeded) {
                                 IdealPlayerColors.Success
@@ -1763,7 +1817,7 @@ internal fun MobileAddPlaylistDialog(
                         onClick = {
                             isTesting = true
                             onTest(name, selectedType, url, server, username, effectivePassword) { result ->
-                                testSuccessful = result
+                                testResult = result
                                 isTesting = false
                             }
                         },
@@ -1793,7 +1847,7 @@ private fun MobileEditPlaylistDialog(
     playlist: Playlist,
     onDismiss: () -> Unit,
     onSave: (String, PlaylistType, String, String, String, String, String) -> Unit,
-    onTest: (String, PlaylistType, String, String, String, String, (Boolean) -> Unit) -> Unit
+    onTest: (String, PlaylistType, String, String, String, String, (ConnectionTestResult) -> Unit) -> Unit
 ) {
     MobileAddPlaylistDialog(
         initialPlaylist = playlist,
@@ -1813,7 +1867,7 @@ internal fun TvAddPlaylistDialog(
     primaryActionText: String? = null,
     onDismiss: () -> Unit,
     onAdd: (String, PlaylistType, String, String, String, String, String) -> Unit,
-    onTest: (String, PlaylistType, String, String, String, String, (Boolean) -> Unit) -> Unit,
+    onTest: (String, PlaylistType, String, String, String, String, (ConnectionTestResult) -> Unit) -> Unit,
     onQrClick: (() -> Unit)? = null
 ) {
     val dialogTitle = title ?: stringResource(R.string.a2_add_playlist_tv_title)
@@ -1845,8 +1899,11 @@ internal fun TvAddPlaylistDialog(
     var epgUrl by remember(initialPlaylist?.id) {
         mutableStateOf(initialPlaylist?.epgUrl.orEmpty())
     }
-    var isTesting by remember { mutableStateOf(false) }
-    var testSuccessful by remember { mutableStateOf<Boolean?>(null) }
+    // An answer belongs to the values it was asked for; editing a field makes it meaningless.
+    var isTesting by remember(selectedType, url, server, username, password) { mutableStateOf(false) }
+    var testResult by remember(selectedType, url, server, username, password) {
+        mutableStateOf<ConnectionTestResult?>(null)
+    }
     var shouldMoveFocusToForm by remember { mutableStateOf(false) }
 
     val typeFocusRequester = remember { FocusRequester() }
@@ -1854,8 +1911,8 @@ internal fun TvAddPlaylistDialog(
     val testActionBringIntoView = remember { BringIntoViewRequester() }
     var testActionFocused by remember { mutableStateOf(false) }
 
-    LaunchedEffect(isTesting, testSuccessful) {
-        if (!isTesting && testSuccessful != null && testActionFocused) {
+    LaunchedEffect(isTesting, testResult) {
+        if (!isTesting && testResult != null && testActionFocused) {
             // Feedback adds height above the action row. Preserve a visible D-pad anchor.
             withFrameNanos { }
             testActionBringIntoView.bringIntoView()
@@ -1892,7 +1949,8 @@ internal fun TvAddPlaylistDialog(
 
     A2Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        // A stray tap next to the form must not throw away typed-in account details.
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
     ) {
         LaunchedEffect(Unit) {
             withFrameNanos { }
@@ -1912,24 +1970,18 @@ internal fun TvAddPlaylistDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(24.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            dialogTitle,
-                            style = MaterialTheme.typography.displaySmall,
-                            color = IdealPlayerColors.TextPrimary
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            dialogSubtitle,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = IdealPlayerColors.TextSecondary
-                        )
-                    }
-                    TvInlineHint(stringResource(R.string.a2_dialog_focus_locked))
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        dialogTitle,
+                        style = MaterialTheme.typography.displaySmall,
+                        color = IdealPlayerColors.TextPrimary
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        dialogSubtitle,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = IdealPlayerColors.TextSecondary
+                    )
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1953,7 +2005,6 @@ internal fun TvAddPlaylistDialog(
                                 onClick = {
                                     selectedType = type
                                     shouldMoveFocusToForm = true
-                                    testSuccessful = null
                                 }
                             )
                         }
@@ -1970,7 +2021,6 @@ internal fun TvAddPlaylistDialog(
                         value = name,
                         onValueChange = {
                             name = it
-                            testSuccessful = null
                         },
                         label = stringResource(R.string.playlist_name),
                         placeholder = stringResource(R.string.a2_playlist_name_placeholder),
@@ -1983,7 +2033,6 @@ internal fun TvAddPlaylistDialog(
                                 value = url,
                                 onValueChange = {
                                     url = it
-                                    testSuccessful = null
                                 },
                                 label = stringResource(R.string.m3u_url),
                                 placeholder = stringResource(R.string.a2_m3u_url_placeholder),
@@ -1996,7 +2045,6 @@ internal fun TvAddPlaylistDialog(
                                 value = url,
                                 onValueChange = {
                                     url = it
-                                    testSuccessful = null
                                 },
                                 label = stringResource(R.string.a2_local_file_path_label),
                                 placeholder = stringResource(R.string.a2_local_file_path_placeholder)
@@ -2008,7 +2056,6 @@ internal fun TvAddPlaylistDialog(
                                 value = server,
                                 onValueChange = {
                                     server = it
-                                    testSuccessful = null
                                 },
                                 label = stringResource(R.string.server_url),
                                 placeholder = stringResource(R.string.a2_server_url_placeholder),
@@ -2018,7 +2065,6 @@ internal fun TvAddPlaylistDialog(
                                 value = username,
                                 onValueChange = {
                                     username = it
-                                    testSuccessful = null
                                 },
                                 label = stringResource(R.string.username),
                                 placeholder = stringResource(R.string.a2_username_placeholder)
@@ -2027,7 +2073,6 @@ internal fun TvAddPlaylistDialog(
                                 value = password,
                                 onValueChange = {
                                     password = it
-                                    testSuccessful = null
                                 },
                                 label = stringResource(R.string.password),
                                 placeholder = stringResource(R.string.a2_password_placeholder),
@@ -2041,7 +2086,6 @@ internal fun TvAddPlaylistDialog(
                         value = epgUrl,
                         onValueChange = {
                             epgUrl = it
-                            testSuccessful = null
                         },
                         label = stringResource(R.string.a2_epg_url_optional),
                         placeholder = stringResource(R.string.a2_epg_url_placeholder),
@@ -2070,7 +2114,8 @@ internal fun TvAddPlaylistDialog(
                     }
                 }
 
-                testSuccessful?.let { succeeded ->
+                testResult?.let { result ->
+                    val succeeded = result.succeeded
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = if (succeeded) {
@@ -2080,7 +2125,7 @@ internal fun TvAddPlaylistDialog(
                         }
                     ) {
                         Text(
-                            text = stringResource(if (succeeded) R.string.connection_success else R.string.connection_failed),
+                            text = stringResource(connectionTestTextRes(result)),
                             style = MaterialTheme.typography.bodyLarge,
                             color = if (succeeded) {
                                 IdealPlayerColors.Success
@@ -2115,7 +2160,7 @@ internal fun TvAddPlaylistDialog(
                             if (!isTesting) {
                                 isTesting = true
                                 onTest(name, selectedType, url, server, username, effectivePassword) { result ->
-                                    testSuccessful = result
+                                    testResult = result
                                     isTesting = false
                                 }
                             }
@@ -2549,7 +2594,7 @@ private fun TvQrPairingDialog(
         pairingStatus == ConnectedSetupRepository.PAIRING_STATUS_PENDING ||
         pairingStatus == ConnectedSetupRepository.PAIRING_STATUS_SAVING
     val qrCode = remember(pairingUrl) {
-        pairingUrl?.let { createPairingQrCode(it) }
+        pairingUrl?.let { createQrCode(it) }
     }
 
     val closeFocusRequester = remember { FocusRequester() }
@@ -2783,20 +2828,3 @@ private fun TvQrPairingDialog(
         }
     }
 }
-
-private fun createPairingQrCode(content: String, size: Int = 400): Bitmap? = runCatching {
-    val hints = mapOf(
-        EncodeHintType.MARGIN to 1,
-        EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M
-    )
-    val matrix = MultiFormatWriter().encode(content, BarcodeFormat.QR_CODE, size, size, hints)
-    val pixels = IntArray(size * size)
-    for (y in 0 until size) {
-        for (x in 0 until size) {
-            pixels[y * size + x] = if (matrix[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE
-        }
-    }
-    Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).apply {
-        setPixels(pixels, 0, size, 0, 0, size, size)
-    }
-}.getOrNull()

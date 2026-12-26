@@ -32,7 +32,6 @@
     <string name="a2_movie_singular">Film</string>
     <string name="a2_series_singular">Dizi</string>
     <string name="a2_source_singular">Kaynak</string>
-    <string name="a2_featured">ÖNE ÇIKAN</string>
     <string name="a2_action_close">Kapat</string>
 
     <!-- Mobile welcome -->
@@ -72,7 +71,6 @@
     <string name="a2_playlist_type_label">Oynatma Listesi Türü</string>
     <string name="a2_provider_type_title">Sağlayıcı Türü</string>
     <string name="a2_playlist_details_title">Oynatma Listesi Bilgileri</string>
-    <string name="a2_dialog_focus_locked">İletişim kutusu odağı kilitli</string>
     <string name="a2_file_selected">Dosya seçildi</string>
     <string name="a2_epg_url_optional">EPG URL (İsteğe Bağlı)</string>
     <string name="a2_playlist_name_placeholder">Salon oynatma listesi</string>
@@ -105,7 +103,6 @@
     <string name="a2_address">Bağlantı URL’si</string>
     <string name="a2_pairing_opening">Güvenli eşleştirme oturumu açılıyor…</string>
     <string name="a2_pairing_saving">Oynatma listesi kaydediliyor…</string>
-    <string name="a2_pairing_completed">Eşleşme başarılı! Listeniz TV’ye aktarılıyor…</string>
     <string name="a2_pairing_expired">Eşleşme süresi doldu. Yeni kod oluşturarak tekrar deneyin.</string>
     <string name="a2_pairing_error">Eşleşme sırasında bir hata oluştu.</string>
     <string name="a2_pairing_error_disabled">Connected IdealPlayer bu sürümde etkin değil.</string>
@@ -127,7 +124,7 @@
     <string name="a2_allowed_categories">İzin Verilen Kategoriler</string>
     <string name="a2_no_categories_selected">Hiçbiri seçilmedi</string>
     <string name="a2_verify_pin_disable_lock">Kilidi Kapatmak İçin PIN</string>
-    <string name="a2_verify_pin_enable_lock">Kilidi Açmak İçin PIN</string>
+    <string name="a2_verify_pin_enable_lock">Kilidi Etkinleştirmek İçin PIN</string>
     <string name="a2_verify_pin_delete">PIN’i Silmek İçin Mevcut PIN</string>
     <string name="a2_delete_pin_message">PIN silinince çocuk kilidi de devre dışı kalacak. Emin misiniz?</string>
     <string name="a2_delete_pin_state">PIN silme onayı</string>

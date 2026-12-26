@@ -6,6 +6,7 @@ import com.google.common.truth.Truth.assertThat
 import com.idealplayer.app.core.datastore.AppSettings
 import com.idealplayer.app.core.datastore.SettingsDataStore
 import com.idealplayer.app.core.model.Channel
+import com.idealplayer.app.core.model.WatchHistoryItem
 import com.idealplayer.app.core.model.Movie
 import com.idealplayer.app.core.model.PlaylistSummary
 import com.idealplayer.app.core.model.PlaylistType
@@ -22,6 +23,7 @@ import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -77,6 +79,7 @@ class HomeViewModelTest {
         every { playlistRepository.getActivePlaylistSummary() } returns activePlaylist
         coEvery { contentRepository.backfillMissingMovieArtwork(any(), any()) } returns 0
         every { contentRepository.getContinueWatching(any()) } returns flowOf(emptyList())
+        every { contentRepository.getUpNextEpisodes(any()) } returns flowOf(emptyList())
         every { contentRepository.getFavoriteChannels(any()) } returns favoriteChannelsFlow
         every { contentRepository.getRecentlyWatchedChannels(any()) } returns recentChannelsFlow
         every { contentRepository.getChannelPreview(any(), any()) } returns previewChannelsFlow
@@ -141,6 +144,33 @@ class HomeViewModelTest {
             assertThat(viewModel.focusedContent.value).isEqualTo(channel)
             expectNoEvents()
         }
+    }
+
+    @Test
+    fun `stays loading until every source that decides the hero has answered`() = viewModelTest {
+        val lateContinueWatching = MutableSharedFlow<List<WatchHistoryItem>>(replay = 1)
+        every { contentRepository.getContinueWatching(any()) } returns lateContinueWatching
+        recentChannelsFlow.value = listOf(
+            Channel(id = 1L, playlistId = 1L, name = "Demo", streamUrl = "https://example.test/1.ts")
+        )
+        activePlaylist.value = PlaylistSummary(
+            id = 1L,
+            name = "Demo",
+            type = PlaylistType.M3U_URL,
+            isActive = true,
+            channelCount = 1,
+            movieCount = 0,
+            seriesCount = 0
+        )
+
+        val viewModel = createViewModel()
+        runCurrent()
+        assertThat(viewModel.state.value.recentChannels).hasSize(1)
+        assertThat(viewModel.state.value.isLoading).isTrue()
+
+        lateContinueWatching.emit(emptyList())
+        runCurrent()
+        assertThat(viewModel.state.value.isLoading).isFalse()
     }
 
     @Test

@@ -3,6 +3,13 @@ package com.idealplayer.app.ui.navigation.mobile
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.navigation.NavHostController
@@ -24,6 +31,10 @@ import com.idealplayer.app.ui.mobile.MobileSearchScreen
 import com.idealplayer.app.ui.mobile.MobileSeriesScreen
 import com.idealplayer.app.ui.mobile.MobileSettingsScreen
 import com.idealplayer.app.ui.navigation.Routes
+import com.idealplayer.app.ui.navigation.openHomeForNewPlaylist
+import com.idealplayer.app.ui.navigation.openPlaylists
+import com.idealplayer.app.ui.navigation.resetToPlaylists
+import com.idealplayer.app.core.model.VirtualLiveGroups
 import com.idealplayer.app.ui.navigation.startup.StartupRoute
 
 private const val MOBILE_STARTUP = "mobile_startup"
@@ -37,13 +48,20 @@ fun MobileNavGraph(
     val currentRoute = currentBackStack?.destination?.route ?: MOBILE_STARTUP
     val isTablet = LocalConfiguration.current.smallestScreenWidthDp >= 600
     val shellRoutes = if (isTablet) Routes.TABLET_MAIN_TABS else Routes.MOBILE_MAIN_TABS
-    val showNavigationShell = currentRoute in shellRoutes
+    var isLiveFullscreen by remember { mutableStateOf(false) }
+    val showNavigationShell = currentRoute in shellRoutes &&
+        !(currentRoute == Routes.LIVE_TV && isLiveFullscreen)
+    // Measured here because it does not change when the navigation rail comes and goes, and
+    // because configuration values can lag a rotation on older Android versions.
+    val configuration = LocalConfiguration.current
+    var windowSize by remember {
+        mutableStateOf(DpSize(configuration.screenWidthDp.dp, configuration.screenHeightDp.dp))
+    }
+    val density = LocalDensity.current
 
     val navigateToTopLevel: (String) -> Unit = { route ->
         if (route == Routes.EXIT) {
-            navController.navigate(Routes.PLAYLISTS) {
-                popUpTo(0) { inclusive = true }
-            }
+            navController.openPlaylists()
         } else {
             navController.navigate(route) {
                 popUpTo(Routes.HOME) { saveState = true }
@@ -53,22 +71,22 @@ fun MobileNavGraph(
         }
     }
 
-    if (showNavigationShell) {
-        MobileScaffoldLayout(
-            selectedRoute = currentRoute,
-            onNavigate = navigateToTopLevel
-        ) { paddingValues ->
-            MobileNavHostContent(
-                navController = navController,
-                modifier = modifier.padding(paddingValues),
-                onNavigate = navigateToTopLevel
-            )
-        }
-    } else {
+    // One NavHost at one place in the tree. Moving it in and out of the scaffold recreated every
+    // screen, so lists jumped back to the top after opening a detail page.
+    MobileScaffoldLayout(
+        selectedRoute = currentRoute,
+        onNavigate = navigateToTopLevel,
+        modifier = Modifier.onSizeChanged { size ->
+            windowSize = with(density) { DpSize(size.width.toDp(), size.height.toDp()) }
+        },
+        showNavigation = showNavigationShell
+    ) { paddingValues ->
         MobileNavHostContent(
             navController = navController,
-            modifier = modifier,
-            onNavigate = navigateToTopLevel
+            modifier = modifier.padding(paddingValues),
+            onNavigate = navigateToTopLevel,
+            windowSize = windowSize,
+            onLiveFullscreenChange = { isLiveFullscreen = it }
         )
     }
 }
@@ -77,7 +95,9 @@ fun MobileNavGraph(
 private fun MobileNavHostContent(
     navController: NavHostController,
     modifier: Modifier,
-    onNavigate: (String) -> Unit
+    onNavigate: (String) -> Unit,
+    windowSize: DpSize,
+    onLiveFullscreenChange: (Boolean) -> Unit
 ) {
     NavHost(
         navController = navController,
@@ -96,10 +116,10 @@ private fun MobileNavHostContent(
 
         composable(Routes.PLAYLISTS) {
             MobilePlaylistScreen(
-                onPlaylistSelected = {
-                    navController.navigate(Routes.HOME) {
-                        popUpTo(Routes.PLAYLISTS) { inclusive = true }
-                    }
+                onPlaylistSelected = navController::openHomeForNewPlaylist,
+                onActivePlaylistLost = {
+                    // Without a list there is nothing to go back to.
+                    if (navController.previousBackStackEntry != null) navController.resetToPlaylists()
                 }
             )
         }
@@ -129,12 +149,14 @@ private fun MobileNavHostContent(
         composable(Routes.LIVE_TV) {
             MobileLiveTvScreen(
                 onNavigate = onNavigate,
-                onPlayChannel = { _, _, id, _ ->
-                    navController.navigate(Routes.player(id, "LIVE"))
+                onPlayChannel = { _, _, id, group ->
+                    navController.navigate(Routes.player(id, "LIVE", group = group))
                 },
+                windowSize = windowSize,
                 onPlayCatchup = { destination ->
                     navController.navigate(Routes.player(destination))
-                }
+                },
+                onFullscreenChange = onLiveFullscreenChange
             )
         }
 
@@ -186,7 +208,7 @@ private fun MobileNavHostContent(
                     navController.navigate(Routes.detail(id, "SERIES"))
                 },
                 onPlayChannel = { _, _, id, _ ->
-                    navController.navigate(Routes.player(id, "LIVE"))
+                    navController.navigate(Routes.player(id, "LIVE", group = VirtualLiveGroups.FAVORITES))
                 },
                 onBrowseLiveTv = { onNavigate(Routes.LIVE_TV) }
             )
@@ -195,11 +217,8 @@ private fun MobileNavHostContent(
         composable(Routes.SETTINGS) {
             MobileSettingsScreen(
                 onNavigate = onNavigate,
-                onBackToPlaylists = {
-                    navController.navigate(Routes.PLAYLISTS) {
-                        popUpTo(0) { inclusive = true }
-                    }
-                }
+                onBackToPlaylists = navController::openPlaylists,
+                onPlaylistDeleted = navController::resetToPlaylists
             )
         }
 
@@ -227,7 +246,8 @@ private fun MobileNavHostContent(
                 navArgument("contentType") { type = NavType.StringType },
                 navArgument("startPos") { type = NavType.LongType; defaultValue = 0L },
                 navArgument("catchupStart") { type = NavType.LongType; defaultValue = 0L },
-                navArgument("catchupEnd") { type = NavType.LongType; defaultValue = 0L }
+                navArgument("catchupEnd") { type = NavType.LongType; defaultValue = 0L },
+                navArgument("group") { type = NavType.StringType; defaultValue = "" }
             )
         ) { backStackEntry ->
             MobilePlayerScreen(
@@ -238,7 +258,7 @@ private fun MobileNavHostContent(
                 startPosition = backStackEntry.arguments?.getLong("startPos") ?: 0L,
                 catchupStart = backStackEntry.arguments?.getLong("catchupStart") ?: 0L,
                 catchupEnd = backStackEntry.arguments?.getLong("catchupEnd") ?: 0L,
-                groupContext = "",
+                groupContext = backStackEntry.arguments?.getString("group").orEmpty(),
                 onBack = { navController.popBackStack() }
             )
         }

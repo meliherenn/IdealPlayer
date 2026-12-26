@@ -46,8 +46,13 @@ class OwnedPlaylistFileStore @Inject constructor(
         if (!location.endsWith(".enc")) return false
         val file = File(location)
         return runCatching {
+            // Android 8-10 reach the app's own files through a symbolic link (/data/user/0), so only
+            // the file itself must not be a link; its folder is compared by its real location.
+            val realDirectory = directory.canonicalFile
             file.name.matches(Regex("[0-9a-f-]{36}\\.enc")) &&
-                file.absoluteFile == file.canonicalFile && file.parentFile?.canonicalFile == directory.canonicalFile
+                ".." !in location.split('/') &&
+                file.parentFile?.canonicalFile == realDirectory &&
+                file.canonicalFile == File(realDirectory, file.name)
         }.getOrDefault(false)
     }
 

@@ -6,7 +6,11 @@ import com.idealplayer.app.core.common.InputSizeLimitExceededException
 import com.idealplayer.app.core.common.Resource
 import com.idealplayer.app.data.repository.PlaylistRepository
 import com.idealplayer.app.ui.catalog.catalogSyncErrorRes
+import com.idealplayer.app.data.parser.InvalidPlaylistException
+import java.io.FileNotFoundException
 import java.io.IOException
+import java.net.UnknownHostException
+import kotlinx.serialization.SerializationException
 import org.junit.Test
 
 class CatalogSyncFailureTest {
@@ -27,8 +31,36 @@ class CatalogSyncFailureTest {
     }
 
     @Test
+    fun `names the reason the user can act on`() {
+        mapOf(
+            UnknownHostException() to CatalogSyncFailure.UNREACHABLE,
+            IOException("network") to CatalogSyncFailure.UNREACHABLE,
+            CatalogHttpException(503) to CatalogSyncFailure.UNREACHABLE,
+            CatalogHttpException(429) to CatalogSyncFailure.UNREACHABLE,
+            CatalogHttpException(401) to CatalogSyncFailure.ACCESS_DENIED,
+            CatalogHttpException(403) to CatalogSyncFailure.ACCESS_DENIED,
+            CatalogHttpException(404) to CatalogSyncFailure.INVALID_SOURCE,
+            CatalogAccountException(CatalogSyncFailure.ACCOUNT_INACTIVE, "x") to CatalogSyncFailure.ACCOUNT_INACTIVE,
+            InvalidPlaylistException(InvalidPlaylistException.Reason.UNSUPPORTED_DOCUMENT) to CatalogSyncFailure.INVALID_SOURCE,
+            FileNotFoundException() to CatalogSyncFailure.INVALID_SOURCE,
+            SerializationException("html") to CatalogSyncFailure.INVALID_SOURCE,
+            IllegalStateException("wrapper", CatalogHttpException(401)) to CatalogSyncFailure.ACCESS_DENIED
+        ).forEach { (error, expected) ->
+            assertThat(classifyCatalogSyncFailure(error)).isEqualTo(expected)
+        }
+    }
+
+    @Test
+    fun `every reason has its own text with and without existing content`() {
+        val texts = CatalogSyncFailure.entries.flatMap {
+            listOf(catalogSyncErrorRes(it, hasExistingContent = true), catalogSyncErrorRes(it, hasExistingContent = false))
+        }
+        assertThat(texts).containsNoDuplicates()
+    }
+
+    @Test
     fun `classifies other exceptions and null as UNKNOWN`() {
-        assertThat(classifyCatalogSyncFailure(IOException("network"))).isEqualTo(CatalogSyncFailure.UNKNOWN)
+        assertThat(classifyCatalogSyncFailure(IllegalStateException("bug"))).isEqualTo(CatalogSyncFailure.UNKNOWN)
         assertThat(classifyCatalogSyncFailure(null)).isEqualTo(CatalogSyncFailure.UNKNOWN)
         assertThat(Resource.Error("failed").catalogSyncFailure()).isEqualTo(CatalogSyncFailure.UNKNOWN)
     }

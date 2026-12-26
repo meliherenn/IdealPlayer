@@ -1,5 +1,6 @@
 package com.idealplayer.app.data.repository
 
+import com.idealplayer.app.core.common.retryOnStorageError
 import com.idealplayer.app.core.common.rethrowIfCancellation
 import com.idealplayer.app.core.database.PlaylistDao
 import com.idealplayer.app.core.database.ProviderAccountDao
@@ -29,7 +30,7 @@ class ProviderAccountRepository @Inject constructor(
     private val secretCodec: SecretEnvelopeCodec
 ) {
     fun observe(playlistId: Long): Flow<ProviderAccountEntity?> =
-        dao.observe(playlistId).distinctUntilChanged().flowOn(Dispatchers.IO)
+        dao.observe(playlistId).distinctUntilChanged().flowOn(Dispatchers.IO).retryOnStorageError()
 
     suspend fun get(playlistId: Long): ProviderAccountEntity? = withContext(Dispatchers.IO) { dao.get(playlistId) }
 

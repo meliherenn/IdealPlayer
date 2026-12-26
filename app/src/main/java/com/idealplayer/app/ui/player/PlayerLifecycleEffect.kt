@@ -34,7 +34,11 @@ internal class PlayerLifecycleBinding(
     override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
         when (event) {
             Lifecycle.Event.ON_START -> viewModel.onPlaybackVisible()
-            Lifecycle.Event.ON_STOP -> viewModel.onPlaybackHidden(visibility())
+            Lifecycle.Event.ON_STOP -> viewModel.onPlaybackHidden(
+                // Entering picture-in-picture only pauses. Being stopped means that window is
+                // gone too (closed, or the screen went off), so playback must not run on unseen.
+                visibility().copy(isInPictureInPicture = false)
+            )
             else -> Unit
         }
     }

@@ -46,6 +46,8 @@ class ParentalControlViewModel @Inject constructor(
         }
     }
 
+    suspend fun lockedForMs(): Long = manager.lockedForMs()
+
     fun setPin(pin: String, complete: (Boolean) -> Unit) = execute(complete) { manager.setPin(pin, authorization) }
 
     fun setCategoryAllowed(category: String, allowed: Boolean) = execute { manager.setCategoryAllowed(category, allowed, authorization) }

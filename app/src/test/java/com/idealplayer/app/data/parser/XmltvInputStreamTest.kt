@@ -20,7 +20,7 @@ class XmltvInputStreamTest {
         }
 
         val decoded = gzipped.inputStream()
-            .asXmltvInputStream("https://example.test/epg.xml.gz")
+            .asXmltvInputStream()
             .bufferedReader()
             .readText()
 
@@ -39,7 +39,6 @@ class XmltvInputStreamTest {
         assertThrows(InputSizeLimitExceededException::class.java) {
             gzipped.inputStream()
                 .asXmltvInputStream(
-                    sourceUrl = "https://example.test/epg.xml.gz",
                     maxCompressedBytes = 1_024,
                     maxExpandedBytes = 128
                 )
@@ -48,15 +47,30 @@ class XmltvInputStreamTest {
     }
 
     @Test
-    fun `plain XMLTV cannot exceed its download budget`() {
-        assertThrows(InputSizeLimitExceededException::class.java) {
-            "123456".byteInputStream()
-                .asXmltvInputStream(
-                    sourceUrl = "https://example.test/epg.xml",
-                    maxCompressedBytes = 5,
-                    maxExpandedBytes = 100
-                )
-                .readBytes()
+    fun `plain XMLTV is held to the expanded budget only`() {
+        fun read(expanded: Long) = "123456".byteInputStream()
+            .asXmltvInputStream(maxCompressedBytes = 2, maxExpandedBytes = expanded)
+            .readBytes().size
+
+        assertThat(read(expanded = 6)).isEqualTo(6)
+        assertThrows(InputSizeLimitExceededException::class.java) { read(expanded = 5) }
+    }
+
+    @Test
+    fun `reader follows the declared encoding and byte order marks`() {
+        val name = "Çağrı İşığı"
+        fun document(encoding: String) = """<?xml version="1.0" encoding="$encoding"?><tv>$name</tv>"""
+        fun decode(bytes: ByteArray) = bytes.inputStream().asXmltvReader().readText()
+
+        for (encoding in listOf("ISO-8859-9", "windows-1254", "UTF-8")) {
+            assertThat(decode(document(encoding).toByteArray(charset(encoding)))).contains("<tv>$name</tv>")
         }
+        // Without a usable declaration the document is UTF-8, as XML requires.
+        assertThat(decode("<tv>$name</tv>".toByteArray())).contains(name)
+        assertThat(decode(document("no-such-charset").toByteArray())).contains(name)
+        assertThat(decode(document("UTF-16").toByteArray())).contains(name)
+        assertThat(decode("\uFEFF<tv>$name</tv>".toByteArray())).isEqualTo("<tv>$name</tv>")
+        assertThat(decode("\uFEFF<tv>$name</tv>".toByteArray(Charsets.UTF_16LE))).isEqualTo("<tv>$name</tv>")
+        assertThat(decode("<tv>$name</tv>".toByteArray(Charsets.UTF_16BE))).isEqualTo("<tv>$name</tv>")
     }
 }

@@ -3,17 +3,13 @@ package com.idealplayer.app.core.worker
 import android.content.Context
 import androidx.hilt.work.HiltWorker
 import androidx.work.*
-import com.idealplayer.app.core.database.ChannelDao
 import com.idealplayer.app.core.common.rethrowIfCancellation
 import com.idealplayer.app.core.database.PlaylistDao
-import com.idealplayer.app.core.database.toModel
 import com.idealplayer.app.core.datastore.SettingsDataStore
-import com.idealplayer.app.data.parser.buildEpgChannelIdMap
 import com.idealplayer.app.data.repository.EpgRepository
 import com.idealplayer.app.data.repository.sourceIdentity
 import com.idealplayer.app.core.security.SecretEnvelopeCodec
 import com.idealplayer.app.core.model.EpgSyncResult
-import com.idealplayer.app.core.model.EpgSyncFailure
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import kotlinx.coroutines.flow.first
@@ -52,7 +48,6 @@ class EpgSyncWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted params: WorkerParameters,
     private val playlistDao: PlaylistDao,
-    private val channelDao: ChannelDao,
     private val settingsDataStore: SettingsDataStore,
     private val epgRepository: EpgRepository,
     private val secretCodec: SecretEnvelopeCodec
@@ -103,7 +98,7 @@ class EpgSyncWorker @AssistedInject constructor(
             // Snapshot the owner before networking. EpgRepository checks this id again inside
             // its Room transaction, so an activation that happens while downloading cannot
             // persist A's channel mapping into newly-active playlist B.
-            val channelIdMap = buildChannelIdMap(activePlaylist.id)
+            val channelIdMap = epgRepository.loadChannelIdMap(activePlaylist.id)
             when (val result = epgRepository.fetchAndSave(
                 url = epgUrl,
                 channelIdMap = channelIdMap.takeIf { it.isNotEmpty() },
@@ -113,7 +108,7 @@ class EpgSyncWorker @AssistedInject constructor(
                 is EpgSyncResult.Success -> Result.success()
                 EpgSyncResult.StaleSource -> Result.success()
                 is EpgSyncResult.Failure -> {
-                    if (result.reason == EpgSyncFailure.TRANSPORT && runAttemptCount < 2) Result.retry()
+                    if (result.isTransient && runAttemptCount < 2) Result.retry()
                     else Result.failure(workDataOf("failure" to result.reason.name))
                 }
             }
@@ -123,12 +118,6 @@ class EpgSyncWorker @AssistedInject constructor(
             Timber.e("EpgSyncWorker failed: %s", e.javaClass.simpleName)
             if (runAttemptCount < 2) Result.retry() else Result.failure()
         }
-    }
-
-    private suspend fun buildChannelIdMap(playlistId: Long): Map<String, String> {
-        val channels = channelDao.getByPlaylistSnapshot(playlistId)
-            .map { it.copy(streamUrl = "", catchupSource = "").toModel() }
-        return buildEpgChannelIdMap(channels)
     }
 
     companion object {
@@ -149,6 +138,8 @@ class EpgSyncWorker @AssistedInject constructor(
                 .build()
 
             val request = PeriodicWorkRequestBuilder<EpgSyncWorker>(24, TimeUnit.HOURS)
+                // The schedule is set right after a successful sync; don't download it all again.
+                .setInitialDelay(24, TimeUnit.HOURS)
                 .setConstraints(constraints)
                 .setInputData(
                     workDataOf(

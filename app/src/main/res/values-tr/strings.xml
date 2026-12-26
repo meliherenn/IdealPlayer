@@ -41,7 +41,6 @@
     <string name="playlists">Oynatma Listeleri</string>
     <string name="no_content">İçerik bulunamadı</string>
     <string name="loading">Yükleniyor…</string>
-    <string name="error_occurred">Bir hata oluştu</string>
     <string name="retry">Tekrar Dene</string>
     <string name="m3u_url">M3U / M3U8 URL</string>
     <string name="connection_success">Bağlantı başarılı</string>
@@ -115,7 +114,6 @@
     <string name="player_info_adaptive">Uyarlanabilir yayın</string>
     <string name="player_info_request_headers">İstek başlıkları</string>
     <string name="player_info_network_speed">Ağ aktarım hızı</string>
-    <string name="player_network_speed_badge">AĞ %1$s</string>
     <string name="player_info_buffer">Arabellek</string>
     <string name="player_info_source">Kaynak</string>
     <string name="player_info_recovery">Kurtarma</string>
@@ -197,7 +195,6 @@
     <string name="section_continue_watching">İzlemeye Devam Et</string>
     <string name="section_up_next">Sıradaki Bölümler</string>
     <string name="action_up_next">Sıradaki</string>
-    <string name="section_favorites">Favoriler</string>
     <string name="section_recent_channels">Son Kanallar</string>
     <string name="section_latest_movies">Son Eklenen Filmler</string>
     <string name="section_latest_series">Son Eklenen Diziler</string>
@@ -471,4 +468,34 @@
     <string name="playlist_delete_confirm_action">Listeyi Sil</string>
     <string name="player_rotate_landscape">Yatay tam ekrana döndür</string>
     <string name="player_rotate_portrait">Dikey ekrana döndür</string>
+    <string name="player_switch_failed_returned">%1$s açılamadı. Önceki kanala dönüldü.</string>
+    <string name="player_channel_number_not_found">%1$d numaralı kanal yok</string>
+    <string name="player_show_controls">Oynatma düğmelerini göster</string>
+    <string name="player_hide_controls">Oynatma düğmelerini gizle</string>
+    <string name="catalog_sync_initial_failed_access_denied">Sağlayıcı giriş bilgilerini kabul etmedi. Kullanıcı adını ve şifreyi kontrol edin.</string>
+    <string name="catalog_sync_failed_access_denied">Sağlayıcı giriş bilgilerini kabul etmedi. Kullanıcı adını ve şifreyi kontrol edin. Mevcut içerik korunuyor.</string>
+    <string name="catalog_sync_initial_failed_account_inactive">Sağlayıcı bu hesabın etkin olmadığını bildiriyor. Süresi dolmuş olabilir.</string>
+    <string name="catalog_sync_failed_account_inactive">Sağlayıcı bu hesabın etkin olmadığını bildiriyor. Süresi dolmuş olabilir. Mevcut içerik korunuyor.</string>
+    <string name="catalog_sync_initial_failed_unreachable">Sunucuya ulaşılamadı. İnternet bağlantınızı ve sunucu adresini kontrol edin.</string>
+    <string name="catalog_sync_failed_unreachable">Sunucuya ulaşılamadı. İnternet bağlantınızı ve sunucu adresini kontrol edin. Mevcut içerik korunuyor.</string>
+    <string name="catalog_sync_initial_failed_invalid_source">Bu adres geçerli bir oynatma listesi vermiyor. Adresi veya dosyayı kontrol edin.</string>
+    <string name="catalog_sync_failed_invalid_source">Bu adres geçerli bir oynatma listesi vermiyor. Adresi veya dosyayı kontrol edin. Mevcut içerik korunuyor.</string>
+    <string name="catalog_sync_partial">Bazı bölümler (film veya dizi) yenilenemedi. Bu bölümlerin eski içeriği korunuyor.</string>
+    <string name="playlist_fix_details">Bilgileri düzelt</string>
+    <plurals name="parental_pin_locked">
+        <item quantity="one">Çok fazla deneme, %1$d sn bekleyin</item>
+        <item quantity="other">Çok fazla deneme, %1$d sn bekleyin</item>
+    </plurals>
+    <string name="settings_deleting_playlist">Liste siliniyor…</string>
+    <string name="playlists_tv_overview">Kumandayla bir liste seçin, bilgilerini düzenleyin veya yeni kaynak ekleyin.</string>
+    <string name="player_fullscreen_enter">Tam ekran</string>
+    <string name="player_fullscreen_exit">Tam ekrandan çık</string>
+    <string name="open_source_licenses">Açık Kaynak Lisansları</string>
+    <string name="license_back_to_list">Listeye Dön</string>
+    <string name="support_information">Destek Bilgisi</string>
+    <string name="support_information_message">Uygulama sürümünü ve son çökmelerin türünü içerir. Yayın adresi ya da hesap bilgisi içermez ve siz paylaşmadıkça cihazınızdan çıkmaz.</string>
+    <string name="support_information_message_tv">Uygulama sürümünü ve son çökmelerin türünü içerir. Yayın adresi ya da hesap bilgisi içermez. Destek almak için bu ekranın fotoğrafını çekebilirsiniz.</string>
+    <string name="privacy_policy_scan">Politikayı okumak için kodu telefonunuzla okutun.</string>
+    <string name="action_copy">Kopyala</string>
+    <string name="tmdb_attribution">Bu ürün TMDB API’sini kullanır ancak TMDB tarafından onaylanmamış veya sertifikalandırılmamıştır.</string>
 </resources>

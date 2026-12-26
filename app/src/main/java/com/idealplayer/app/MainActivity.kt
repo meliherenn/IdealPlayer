@@ -8,6 +8,7 @@ import android.os.Build
 import android.content.res.Configuration
 import android.os.Bundle
 import android.util.Rational
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
@@ -54,9 +55,12 @@ open class MainActivity : AppCompatActivity() {
         if (BuildConfig.COMPOSITION_METRICS_ENABLED) {
             com.idealplayer.app.core.common.LiveNavigationProbe.bind(this)
         }
-        enableEdgeToEdge()
+        // The app is always dark; following a light system theme would draw dark icons on it.
+        val darkBar = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = darkBar, navigationBarStyle = darkBar)
 
         lifecycleScope.launch {
+            settingsDataStore.initializeAppLanguage()
             val appLanguage = settingsDataStore.settings.first().appLanguage
             val localeList = if (appLanguage == "system") {
                 LocaleListCompat.getEmptyLocaleList()
@@ -151,8 +155,11 @@ open class MainActivity : AppCompatActivity() {
             .build()
     }
 
+    /** False for entry points whose manifest entry lacks supportsPictureInPicture; using it there throws. */
+    protected open val declaresPictureInPicture: Boolean = true
+
     private fun supportsPictureInPicture(): Boolean =
-        PlaybackWindowPolicy.supportsPictureInPicture(
+        declaresPictureInPicture && PlaybackWindowPolicy.supportsPictureInPicture(
             hasPictureInPictureFeature = packageManager.hasSystemFeature(
                 PackageManager.FEATURE_PICTURE_IN_PICTURE
             ),

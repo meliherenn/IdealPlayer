@@ -30,28 +30,10 @@ class TvPlayerFocusSafetyTest {
     }
 
     @Test
-    fun `channel number never overlaps a panel or playback error`() {
-        assertThat(
-            shouldShowTvChannelNumberOverlay(
-                channelNumberInput = "12",
-                activePanel = TvPlayerPanel.NONE,
-                showPlaybackError = false
-            )
-        ).isTrue()
-        assertThat(
-            shouldShowTvChannelNumberOverlay(
-                channelNumberInput = "12",
-                activePanel = TvPlayerPanel.EPG,
-                showPlaybackError = false
-            )
-        ).isFalse()
-        assertThat(
-            shouldShowTvChannelNumberOverlay(
-                channelNumberInput = "12",
-                activePanel = TvPlayerPanel.NONE,
-                showPlaybackError = true
-            )
-        ).isFalse()
+    fun `channel number is visible on a dead channel but never over a panel`() {
+        assertThat(shouldShowTvChannelNumberOverlay("12", TvPlayerPanel.NONE)).isTrue()
+        assertThat(shouldShowTvChannelNumberOverlay("", TvPlayerPanel.NONE)).isFalse()
+        assertThat(shouldShowTvChannelNumberOverlay("12", TvPlayerPanel.EPG)).isFalse()
     }
 
     @Test

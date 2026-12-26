@@ -49,4 +49,11 @@ class MobilePlayerGesturePolicyTest {
             MobilePlayerGesturePolicy.adjustedFraction(0.4f, -100f, height = 0f)
         ).isEqualTo(0.4f)
     }
+
+    @Test
+    fun systemBrightnessIsConvertedAndFallsBackWhenUnreadable() {
+        assertThat(MobilePlayerGesturePolicy.systemBrightnessFraction(255)).isEqualTo(1f)
+        assertThat(MobilePlayerGesturePolicy.systemBrightnessFraction(0)).isEqualTo(0.01f)
+        assertThat(MobilePlayerGesturePolicy.systemBrightnessFraction(-1)).isEqualTo(0.5f)
+    }
 }

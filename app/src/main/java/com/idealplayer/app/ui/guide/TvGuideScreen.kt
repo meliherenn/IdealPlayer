@@ -327,7 +327,11 @@ private fun MobileGuideContent(
         }
 
         Text(
-            text = "${stringResource(R.string.guide_now)} · $nowLabel",
+            text = if (state.windowStart == guideWindowStart(nowMs)) {
+                "${stringResource(R.string.guide_now)} · $nowLabel"
+            } else {
+                guideWindowLabel(state.windowStart, zone, LocalConfiguration.current.locales[0])
+            },
             style = MaterialTheme.typography.titleLarge,
             color = IdealPlayerColors.TextPrimary,
             modifier = Modifier.padding(horizontal = dimens.screenPadding, vertical = 12.dp)
@@ -1133,6 +1137,15 @@ private fun GuideProgramCell(
 }
 
 data class GuideProgramLayout(val offsetMinutes: Float, val durationMinutes: Float)
+
+/** Day and hours of a window that was moved away from now, e.g. "Paz 27 Ara · 08:00 – 12:00". */
+internal fun guideWindowLabel(windowStart: Long, zone: ZoneId, locale: Locale): String {
+    val day = DateTimeFormatter.ofPattern("EEE d MMM", locale)
+    val time = DateTimeFormatter.ofPattern("HH:mm", locale)
+    val start = Instant.ofEpochMilli(windowStart).atZone(zone)
+    val end = Instant.ofEpochMilli(windowStart + GUIDE_WINDOW_MS).atZone(zone)
+    return "${day.format(start)} · ${time.format(start)} – ${time.format(end)}"
+}
 
 internal fun guideWindowStart(nowMs: Long): Long =
     (nowMs / GUIDE_SLOT_MS) * GUIDE_SLOT_MS - GUIDE_SLOT_MS

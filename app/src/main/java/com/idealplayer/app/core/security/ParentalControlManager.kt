@@ -99,6 +99,11 @@ class ParentalControlManager internal constructor(
         stored?.takeIf(String::isNotBlank)?.let { runCatching { hashCodec.decode(it) }.getOrNull() }
             ?.takeIf(String::isNotBlank)
 
+    /** Time left until another PIN attempt is accepted; zero when attempts are allowed. */
+    suspend fun lockedForMs(): Long = withContext(Dispatchers.IO) {
+        runCatching { prefs.getLong(KEY_LOCKED_UNTIL, 0) - clock() }.getOrDefault(0L).coerceAtLeast(0L)
+    }
+
     suspend fun authorize(pin: String): Authorization? = withContext(Dispatchers.IO) {
         mutex.withLock {
             currentAuthorization = null

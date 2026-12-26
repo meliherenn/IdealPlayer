@@ -101,7 +101,7 @@ class ListIdentityMeasurementActivity : ComponentActivity() {
                                 subtitleTracks = ids.map { TrackInfo(it, "Synthetic subtitle $it", isSelected = it == 20) },
                                 availableQualities = ids.map { QualityOption(it, "Synthetic quality $it", isSelected = it == 20) }
                             ),
-                            diagnostics = PlaybackDiagnostics(), isTv = true, isLivePlayback = false,
+                            diagnostics = PlaybackDiagnostics(), isLivePlayback = false,
                             sleepTimerRemaining = null, activeSection = scenario, onSectionChange = {},
                             onOpenChannels = {}, onOpenSleepTimer = {}, onLockScreen = {},
                             onSetAspectRatio = { select(100 + it.ordinal) },

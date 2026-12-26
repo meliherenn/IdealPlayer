@@ -192,26 +192,6 @@ private val PUBLIC_PLAYBACK_HEADERS = setOf(
     "connection", "host", "cache-control", "pragma"
 )
 
-/**
- * Probes platform Cronet / Android [HttpEngine] (HTTP/2 & HTTP/3 QUIC) availability
- * without introducing unreviewed native binaries into the packaged APK.
- */
-object CronetSupport {
-    fun isPlatformHttpEngineAvailable(): Boolean =
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
-            android.os.ext.SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) >= 7
-
-    fun createPlatformHttpEngineOrNull(context: Context): HttpEngine? {
-        if (!isPlatformHttpEngineAvailable()) return null
-        return runCatching {
-            HttpEngine.Builder(context.applicationContext)
-                .setEnableHttp2(true)
-                .setEnableQuic(true)
-                .build()
-        }.getOrNull()
-    }
-}
-
 @Module
 @InstallIn(SingletonComponent::class)
 object NetworkModule {
@@ -253,7 +233,8 @@ object NetworkModule {
         // Xtream catalog requests so an unresponsive provider cannot leave a playlist refresh
         // pending indefinitely without cutting off legitimate long-lived downloads elsewhere.
         val xtreamClient = client.newBuilder()
-            .callTimeout(2, TimeUnit.MINUTES)
+            // The catalog body is staged while it downloads, which is slow on TV sticks.
+            .callTimeout(5, TimeUnit.MINUTES)
             .build()
         return Retrofit.Builder()
             .baseUrl("http://localhost/")

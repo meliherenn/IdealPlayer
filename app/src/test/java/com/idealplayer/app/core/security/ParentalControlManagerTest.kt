@@ -51,9 +51,12 @@ class ParentalControlManagerTest {
         val renewed = manager.authorize("1234")!!
         manager.revokeAuthorization()
         assertThat(manager.clearPin(renewed)).isFalse()
+        assertThat(manager.lockedForMs()).isEqualTo(0)
         repeat(5) { assertThat(manager.authorize("0000")).isNull() }
+        assertThat(manager.lockedForMs()).isEqualTo(30_000)
         assertThat(manager.authorize("1234")).isNull()
         now += 30_001
+        assertThat(manager.lockedForMs()).isEqualTo(0)
         assertThat(manager.authorize("1234")).isNotNull()
     }
 

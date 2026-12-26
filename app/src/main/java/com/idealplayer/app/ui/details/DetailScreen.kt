@@ -375,7 +375,7 @@ internal fun TvDetailContent(
                                             "${series.name} S${episode.seasonNumber}E${episode.episodeNumber}",
                                             episode.id,
                                             "SERIES",
-                                            episode.lastPosition
+                                            episode.resumePosition
                                         )
                                     }
                                 )
@@ -1028,7 +1028,7 @@ internal fun MobileDetailContent(
                     ) { onSelectSeason(it) }
                     Spacer(modifier = Modifier.height(8.dp))
                     state.episodes.forEach { ep ->
-                        EpisodeRow(ep, false) { onPlay(ep.streamUrl, "${series.name} S${ep.seasonNumber}E${ep.episodeNumber}", ep.id, "SERIES", ep.lastPosition) }
+                        EpisodeRow(ep, false) { onPlay(ep.streamUrl, "${series.name} S${ep.seasonNumber}E${ep.episodeNumber}", ep.id, "SERIES", ep.resumePosition) }
                     }
                 } else {
                     Column(modifier = sectionPadding) {
@@ -1289,17 +1289,17 @@ private fun DetailActionButtons(
     ) {
         if (movie != null) {
             A2ActionButton(
-                text = if (movie.lastPosition > 0) stringResource(R.string.action_resume) else stringResource(R.string.action_play),
+                text = if (movie.resumePosition > 0) stringResource(R.string.action_resume) else stringResource(R.string.action_play),
                 icon = Icons.Filled.PlayArrow,
                 enabled = hasMoviePlayback,
                 modifier = Modifier.testTag("detail-play")
                     .then(if (isTv) Modifier.focusRequester(primaryActionFocusRequester) else Modifier),
-                onClick = { onPlay(movie.streamUrl, movie.name, movie.id, "MOVIE", movie.lastPosition) }
+                onClick = { onPlay(movie.streamUrl, movie.name, movie.id, "MOVIE", movie.resumePosition) }
             )
         } else if (series != null) {
             A2ActionButton(
                 text = when {
-                    (resumeEpisode?.lastPosition ?: 0L) > 0L -> stringResource(
+                    (resumeEpisode?.resumePosition ?: 0L) > 0L -> stringResource(
                         R.string.action_resume_episode,
                         resumeEpisode?.seasonNumber ?: state.selectedSeason,
                         resumeEpisode?.episodeNumber ?: 1
@@ -1324,7 +1324,7 @@ private fun DetailActionButtons(
                         "${series.name} S${playableEpisode.seasonNumber}E${playableEpisode.episodeNumber}",
                         playableEpisode.id,
                         "SERIES",
-                        playableEpisode.lastPosition
+                        playableEpisode.resumePosition
                     )
                 }
             )
@@ -1338,7 +1338,7 @@ private fun DetailActionButtons(
                             "${series.name} S${nextEpisode.seasonNumber}E${nextEpisode.episodeNumber}",
                             nextEpisode.id,
                             "SERIES",
-                            nextEpisode.lastPosition
+                            nextEpisode.resumePosition
                         )
                     },
                     text = stringResource(R.string.next_episode),

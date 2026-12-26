@@ -812,7 +812,7 @@ class ExoPlayerEngine @Inject constructor(
                 if (player !== exoPlayer || playbackGeneration != generation) return
                 if (isPlaying) {
                     startProgressTracking()
-                } else {
+                } else if (exoPlayer.playbackState != Player.STATE_BUFFERING) {
                     stopProgressTracking()
                 }
                 publishPlayerState()
@@ -1924,10 +1924,11 @@ class ExoPlayerEngine @Inject constructor(
         stopProgressTracking()
         progressJob = mainScope.launch {
             while (isActive) {
-                val exoPlayer = player
-                if (exoPlayer != null && exoPlayer.isPlaying) {
-                    publishPlayerState()
-                }
+                val exoPlayer = player ?: break
+                // While buffering, the growing buffer is what tells a slow stream from a dead one.
+                val filling = exoPlayer.playWhenReady && exoPlayer.playbackState == Player.STATE_BUFFERING
+                if (!exoPlayer.isPlaying && !filling) break
+                publishPlayerState()
                 delay(PLAYBACK_PROGRESS_POLL_INTERVAL_MS)
             }
         }

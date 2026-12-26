@@ -96,7 +96,7 @@ class PlayerSearchAccessibilityTest {
             PlayerSettingsContent(
                 playerState = PlayerState(audioTracks = (1..24).map {
                     TrackInfo(it, "Synthetic audio $it", "en", isSelected = it == 24, isAudioDescription = it == 24)
-                }), diagnostics = PlaybackDiagnostics(), isTv = tv, isLivePlayback = false,
+                }), diagnostics = PlaybackDiagnostics(), isLivePlayback = false,
                 sleepTimerRemaining = null, activeSection = section, onSectionChange = { section = it },
                 onOpenChannels = {}, onOpenSleepTimer = {}, onLockScreen = {}, onSetAspectRatio = {},
                 onSetSpeed = {}, onSetQualityMode = {}, onSelectVideoTrack = {},

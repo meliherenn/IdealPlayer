@@ -61,6 +61,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalFocusManager
@@ -91,7 +92,10 @@ import com.idealplayer.app.core.player.FrameRateMatchingMode
 import com.idealplayer.app.core.player.PlaybackProfile
 import com.idealplayer.app.core.player.resolveRelativeSeekPosition
 
+import com.idealplayer.app.ui.player.FailedSwitchNoticeEffect
+import com.idealplayer.app.ui.player.LiveEpgRefreshEffect
 import com.idealplayer.app.ui.player.PlayerShellMode
+import com.idealplayer.app.ui.player.controlsAutoHideMs
 import com.idealplayer.app.ui.player.SharedVideoSlot
 import com.idealplayer.app.ui.player.SharedVideoSlotPriority
 import com.idealplayer.app.ui.player.PlayerSurfaceHostState
@@ -135,6 +139,7 @@ fun TvPlayerScreen(
     val sleepTimerState by viewModel.sleepTimerState.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
+    val resources = LocalResources.current
     val clipboard = LocalClipboard.current
     val clipboardScope = rememberCoroutineScope()
     val diagnosticsCopiedMessage = stringResource(R.string.playback_diagnostics_copied)
@@ -146,7 +151,9 @@ fun TvPlayerScreen(
         }
     }
 
-    val playbackKind = if (session.isCatchup || catchupStart != 0L) TvPlaybackKind.MOVIE else resolveTvPlaybackKind(
+    // The route still carries the catch-up window after "go live"; once loaded, the session decides.
+    val isCatchup = session.isCatchup || (catchupStart != 0L && session.currentChannel == null)
+    val playbackKind = if (isCatchup) TvPlaybackKind.MOVIE else resolveTvPlaybackKind(
         contentType = contentType,
         hasLiveChannel = session.currentChannel != null,
         hasEpisode = session.currentEpisode != null
@@ -203,6 +210,7 @@ fun TvPlayerScreen(
         isChannelSwitching
     val utilityActions = remember(
         playbackKind,
+        isCatchup,
         session.availableChannels.isNotEmpty(),
         session.lastWatchedChannel?.id,
         session.previousEpisode?.id,
@@ -219,7 +227,8 @@ fun TvPlayerScreen(
             hasAudioTracks = playerState.audioTracks.isNotEmpty(),
             hasSubtitleTracks = playerState.subtitleTracks.isNotEmpty(),
             hasSeasonEpisodes = session.seasonEpisodes.isNotEmpty(),
-            hasLastChannel = session.lastWatchedChannel != null
+            hasLastChannel = session.lastWatchedChannel != null,
+            isCatchup = isCatchup
         )
     }
     val availableOverlayActions = remember(
@@ -525,9 +534,8 @@ fun TvPlayerScreen(
     }
 
     val currentChannel = session.currentChannel
-    LaunchedEffect(currentChannel?.id, currentChannel?.epgChannelId, currentChannel?.name) {
-        viewModel.loadEpgForChannel(currentChannel)
-    }
+    LiveEpgRefreshEffect(viewModel, currentChannel)
+    FailedSwitchNoticeEffect(viewModel)
 
     LaunchedEffect(activePanel, session.liveGroup, currentChannel?.groupTitle) {
         if (activePanel != TvPlayerPanel.CHANNELS && activePanel != TvPlayerPanel.CATEGORIES) {
@@ -594,15 +602,16 @@ fun TvPlayerScreen(
         }
     }
 
+    val autoHideMs = controlsAutoHideMs(settings.controllerAutoHideMs)
     LaunchedEffect(
         overlayVisible,
         activePanel,
         interactionVersion,
         playerState.isPlaying,
-        settings.controllerAutoHideMs
+        autoHideMs
     ) {
-        if (overlayVisible && activePanel == TvPlayerPanel.NONE && playerState.isPlaying) {
-            kotlinx.coroutines.delay(settings.controllerAutoHideMs.coerceAtLeast(1_000L))
+        if (autoHideMs != null && overlayVisible && activePanel == TvPlayerPanel.NONE && playerState.isPlaying) {
+            kotlinx.coroutines.delay(autoHideMs)
             if (overlayVisible && activePanel == TvPlayerPanel.NONE && playerState.isPlaying) {
                 hideOverlay()
             }
@@ -614,6 +623,15 @@ fun TvPlayerScreen(
             playerState.playbackState == PlaybackState.ERROR &&
             !isChannelSwitching
         ) {
+            showOverlay(TvOverlayAction.PLAY_PAUSE)
+        }
+    }
+
+    // A finished film leaves a black, control-less picture; offer replay instead. While the
+    // up-next card is on screen it owns OK and Back.
+    LaunchedEffect(playerState.playbackState, upNextDismissedForId, session.nextEpisode?.id) {
+        val upNextOffered = session.nextEpisode?.let { it.id != upNextDismissedForId } == true
+        if (playerState.playbackState == PlaybackState.ENDED && !isLivePlayback && !upNextOffered) {
             showOverlay(TvOverlayAction.PLAY_PAUSE)
         }
     }
@@ -664,20 +682,33 @@ fun TvPlayerScreen(
 
     BackHandler(enabled = !isExiting, onBack = ::handleBack)
 
+    // The current group wins; a number outside it still reaches the rest of the playlist.
+    fun commitChannelNumber() {
+        val number = channelNumberInput.toIntOrNull()
+        channelNumberInput = ""
+        if (number == null || number <= 0) return
+        clipboardScope.launch {
+            val target = resolveChannelByRemoteNumber(session.availableChannels, number)
+                ?: resolveChannelByRemoteNumber(viewModel.allLiveChannels(), number)
+            if (target == null) {
+                Toast.makeText(
+                    context,
+                    resources.getString(R.string.player_channel_number_not_found, number),
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                viewModel.playChannel(target)
+                hideOverlay()
+                showTransientZapFeedback(TvOverlayAction.MAIN_NEXT, target.name, target)
+            }
+        }
+    }
+
     // Channel number input timeout — navigate after 2 seconds
     LaunchedEffect(channelNumberInput) {
         if (channelNumberInput.isNotBlank() && isLivePlayback) {
             kotlinx.coroutines.delay(2000)
-            val targetNumber = channelNumberInput.toIntOrNull()
-            channelNumberInput = ""
-            if (targetNumber != null && targetNumber > 0) {
-                val targetChannel = resolveChannelByRemoteNumber(session.availableChannels, targetNumber)
-                if (targetChannel != null) {
-                    viewModel.playChannel(targetChannel)
-                    hideOverlay()
-                    showTransientZapFeedback(TvOverlayAction.MAIN_NEXT, targetChannel.name, targetChannel)
-                }
-            }
+            commitChannelNumber()
         }
     }
 
@@ -735,7 +766,7 @@ fun TvPlayerScreen(
     }
 
     fun openLiveEpgPanel(): Boolean {
-        if (!isLivePlayback) return false
+        if (!isLivePlayback && !session.isCatchup) return false
         viewModel.loadEpgProgramsForChannel(session.currentChannel)
         return openRemotePanel(TvPlayerPanel.EPG, TvOverlayAction.EPG)
     }
@@ -817,8 +848,10 @@ fun TvPlayerScreen(
                 isChannelSwitching
             )
             if (targetChannel != null) {
-                showTransientZapFeedback(TvOverlayAction.MAIN_PREVIOUS, targetChannel.name, targetChannel)
-                viewModel.playPreviousChannel()
+                // Name what is really being opened, not what the screen last computed.
+                viewModel.playPreviousChannel()?.let {
+                    showTransientZapFeedback(TvOverlayAction.MAIN_PREVIOUS, it.name, it)
+                }
             } else if (overlayVisible) {
                 clearTransientZapFeedback()
                 showOverlay(TvOverlayAction.MAIN_PREVIOUS)
@@ -849,8 +882,9 @@ fun TvPlayerScreen(
                 isChannelSwitching
             )
             if (targetChannel != null) {
-                showTransientZapFeedback(TvOverlayAction.MAIN_NEXT, targetChannel.name, targetChannel)
-                viewModel.playNextChannel()
+                viewModel.playNextChannel()?.let {
+                    showTransientZapFeedback(TvOverlayAction.MAIN_NEXT, it.name, it)
+                }
             } else if (overlayVisible) {
                 clearTransientZapFeedback()
                 showOverlay(TvOverlayAction.MAIN_NEXT)
@@ -863,6 +897,12 @@ fun TvPlayerScreen(
             )
         }
         return true
+    }
+
+    /** A dead or still opening channel must never trap the viewer: zapping stays available. */
+    fun zapAwayFromUnavailableChannel(previous: Boolean): Boolean {
+        if (overlayVisible) hideOverlay()
+        return if (previous) handleRemotePrevious() else handleRemoteNext()
     }
 
     Box(
@@ -924,6 +964,23 @@ fun TvPlayerScreen(
                     (event.isTvMenuKey() || event.isTvInfoKey() || event.isTvCaptionsKey() ||
                         event.isTvAudioTrackKey() || event.isTvLastChannelKey() ||
                         event.isTvGuideKey() || event.isTvSearchKey()) && isRepeatedKeyDown -> true
+
+                    // OK confirms a typed channel number instead of waiting for the timeout.
+                    isConfirmKey && channelNumberInput.isNotBlank() && isLivePlayback -> {
+                        consumeOverlayOpeningConfirmRelease = true
+                        commitChannelNumber()
+                        true
+                    }
+
+                    (showPlaybackError || showBlockingPlaybackOverlay) &&
+                        isLivePlayback && activePanel == TvPlayerPanel.NONE &&
+                        (event.key == Key.DirectionUp || event.isTvPreviousShortcutKey()) ->
+                        zapAwayFromUnavailableChannel(previous = true)
+
+                    (showPlaybackError || showBlockingPlaybackOverlay) &&
+                        isLivePlayback && activePanel == TvPlayerPanel.NONE &&
+                        (event.key == Key.DirectionDown || event.isTvNextShortcutKey()) ->
+                        zapAwayFromUnavailableChannel(previous = false)
 
                     // A visible error owns the interaction. Keep remote media shortcuts from
                     // changing the hidden player state while its Retry/Cancel actions own focus.
@@ -1311,7 +1368,7 @@ fun TvPlayerScreen(
                 onPreviousContent = {
                     registerInteraction()
                     when (playbackKind) {
-                        TvPlaybackKind.LIVE -> viewModel.playPreviousChannel()
+                        TvPlaybackKind.LIVE -> { viewModel.playPreviousChannel() }
                         TvPlaybackKind.SERIES -> viewModel.playPreviousEpisode()
                         TvPlaybackKind.MOVIE -> Unit
                     }
@@ -1330,7 +1387,9 @@ fun TvPlayerScreen(
                 },
                 onGoLive = {
                     registerInteraction()
-                    if (playerState.duration > 0L && playerState.isSeekable) {
+                    if (session.isCatchup) {
+                        session.currentChannel?.let { viewModel.playChannel(it) }
+                    } else if (playerState.duration > 0L && playerState.isSeekable) {
                         viewModel.seekTo(playerState.duration)
                     } else {
                         viewModel.retryCurrent(manual = true)
@@ -1343,7 +1402,7 @@ fun TvPlayerScreen(
                 onNextContent = {
                     registerInteraction()
                     when (playbackKind) {
-                        TvPlaybackKind.LIVE -> viewModel.playNextChannel()
+                        TvPlaybackKind.LIVE -> { viewModel.playNextChannel() }
                         TvPlaybackKind.SERIES -> viewModel.playNextEpisode()
                         TvPlaybackKind.MOVIE -> Unit
                     }
@@ -1434,7 +1493,7 @@ fun TvPlayerScreen(
                 sleepTimerOptions = viewModel.sleepTimerOptions,
                 onDismiss = ::closePanel,
                 onSelectChannel = { channel ->
-                    viewModel.playChannel(channel)
+                    viewModel.playChannel(channel, fromBrowser = true)
                     hideOverlay()
                     showTransientZapFeedback(TvOverlayAction.MAIN_NEXT, channel.name, channel)
                 },
@@ -1566,8 +1625,7 @@ fun TvPlayerScreen(
         AnimatedVisibility(
             visible = shouldShowTvChannelNumberOverlay(
                 channelNumberInput = channelNumberInput,
-                activePanel = activePanel,
-                showPlaybackError = showPlaybackError
+                activePanel = activePanel
             ),
             enter = fadeIn(),
             exit = fadeOut(),

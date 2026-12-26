@@ -224,38 +224,6 @@ fun A2ConfirmationDialog(
     }
 }
 
-/** Permission prompt specialization; permission requests themselves remain at the call site. */
-@Composable
-fun A2PermissionDialog(
-    visible: Boolean,
-    title: String,
-    message: String,
-    confirmLabel: String,
-    dismissLabel: String,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-    stateDescription: String = title,
-    confirmContentDescription: String? = null,
-    dismissContentDescription: String? = null
-) {
-    A2ConfirmationDialog(
-        visible = visible,
-        title = title,
-        message = message,
-        confirmLabel = confirmLabel,
-        dismissLabel = dismissLabel,
-        onConfirm = onConfirm,
-        onDismiss = onDismiss,
-        modifier = modifier,
-        icon = Icons.Filled.Security,
-        iconContentDescription = null,
-        confirmContentDescription = confirmContentDescription,
-        dismissContentDescription = dismissContentDescription,
-        stateDescription = stateDescription
-    )
-}
-
 /** PIN dialog shell; verification, retry limits and parental-control policy remain caller-owned. */
 @Composable
 fun A2PinDialog(
@@ -327,66 +295,6 @@ fun A2PinDialog(
                         onClick = onConfirm,
                         modifier = Modifier.weight(1f),
                         enabled = confirmEnabled
-                    )
-                }
-            }
-        )
-    }
-}
-
-/** Determinate/indeterminate update or synchronization dialog with explicit mandatory policy. */
-@Composable
-fun A2ProgressDialog(
-    visible: Boolean,
-    title: String,
-    message: String,
-    progressContentDescription: String,
-    progressStateDescription: String,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-    progress: Float? = null,
-    progressValueLabel: String? = null,
-    dismissLabel: String? = null,
-    icon: ImageVector = Icons.Filled.SystemUpdate,
-    iconContentDescription: String? = null,
-    stateDescription: String = title,
-    dismissOnBackPress: Boolean = dismissLabel != null,
-    dismissOnClickOutside: Boolean = dismissLabel != null
-) {
-    if (!visible) return
-
-    A2Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            dismissOnBackPress = dismissOnBackPress,
-            dismissOnClickOutside = dismissOnClickOutside,
-            usePlatformDefaultWidth = false
-        )
-    ) {
-        A2DialogShell(
-            title = title,
-            message = message,
-            icon = icon,
-            iconContentDescription = iconContentDescription,
-            stateDescription = stateDescription,
-            modifier = modifier.padding(A2Spacing.md),
-            content = {
-                Spacer(Modifier.height(A2Spacing.lg))
-                A2ProgressIndicator(
-                    contentDescription = progressContentDescription,
-                    progress = progress,
-                    valueLabel = progressValueLabel,
-                    stateDescription = progressStateDescription,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            actions = {
-                if (dismissLabel != null) {
-                    A2ActionButton(
-                        text = dismissLabel,
-                        onClick = onDismiss,
-                        modifier = Modifier.fillMaxWidth(),
-                        variant = A2ActionVariant.Secondary
                     )
                 }
             }

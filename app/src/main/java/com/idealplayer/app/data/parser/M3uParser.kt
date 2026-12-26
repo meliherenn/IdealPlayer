@@ -7,6 +7,7 @@ import com.idealplayer.app.core.database.SeriesEntity
 import com.idealplayer.app.core.common.StringUtils
 import com.idealplayer.app.core.common.rethrowIfCancellation
 import com.idealplayer.app.core.model.ContentType
+import com.idealplayer.app.core.model.InvalidCatalogSourceException
 import com.idealplayer.app.core.player.parsePlaybackSource
 import com.idealplayer.app.core.player.withPlaybackHeaders
 import kotlinx.serialization.json.Json
@@ -51,7 +52,7 @@ interface M3uStreamingSink {
 }
 
 /** Safe reason only: provider responses and URLs must never enter a diagnostic message. */
-class InvalidPlaylistException(val reason: Reason) : IOException("Invalid playlist: ${reason.name}") {
+class InvalidPlaylistException(val reason: Reason) : InvalidCatalogSourceException("Invalid playlist: ${reason.name}") {
     enum class Reason { INVALID_STREAM_URI, INCOMPLETE_ENTRY, UNSUPPORTED_DOCUMENT }
 }
 

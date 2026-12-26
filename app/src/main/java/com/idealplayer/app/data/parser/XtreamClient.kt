@@ -5,6 +5,8 @@ import com.idealplayer.app.core.common.buildXtreamPathUrl
 import com.idealplayer.app.core.common.normalizeRemoteArtworkUrl
 import com.idealplayer.app.core.common.rethrowIfCancellation
 import com.idealplayer.app.core.database.*
+import com.idealplayer.app.core.model.CatalogAccountException
+import com.idealplayer.app.core.model.CatalogSyncFailure
 import com.idealplayer.app.core.model.Channel
 import com.idealplayer.app.core.model.ContentType
 import com.idealplayer.app.core.network.XtreamApi
@@ -73,7 +75,14 @@ class XtreamClient @Inject constructor(
             if (response.userInfo?.status?.trim().equals("Active", ignoreCase = true)) {
                 Result.success(response)
             } else {
-                Result.failure(Exception("Account not active: ${response.userInfo?.status}"))
+                // Panels answer a wrong password with HTTP 200 and a login without a status.
+                val status = response.userInfo?.status?.trim().orEmpty()
+                Result.failure(
+                    CatalogAccountException(
+                        if (status.isEmpty()) CatalogSyncFailure.ACCESS_DENIED else CatalogSyncFailure.ACCOUNT_INACTIVE,
+                        "Account not active: $status"
+                    )
+                )
             }
         } catch (e: Exception) {
             e.rethrowIfCancellation()
@@ -138,7 +147,7 @@ class XtreamClient @Inject constructor(
             return LoadedCategories(names, categoryRows)
         }
 
-        suspend fun <T, R> streamSection(
+        suspend fun <T : Any, R> streamSection(
             loadedCategories: LoadedCategories?,
             streamAction: String,
             serializer: kotlinx.serialization.DeserializationStrategy<T>,
@@ -172,11 +181,34 @@ class XtreamClient @Inject constructor(
             return true
         }
 
+        /**
+         * Films and series are optional: a timeout, an oversized or a malformed response there must
+         * not take live TV down with it. The section is reported as not loaded, so its previous
+         * content stays, and the caller drops whatever part of it was already staged.
+         */
+        suspend fun <T> isolateOptional(section: XtreamContentSection, block: suspend () -> T): T? = try {
+            block()
+        } catch (error: Exception) {
+            error.rethrowIfCancellation()
+            checkActive()
+            logRequestFailure("Xtream ${section.name} section", error)
+            synchronized(sinkLock) { sink.onSectionFailed(section) }
+            null
+        }
+
         // Phase 1: Fetch and parse Live, VOD, and Series category lists in parallel.
         val (liveCategories, vodCategories, seriesCategories) = coroutineScope {
             val liveDeferred = async { loadCategoriesFor(ContentType.LIVE, "get_live_categories", required = true) }
-            val vodDeferred = async { loadCategoriesFor(ContentType.MOVIE, "get_vod_categories", required = false) }
-            val seriesDeferred = async { loadCategoriesFor(ContentType.SERIES, "get_series_categories", required = false) }
+            val vodDeferred = async {
+                isolateOptional(XtreamContentSection.MOVIES) {
+                    loadCategoriesFor(ContentType.MOVIE, "get_vod_categories", required = false)
+                }
+            }
+            val seriesDeferred = async {
+                isolateOptional(XtreamContentSection.SERIES) {
+                    loadCategoriesFor(ContentType.SERIES, "get_series_categories", required = false)
+                }
+            }
             Triple(liveDeferred.await(), vodDeferred.await(), seriesDeferred.await())
         }
 
@@ -203,7 +235,7 @@ class XtreamClient @Inject constructor(
                 )
             }
             val vodDeferred = async {
-                streamSection(
+                isolateOptional(XtreamContentSection.MOVIES) { streamSection(
                     loadedCategories = vodCategories,
                     streamAction = "get_vod_streams",
                     serializer = XtreamVodStream.serializer(),
@@ -222,10 +254,10 @@ class XtreamClient @Inject constructor(
                         )
                     },
                     publish = sink::onMovies
-                )
+                ) } ?: false
             }
             val seriesDeferred = async {
-                streamSection(
+                isolateOptional(XtreamContentSection.SERIES) { streamSection(
                     loadedCategories = seriesCategories,
                     streamAction = "get_series",
                     serializer = XtreamSeriesStream.serializer(),
@@ -243,7 +275,7 @@ class XtreamClient @Inject constructor(
                         )
                     },
                     publish = sink::onSeries
-                )
+                ) } ?: false
             }
             Triple(liveDeferred.await(), vodDeferred.await(), seriesDeferred.await())
         }
@@ -678,4 +710,6 @@ interface XtreamStreamingSink {
     fun onMovies(movies: List<MovieEntity>)
     fun onSeries(series: List<SeriesEntity>)
     fun onCategories(categories: List<CategoryEntity>)
+    /** An optional section broke off; the rest of the catalog is still usable. */
+    fun onSectionFailed(section: XtreamContentSection) {}
 }

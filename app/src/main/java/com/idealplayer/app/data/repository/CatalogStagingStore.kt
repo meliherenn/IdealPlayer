@@ -8,7 +8,9 @@ import com.idealplayer.app.core.database.ChannelEntity
 import com.idealplayer.app.core.database.EpisodeEntity
 import com.idealplayer.app.core.database.MovieEntity
 import com.idealplayer.app.core.database.SeriesEntity
+import com.idealplayer.app.core.model.ContentType
 import com.idealplayer.app.core.security.SecretEnvelopeCodec
+import com.idealplayer.app.data.parser.XtreamContentSection
 import timber.log.Timber
 import java.io.Closeable
 import java.io.File
@@ -178,6 +180,7 @@ class CatalogStagingStore(
     fun insertChannels(channels: List<ChannelEntity>) = synchronized(dbLock) {
         if (channels.isEmpty()) return
         stateIndex.channelArtwork(channels)
+        stateIndex.expectChannels(channels)
         val database = requireDb()
         database.beginTransaction()
         try {
@@ -208,6 +211,7 @@ class CatalogStagingStore(
     fun insertMovies(movies: List<MovieEntity>) = synchronized(dbLock) {
         if (movies.isEmpty()) return
         stateIndex.movieArtwork(movies)
+        stateIndex.expectMovies(movies)
         val database = requireDb()
         database.beginTransaction()
         try {
@@ -251,6 +255,7 @@ class CatalogStagingStore(
     fun insertSeries(series: List<SeriesEntity>) = synchronized(dbLock) {
         if (series.isEmpty()) return
         stateIndex.seriesArtwork(series)
+        stateIndex.expectSeries(series)
         val database = requireDb()
         database.beginTransaction()
         try {
@@ -293,6 +298,7 @@ class CatalogStagingStore(
 
     fun insertEpisodes(episodes: List<EpisodeEntity>, seriesName: String = "") = synchronized(dbLock) {
         if (episodes.isEmpty()) return
+        stateIndex.expectEpisodes(episodes)
         val database = requireDb()
         database.beginTransaction()
         try {
@@ -367,6 +373,25 @@ class CatalogStagingStore(
         } finally {
             database.endTransaction()
         }
+    }
+
+    /** Drops what was staged of a section that will not be published; its stored content stays. */
+    internal fun discardSection(section: XtreamContentSection) = synchronized(dbLock) {
+        val (table, kind, contentType) = when (section) {
+            XtreamContentSection.LIVE -> Triple("channels", "channel", ContentType.LIVE)
+            XtreamContentSection.MOVIES -> Triple("movies", "movie", ContentType.MOVIE)
+            XtreamContentSection.SERIES -> Triple("series", "series", ContentType.SERIES)
+        }
+        val database = requireDb()
+        database.execSQL("DELETE FROM $table")
+        database.execSQL("DELETE FROM categories WHERE contentType = ?", arrayOf(contentType.name))
+        stateIndex.forgetExpected(kind)
+    }
+
+    internal fun sectionCount(section: XtreamContentSection): Int = when (section) {
+        XtreamContentSection.LIVE -> channelCount()
+        XtreamContentSection.MOVIES -> movieCount()
+        XtreamContentSection.SERIES -> seriesCount()
     }
 
     fun channelCount(): Int = queryCount("channels")

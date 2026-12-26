@@ -120,7 +120,13 @@ data class Movie(
 ) {
     /** Runtime rounded to whole minutes for display. */
     val durationMinutes: Int get() = (duration.coerceAtLeast(0) + 30) / 60
+
+    /** Where Play starts: a finished film starts over instead of opening on its last seconds. */
+    val resumePosition: Long get() = if (isPlayedToEnd(lastPosition, totalDuration)) 0L else lastPosition
 }
+
+private fun isPlayedToEnd(position: Long, duration: Long): Boolean =
+    duration > 0L && position >= duration * 0.95
 
 data class Series(
     val id: Long = 0,
@@ -181,7 +187,10 @@ data class Episode(
     val durationMinutes: Int get() = (duration.coerceAtLeast(0) + 30) / 60
 
     /** Played to the end (same 95% threshold as Continue Watching and Up Next). */
-    val isWatchedToEnd: Boolean get() = totalDuration > 0L && lastPosition >= totalDuration * 0.95
+    val isWatchedToEnd: Boolean get() = isPlayedToEnd(lastPosition, totalDuration)
+
+    /** Where Play starts: a finished episode starts over instead of skipping to the next one. */
+    val resumePosition: Long get() = if (isWatchedToEnd) 0L else lastPosition
 }
 
 data class Category(

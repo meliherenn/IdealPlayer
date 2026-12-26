@@ -41,7 +41,6 @@
     <string name="playlists">Playlists</string>
     <string name="no_content">No content available</string>
     <string name="loading">Loading…</string>
-    <string name="error_occurred">An error occurred</string>
     <string name="retry">Retry</string>
     <string name="m3u_url">M3U / M3U8 URL</string>
     <string name="connection_success">Connection successful</string>
@@ -115,7 +114,6 @@
     <string name="player_info_adaptive">Adaptive stream</string>
     <string name="player_info_request_headers">Request headers</string>
     <string name="player_info_network_speed">Network throughput</string>
-    <string name="player_network_speed_badge">NET %1$s</string>
     <string name="player_info_buffer">Buffer</string>
     <string name="player_info_source">Source</string>
     <string name="player_info_recovery">Recovery</string>
@@ -197,7 +195,6 @@
     <string name="section_continue_watching">Continue Watching</string>
     <string name="section_up_next">Up Next</string>
     <string name="action_up_next">Up next</string>
-    <string name="section_favorites">Favorites</string>
     <string name="section_recent_channels">Recent Channels</string>
     <string name="section_latest_movies">Recently Added Movies</string>
     <string name="section_latest_series">Recently Added Series</string>
@@ -471,4 +468,34 @@
     <string name="playlist_delete_confirm_action">Delete Playlist</string>
     <string name="player_rotate_landscape">Rotate to landscape fullscreen</string>
     <string name="player_rotate_portrait">Rotate to portrait</string>
+    <string name="player_switch_failed_returned">Couldn’t open %1$s. Returned to the previous channel.</string>
+    <string name="player_channel_number_not_found">No channel %1$d</string>
+    <string name="player_show_controls">Show playback controls</string>
+    <string name="player_hide_controls">Hide playback controls</string>
+    <string name="catalog_sync_initial_failed_access_denied">The provider did not accept the login details. Check the username and password.</string>
+    <string name="catalog_sync_failed_access_denied">The provider did not accept the login details. Check the username and password. Existing content remains available.</string>
+    <string name="catalog_sync_initial_failed_account_inactive">The provider reports that this account is not active. It may have expired.</string>
+    <string name="catalog_sync_failed_account_inactive">The provider reports that this account is not active. It may have expired. Existing content remains available.</string>
+    <string name="catalog_sync_initial_failed_unreachable">The server could not be reached. Check your internet connection and the server address.</string>
+    <string name="catalog_sync_failed_unreachable">The server could not be reached. Check your internet connection and the server address. Existing content remains available.</string>
+    <string name="catalog_sync_initial_failed_invalid_source">This address does not return a valid playlist. Check the address or the file.</string>
+    <string name="catalog_sync_failed_invalid_source">This address does not return a valid playlist. Check the address or the file. Existing content remains available.</string>
+    <string name="catalog_sync_partial">Some sections (movies or series) could not be refreshed. Their previous content was kept.</string>
+    <string name="playlist_fix_details">Edit details</string>
+    <plurals name="parental_pin_locked">
+        <item quantity="one">Too many attempts, wait %1$d second</item>
+        <item quantity="other">Too many attempts, wait %1$d seconds</item>
+    </plurals>
+    <string name="settings_deleting_playlist">Deleting playlist…</string>
+    <string name="playlists_tv_overview">Use the remote to choose a list, edit its details or add a new source.</string>
+    <string name="player_fullscreen_enter">Full screen</string>
+    <string name="player_fullscreen_exit">Exit full screen</string>
+    <string name="open_source_licenses">Open Source Licenses</string>
+    <string name="license_back_to_list">Back to List</string>
+    <string name="support_information">Support Information</string>
+    <string name="support_information_message">Contains the app version and the type of recent crashes. It has no stream addresses or account details and stays on your device unless you share it.</string>
+    <string name="support_information_message_tv">Contains the app version and the type of recent crashes. It has no stream addresses or account details. You can take a photo of this screen when asking for support.</string>
+    <string name="privacy_policy_scan">Scan the code with your phone to read the policy.</string>
+    <string name="action_copy">Copy</string>
+    <string name="tmdb_attribution">This product uses the TMDB API but is not endorsed or certified by TMDB.</string>
 </resources>

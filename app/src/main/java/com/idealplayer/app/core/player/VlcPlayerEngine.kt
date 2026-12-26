@@ -800,6 +800,8 @@ class VlcPlayerEngine @Inject constructor(
         }
     }
 
+    private val liveStallDetector = LivePositionStallDetector()
+
     private fun handleVlcEvent(event: MediaPlayer.Event) {
         when (event.type) {
             MediaPlayer.Event.Opening -> {
@@ -1287,6 +1289,7 @@ class VlcPlayerEngine @Inject constructor(
 
     private fun startProgressTracking() {
         stopProgressTracking()
+        liveStallDetector.reset()
         progressJob = scope?.launch {
             while (isActive) {
                 applyPendingInitialSeek()
@@ -1295,9 +1298,24 @@ class VlcPlayerEngine @Inject constructor(
                 if (currentVideoWidth <= 0 || currentVideoHeight <= 0) {
                     updateVideoTrackInfo()
                 }
+                updateLiveStall()
                 publishState()
                 delay(500L)
             }
+        }
+    }
+
+    /** Reports a frozen live stream as buffering, which is what the reconnect watchdog acts on. */
+    private fun updateLiveStall() {
+        if (currentProfile != PlaybackProfile.LIVE || !playWhenReady || !playbackProgressConfirmed) return
+        val stalled = liveStallDetector.isStalled(
+            positionMs = mediaPlayer?.time ?: return,
+            nowMs = android.os.SystemClock.elapsedRealtime()
+        )
+        if (stalled && playbackState == PlaybackState.PLAYING) {
+            playbackState = PlaybackState.BUFFERING
+        } else if (!stalled && playbackState == PlaybackState.BUFFERING) {
+            playbackState = PlaybackState.PLAYING
         }
     }
 

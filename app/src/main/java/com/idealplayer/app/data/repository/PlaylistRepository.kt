@@ -1,18 +1,22 @@
 package com.idealplayer.app.data.repository
 
+import com.idealplayer.app.core.common.retryOnStorageError
 import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
 import com.idealplayer.app.core.common.InputSizeLimitExceededException
 import com.idealplayer.app.core.common.Resource
+import com.idealplayer.app.core.common.buildXtreamPathUrl
 import com.idealplayer.app.core.common.limitedTo
 import com.idealplayer.app.core.common.rethrowIfCancellation
 import com.idealplayer.app.core.database.*
+import com.idealplayer.app.core.datastore.EPG_DISCOVERY_NEGATIVE_CACHE_TTL_MS
 import com.idealplayer.app.core.datastore.SettingsDataStore
 import com.idealplayer.app.core.datastore.isEpgDiscoveryCoolingDown
 import com.idealplayer.app.core.model.*
 import com.idealplayer.app.core.player.parsePlaybackSource
 import com.idealplayer.app.core.security.SecretEnvelopeCodec
+import com.idealplayer.app.core.worker.CatalogRefreshWorker
 import com.idealplayer.app.data.parser.M3uParser
 import com.idealplayer.app.data.parser.XtreamClient
 import com.idealplayer.app.data.parser.XtreamContentSection
@@ -44,6 +48,20 @@ import javax.inject.Singleton
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+/** [failedSections] broke off during an otherwise successful refresh; their stored content was kept. */
+data class CatalogSyncReport(val failedSections: Set<XtreamContentSection> = emptySet())
+
+/** What an edit touched: nothing but the name, only the guide address, or the catalog source. */
+enum class PlaylistChange { NONE, GUIDE, CATALOG }
+
+internal fun playlistChange(stored: Playlist, edited: Playlist): PlaylistChange = when {
+    stored.type != edited.type || stored.url != edited.url || stored.filePath != edited.filePath ||
+        stored.serverUrl != edited.serverUrl || stored.username != edited.username ||
+        stored.password != edited.password -> PlaylistChange.CATALOG
+    stored.epgUrl != edited.epgUrl -> PlaylistChange.GUIDE
+    else -> PlaylistChange.NONE
+}
+
 @Singleton
 class PlaylistRepository @Inject constructor(
     private val playlistDao: PlaylistDao,
@@ -74,13 +92,13 @@ class PlaylistRepository @Inject constructor(
     private val epgSourceMutex = Mutex()
 
     fun getAllPlaylists(): Flow<List<Playlist>> =
-        playlistDao.getAll().map { list -> list.map { it.toModel(secretCodec) } }.flowOn(Dispatchers.IO)
+        playlistDao.getAll().map { list -> list.map { it.toModel(secretCodec) } }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     fun getActivePlaylist(): Flow<Playlist?> =
-        playlistDao.getActiveFlow().map { it?.toModel(secretCodec) }.flowOn(Dispatchers.IO)
+        playlistDao.getActiveFlow().map { it?.toModel(secretCodec) }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     fun getActivePlaylistSummary(): Flow<PlaylistSummary?> =
-        playlistDao.getActiveFlow().map { it?.toModel()?.toSummary() }.flowOn(Dispatchers.IO)
+        playlistDao.getActiveFlow().map { it?.toModel()?.toSummary() }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     suspend fun getPlaylistById(id: Long): Playlist? = withContext(Dispatchers.IO) {
         playlistDao.getById(id)?.toModel(secretCodec)
@@ -98,7 +116,7 @@ class PlaylistRepository @Inject constructor(
                 )
             )
         }
-    }.flowOn(Dispatchers.IO)
+    }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     suspend fun getPlaylistSourceSecrets(id: Long): PlaylistSourceSecrets? = withContext(Dispatchers.IO) {
         playlistDao.getById(id)?.let { entity ->
@@ -129,9 +147,17 @@ class PlaylistRepository @Inject constructor(
         playlistDao.insert(entity)
     }
 
-    suspend fun updatePlaylist(playlist: Playlist) = withContext(Dispatchers.IO) {
+    /** A new name is stored as is; only a changed source gives up the guide and asks for a refresh. */
+    suspend fun updatePlaylist(playlist: Playlist): PlaylistChange = withContext(Dispatchers.IO) {
         epgSourceMutex.withLock {
-            if (playlistDao.getById(playlist.id) == null) return@withLock
+            val stored = playlistDao.getById(playlist.id) ?: return@withLock PlaylistChange.NONE
+            val change = playlistChange(stored.toModel(secretCodec), playlist)
+            if (change == PlaylistChange.NONE) {
+                database.withTransaction {
+                    playlistDao.getById(playlist.id)?.let { playlistDao.update(it.copy(name = playlist.name)) }
+                }
+                return@withLock change
+            }
             epgDiscoveryJobs.remove(playlist.id)?.cancel()
             activeEpgSyncJobs.remove(playlist.id)?.cancel()
             if (settingsDataStore.settings.first().epgOwnerPlaylistId == playlist.id) {
@@ -140,10 +166,22 @@ class PlaylistRepository @Inject constructor(
             settingsDataStore.clearEpgDiscoveryNegativeAttempt(playlist.id)
             database.withTransaction {
                 val previous = playlistDao.getById(playlist.id) ?: return@withTransaction
-                playlistDao.update(playlist.toSecureEntity(secretCodec).copy(sourceRevision = previous.sourceRevision + 1))
+                playlistDao.update(
+                    playlist.toSecureEntity(secretCodec).copy(
+                        sourceRevision = previous.sourceRevision + 1,
+                        // Zero marks a catalog that does not belong to the stored source yet.
+                        lastUpdated = if (change == PlaylistChange.CATALOG) 0L else previous.lastUpdated,
+                        lastUsed = previous.lastUsed,
+                        isActive = previous.isActive,
+                        channelCount = previous.channelCount,
+                        movieCount = previous.movieCount,
+                        seriesCount = previous.seriesCount
+                    )
+                )
                 database.epgDao().deleteByPlaylist(playlist.id)
                 database.epgDao().deleteSyncState(playlist.id)
             }
+            change
         }
     }
 
@@ -151,7 +189,7 @@ class PlaylistRepository @Inject constructor(
         getPlaylistById(id)?.let { deletePlaylist(it) }
     }
 
-    suspend fun syncPlaylist(id: Long): Resource<Unit> =
+    suspend fun syncPlaylist(id: Long): Resource<CatalogSyncReport> =
         getPlaylistById(id)?.let { syncPlaylist(it) } ?: Resource.Error("Playlist unavailable")
 
     suspend fun deletePlaylist(playlist: Playlist) = withContext(Dispatchers.IO) {
@@ -216,6 +254,14 @@ class PlaylistRepository @Inject constructor(
         activatedPlaylist?.let(::syncActivePlaylistEpgInBackground)
     }
 
+    /** Whether the list can be opened now, with content that came from its current source. */
+    suspend fun canOpenWithoutSync(playlistId: Long): Boolean = withContext(Dispatchers.IO) {
+        (playlistDao.getById(playlistId)?.lastUpdated ?: 0L) > 0L && hasSyncedContent(playlistId)
+    }
+
+    /** Refreshes the active list in the background if it is older than the usual interval. */
+    fun refreshActiveCatalogInBackground() = CatalogRefreshWorker.enqueueOnAppEntry(context)
+
     suspend fun hasSyncedContent(playlistId: Long): Boolean =
         channelDao.countByPlaylist(playlistId) > 0 ||
             movieDao.countByPlaylist(playlistId) > 0 ||
@@ -224,13 +270,16 @@ class PlaylistRepository @Inject constructor(
     suspend fun testConnection(playlist: Playlist): Result<String> = withContext(Dispatchers.IO) {
         try {
             when (playlist.type) {
-                PlaylistType.M3U_URL -> testM3uUrlConnection(playlist.url)
+                PlaylistType.M3U_URL -> {
+                    testM3uUrlConnection(playlist.url)
+                    Result.success("Connection successful")
+                }
                 PlaylistType.XTREAM_CODES -> {
                     val result = xtreamClient.authenticate(playlist.serverUrl, playlist.username, playlist.password)
                     result.map { "Connection successful - ${it.userInfo?.status}" }
                 }
                 PlaylistType.M3U_FILE -> {
-                    openLocalPlaylist(playlist.filePath).use { }
+                    openLocalPlaylist(playlist.filePath).use(::requirePlaylistStart)
                     Result.success("Local file ready")
                 }
             }
@@ -241,7 +290,7 @@ class PlaylistRepository @Inject constructor(
         }
     }
 
-    suspend fun syncPlaylist(playlist: Playlist): Resource<Unit> = withContext(Dispatchers.IO) {
+    suspend fun syncPlaylist(playlist: Playlist): Resource<CatalogSyncReport> = withContext(Dispatchers.IO) {
         require(playlist.id > 0L) { "Playlist must be saved before synchronization" }
         val syncMutex = catalogSyncMutexes.getOrPut(playlist.id) { Mutex() }
         syncMutex.withLock {
@@ -257,6 +306,7 @@ class PlaylistRepository @Inject constructor(
 
                 var capturedEpgUrls = emptyList<String>()
                 var loadedSections = XtreamContentSection.entries.toSet()
+                val failedSections = mutableSetOf<XtreamContentSection>()
                 when (normalizedPlaylist.type) {
                     PlaylistType.M3U_URL -> {
                         capturedEpgUrls = streamM3uUrlToStaging(normalizedPlaylist, staging)
@@ -265,7 +315,12 @@ class PlaylistRepository @Inject constructor(
                         capturedEpgUrls = streamM3uFileToStaging(normalizedPlaylist, staging)
                     }
                     PlaylistType.XTREAM_CODES -> {
-                        loadedSections = streamXtreamToStaging(normalizedPlaylist, staging)
+                        loadedSections = keepSectionsEmptiedByProvider(
+                            playlist = normalizedPlaylist,
+                            staging = staging,
+                            loaded = streamXtreamToStaging(normalizedPlaylist, staging, failedSections::add)
+                        )
+                        (XtreamContentSection.entries - loadedSections).forEach(staging::discardSection)
                     }
                 }
 
@@ -273,7 +328,7 @@ class PlaylistRepository @Inject constructor(
                 Timber.d("Catalog source and staging: items=%d elapsedMs=%d", totalItems,
                     (System.nanoTime() - loadingStarted) / 1_000_000)
                 if (staging.channelCount() + staging.movieCount() + staging.seriesCount() <= 0) {
-                    throw IllegalStateException("Empty playlist")
+                    throw InvalidCatalogSourceException("Empty playlist")
                 }
                 currentCoroutineContext().ensureActive()
 
@@ -335,7 +390,7 @@ class PlaylistRepository @Inject constructor(
                 syncDiscoveredEpgInBackground(normalizedPlaylist, epgDiscoverySeed)
                 reportCatalogSync(playlist.id, CatalogSyncStage.COMPLETED)
 
-                Resource.Success(Unit)
+                Resource.Success(CatalogSyncReport(failedSections.toSet()))
             } catch (e: Exception) {
                 e.rethrowIfCancellation()
                 Timber.e("Sync failed for playlist %d: %s", playlist.id, e.javaClass.simpleName)
@@ -425,9 +480,7 @@ class PlaylistRepository @Inject constructor(
                 playlist.id,
                 error.javaClass.simpleName
             )
-            if (epgRepository.captureOwner(playlist.id) == owner) {
-                settingsDataStore.recordEpgDiscoveryNegativeAttempt(playlist.id, playlist.sourceRevision)
-            }
+            recordEpgNotFound(playlist, transient = error is IOException)
             false
         }
     }
@@ -436,9 +489,9 @@ class PlaylistRepository @Inject constructor(
         val request = Request.Builder().url(playlist.url).build()
         okHttpClient.newCall(request).awaitResponse().use { response ->
             if (!response.isSuccessful) {
-                throw Exception("Playlist request failed: HTTP ${response.code}")
+                throw CatalogHttpException(response.code)
             }
-            val body = response.body ?: throw Exception("Empty response")
+            val body = response.body ?: throw InvalidCatalogSourceException("Empty response")
             if (body.contentLength() > MAX_PLAYLIST_BYTES) {
                 throw InputSizeLimitExceededException(MAX_PLAYLIST_BYTES)
             }
@@ -467,9 +520,9 @@ class PlaylistRepository @Inject constructor(
         val request = Request.Builder().url(playlist.url).build()
         return okHttpClient.newCall(request).awaitResponse().use { response ->
             if (!response.isSuccessful) {
-                throw Exception("Playlist request failed: HTTP ${response.code}")
+                throw CatalogHttpException(response.code)
             }
-            val body = response.body ?: throw Exception("Empty response")
+            val body = response.body ?: throw InvalidCatalogSourceException("Empty response")
             if (body.contentLength() > MAX_PLAYLIST_BYTES) {
                 throw InputSizeLimitExceededException(MAX_PLAYLIST_BYTES)
             }
@@ -526,9 +579,43 @@ class PlaylistRepository @Inject constructor(
         return capturedEpgUrls
     }
 
+    /**
+     * Panels answer `[]` for films or series while they rebuild. Publishing that would delete every
+     * favourite and watch position in the section for good, so a section that has content keeps it.
+     * Content of an earlier account or server is not worth keeping: the user changed the source.
+     */
+    private suspend fun keepSectionsEmptiedByProvider(
+        playlist: Playlist,
+        staging: CatalogStagingStore,
+        loaded: Set<XtreamContentSection>
+    ): Set<XtreamContentSection> {
+        val emptied = loaded.filter { section ->
+            staging.sectionCount(section) == 0 && when (section) {
+                XtreamContentSection.LIVE -> channelDao.countByPlaylist(playlist.id)
+                XtreamContentSection.MOVIES -> movieDao.countByPlaylist(playlist.id)
+                XtreamContentSection.SERIES -> seriesDao.countByPlaylist(playlist.id)
+            } > 0
+        }
+        if (emptied.isEmpty() || !storedContentUsesCurrentAccount(playlist)) return loaded
+        Timber.w("Provider returned empty sections, keeping stored content: %s", emptied)
+        return loaded - emptied.toSet()
+    }
+
+    private suspend fun storedContentUsesCurrentAccount(playlist: Playlist): Boolean {
+        val storedUrl = channelDao.getRefreshPage(playlist.id, 0L, 1).firstOrNull()?.streamUrl
+            ?: movieDao.getRefreshPage(playlist.id, 0L, 1).firstOrNull()?.streamUrl
+            ?: return true
+        return listOf("live", "movie").any { path ->
+            secretCodec.decryptOrEmpty(storedUrl).startsWith(
+                buildXtreamPathUrl(playlist.serverUrl, path, playlist.username, playlist.password, "")
+            )
+        }
+    }
+
     private suspend fun streamXtreamToStaging(
         playlist: Playlist,
-        staging: CatalogStagingStore
+        staging: CatalogStagingStore,
+        onSectionFailed: (XtreamContentSection) -> Unit
     ): Set<XtreamContentSection> {
         val syncJob = currentCoroutineContext()[Job]
         val sink = object : XtreamStreamingSink {
@@ -536,6 +623,7 @@ class PlaylistRepository @Inject constructor(
             override fun onMovies(movies: List<MovieEntity>) { staging.insertMovies(movies) }
             override fun onSeries(series: List<SeriesEntity>) { staging.insertSeries(series) }
             override fun onCategories(categories: List<CategoryEntity>) { staging.insertCategories(categories) }
+            override fun onSectionFailed(section: XtreamContentSection) = onSectionFailed(section)
         }
         return xtreamClient.loadContentStreaming(
             serverUrl = playlist.serverUrl,
@@ -641,32 +729,33 @@ class PlaylistRepository @Inject constructor(
     }
 
     /**
-     * IPTV servers often reject HEAD while accepting the GET used by the actual sync. Try the
-     * inexpensive probe first, then a tiny ranged GET before reporting a false failure.
+     * Reads the start of the address the way the import does. A bare status check calls a login
+     * page or an error page with HTTP 200 "successful".
      */
-    private suspend fun testM3uUrlConnection(url: String): Result<String> {
-        val headSucceeded = runCatching {
-            okHttpClient.newCall(Request.Builder().url(url).head().build()).awaitResponse().use { response ->
-                response.isSuccessful
-            }
-        }.onFailure { it.rethrowIfCancellation() }.getOrDefault(false)
-        if (headSucceeded) return Result.success("Connection successful")
+    private suspend fun testM3uUrlConnection(url: String) {
+        val request = Request.Builder().url(url).header("Range", "bytes=0-${CONNECTION_TEST_BYTES - 1}").build()
+        okHttpClient.newCall(request).awaitResponse().use { response ->
+            if (!response.isSuccessful) throw CatalogHttpException(response.code)
+            requirePlaylistStart(response.body?.byteStream() ?: throw InvalidCatalogSourceException("Empty response"))
+        }
+    }
 
-        return runCatching {
-            okHttpClient.newCall(
-                Request.Builder()
-                    .url(url)
-                    .header("Range", "bytes=0-1023")
-                    .get()
-                    .build()
-            ).awaitResponse().use { response ->
-                if (response.isSuccessful) {
-                    "Connection successful"
-                } else {
-                    throw IllegalStateException("HTTP ${response.code}")
-                }
-            }
-        }.onFailure { it.rethrowIfCancellation() }
+    private fun requirePlaylistStart(input: java.io.InputStream) {
+        val start = ByteArray(CONNECTION_TEST_BYTES)
+        var length = 0
+        while (length < start.size) {
+            val read = input.read(start, length, start.size - length)
+            if (read < 0) break
+            length += read
+        }
+        // The last line of a cut-off sample is incomplete; the import would see it whole.
+        if (length == start.size) {
+            length = (length - 1 downTo 0).firstOrNull { start[it] == '\n'.code.toByte() }?.plus(1) ?: length
+        }
+        val sample = m3uParser.parse(start.inputStream(0, length), playlistId = 0)
+        if (sample.channels.isEmpty() && sample.movies.isEmpty() && sample.series.isEmpty()) {
+            throw InvalidCatalogSourceException("Empty playlist")
+        }
     }
 
     private fun openLocalPlaylist(location: String): java.io.InputStream {
@@ -676,11 +765,11 @@ class PlaylistRepository @Inject constructor(
 
         if (trimmed.startsWith("content://", ignoreCase = true)) {
             return context.contentResolver.openInputStream(Uri.parse(trimmed))
-                ?: throw IllegalStateException("Selected playlist file cannot be opened")
+                ?: throw InvalidCatalogSourceException("Selected playlist file cannot be opened")
         }
 
         val file = java.io.File(trimmed)
-        if (!file.isFile) throw IllegalStateException("Selected playlist file cannot be opened")
+        if (!file.isFile) throw InvalidCatalogSourceException("Selected playlist file cannot be opened")
         return file.inputStream()
     }
 
@@ -736,12 +825,11 @@ class PlaylistRepository @Inject constructor(
             afterId = page.last().id
         }
         if (afterId == 0L) {
-            if (epgRepository.captureOwner(playlist.id) == playlist.sourceIdentity()) {
-                settingsDataStore.recordEpgDiscoveryNegativeAttempt(playlist.id, playlist.sourceRevision)
-            }
+            recordEpgNotFound(playlist, transient = false)
             return false
         }
-        val discoveredEpgUrls = when (seed.type) {
+        // The address the user typed is there to replace a weak guide, so it goes first.
+        val discoveredEpgUrls = playlist.epgUrl.splitEpgSourceUrls() + when (seed.type) {
             EpgDiscoveryType.M3U -> resolveM3uEpgUrls(
                 epgUrls = seed.epgUrls,
                 playlistUrl = playlist.url,
@@ -749,16 +837,14 @@ class PlaylistRepository @Inject constructor(
             )
             EpgDiscoveryType.XTREAM -> listOf(buildXtreamEpgUrl(playlist))
         }
-            .plus(playlist.epgUrl.splitEpgSourceUrls())
-            .map(String::trim)
-            .filter(String::isNotBlank)
-            .distinct()
+        val epgUrls = discoveredEpgUrls.map(String::trim).filter(String::isNotBlank).distinct()
 
-        if (discoveredEpgUrls.isNotEmpty() && syncXmltvEpgUrls(playlist, channelIdMap, discoveredEpgUrls)) {
+        var transientFailure = false
+        if (syncXmltvEpgUrls(playlist, channelIdMap, epgUrls, onTransientFailure = { transientFailure = true })) {
             return true
         }
 
-        if (discoveredEpgUrls.isEmpty()) {
+        if (epgUrls.isEmpty()) {
             Timber.d("No EPG URL discovered for playlist ${playlist.id}")
         }
 
@@ -768,10 +854,23 @@ class PlaylistRepository @Inject constructor(
 
         // Guide data must come from the user's playlist, explicitly configured XMLTV URL, or
         // the playlist's own Xtream credentials. Do not silently fetch bundled public sources.
-        if (epgRepository.captureOwner(playlist.id) == playlist.sourceIdentity()) {
-            settingsDataStore.recordEpgDiscoveryNegativeAttempt(playlist.id, playlist.sourceRevision)
-        }
+        recordEpgNotFound(playlist, transientFailure)
         return false
+    }
+
+    /** A source that answered without a guide is left alone for hours, a network fault for minutes. */
+    private suspend fun recordEpgNotFound(playlist: Playlist, transient: Boolean) {
+        if (epgRepository.captureOwner(playlist.id) != playlist.sourceIdentity()) return
+        val now = System.currentTimeMillis()
+        settingsDataStore.recordEpgDiscoveryNegativeAttempt(
+            playlistId = playlist.id,
+            sourceRevision = playlist.sourceRevision,
+            attemptedAtMs = if (transient) {
+                now - EPG_DISCOVERY_NEGATIVE_CACHE_TTL_MS + EPG_TRANSIENT_FAILURE_COOLDOWN_MS
+            } else {
+                now
+            }
+        )
     }
 
     private fun syncDiscoveredEpgInBackground(
@@ -832,7 +931,8 @@ class PlaylistRepository @Inject constructor(
     private suspend fun syncXmltvEpgUrls(
         playlist: Playlist,
         channelIdMap: Map<String, String>,
-        epgUrls: List<String>
+        epgUrls: List<String>,
+        onTransientFailure: () -> Unit
     ): Boolean {
         if (!isActivePlaylist(playlist.id)) return false
 
@@ -846,6 +946,7 @@ class PlaylistRepository @Inject constructor(
                 expectedOwner = owner
             )
             if (result == EpgSyncResult.StaleSource) return false
+            if (result is EpgSyncResult.Failure && result.isTransient) onTransientFailure()
             val savedProgramCount = (result as? EpgSyncResult.Success)?.programCount ?: continue
 
             if (savedProgramCount <= 0) {
@@ -995,11 +1096,13 @@ class PlaylistRepository @Inject constructor(
 
     internal companion object {
         private const val INSERT_CHUNK_SIZE = 500
+        private const val EPG_TRANSIENT_FAILURE_COOLDOWN_MS = 5L * 60L * 1000L
         private const val XTREAM_SHORT_EPG_CHANNEL_LIMIT = 160
         private const val MEBIBYTE = 1024L * 1024L
         // Direct URL/file imports can be larger than a Connected setup payload, and parsing
         // streams into isolated staging; 200 MiB accommodates very large live+VOD M3U catalogs.
         const val MAX_PLAYLIST_BYTES = 200L * MEBIBYTE
+        private const val CONNECTION_TEST_BYTES = 128 * 1024
     }
 }
 

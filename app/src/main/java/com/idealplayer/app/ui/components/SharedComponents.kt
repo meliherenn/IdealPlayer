@@ -64,45 +64,6 @@ import java.util.Locale
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
 @Composable
-fun IdealPlayerCard(
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit = {},
-    isTv: Boolean = false,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) A2Motion.FocusScale else 1f,
-        animationSpec = tween(A2Motion.StandardMillis), label = "cardScale"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (isFocused) IdealPlayerColors.FocusBorder else IdealPlayerColors.CardBorder,
-        animationSpec = tween(A2Motion.StandardMillis), label = "cardBorder"
-    )
-    val borderWidth = if (isFocused) {
-        if (isTv) LocalIdealPlayerDimens.current.focusBorderWidth else 2.dp
-    } else {
-        1.dp
-    }
-
-    Card(
-        modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .onFocusChanged { isFocused = it.isFocused },
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = IdealPlayerColors.CardBackground),
-        border = BorderStroke(borderWidth, borderColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp, focusedElevation = if (isTv) 16.dp else 12.dp),
-        onClick = onClick
-    ) {
-        Column(content = content)
-    }
-}
-
-@Composable
 fun ContentPosterCard(
     title: String,
     posterUrl: String,
@@ -605,31 +566,6 @@ fun LoadingScreen(modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun ErrorScreen(
-    message: String,
-    onRetry: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(IdealPlayerColors.Background),
-        contentAlignment = Alignment.Center
-    ) {
-        A2StatusSurface(
-            type = A2StatusType.Error,
-            title = stringResource(R.string.error_occurred),
-            message = message,
-            actionLabel = stringResource(R.string.retry),
-            onAction = onRetry,
-            modifier = Modifier
-                .fillMaxWidth(0.82f)
-                .widthIn(max = 560.dp)
-        )
-    }
-}
-
-@Composable
 fun EmptyScreen(
     message: String,
     modifier: Modifier = Modifier,
@@ -662,63 +598,6 @@ fun EmptyScreen(
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // TV Category (untouched — TV code preserved)
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-@Composable
-fun TvCategoryItem(
-    name: String,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    var isFocused by remember { mutableStateOf(false) }
-    val dimens = LocalIdealPlayerDimens.current
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) A2Motion.FocusScale else 1f,
-        animationSpec = tween(A2Motion.StandardMillis),
-        label = "legacyTvCategoryScale"
-    )
-    val bg = when {
-        isFocused -> IdealPlayerColors.SurfaceFocus
-        isSelected -> IdealPlayerColors.SurfaceSelected
-        else -> Color.Transparent
-    }
-
-    Text(
-        text = name,
-        style = MaterialTheme.typography.titleSmall,
-        color = when {
-            isSelected && isFocused -> IdealPlayerColors.TextPrimary
-            isSelected -> IdealPlayerColors.Secondary
-            isFocused -> IdealPlayerColors.TextPrimary
-            else -> IdealPlayerColors.TextSecondary
-        },
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = dimens.touchTargetMin)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(RoundedCornerShape(8.dp))
-            .background(bg)
-            .then(
-                if (isFocused) Modifier.border(
-                    width = dimens.focusBorderWidth,
-                    color = IdealPlayerColors.FocusBorder,
-                    shape = RoundedCornerShape(8.dp)
-                ) else Modifier
-            )
-            .onFocusChanged { isFocused = it.isFocused }
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics {
-                role = Role.Button
-                selected = isSelected
-            }
-            .padding(horizontal = 16.dp, vertical = 14.dp)
-    )
-}
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // MOBILE CATEGORY UX — Bottom Sheet + Quick Bar

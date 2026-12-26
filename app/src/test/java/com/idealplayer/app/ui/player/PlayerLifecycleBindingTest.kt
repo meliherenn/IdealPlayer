@@ -76,4 +76,17 @@ class PlayerLifecycleBindingTest {
         binding.dispose()
         host.pause().stop().destroy()
     }
+
+    @Test fun `closing picture-in-picture stops playback even while its flag is still set`() {
+        val host = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val binding = PlayerLifecycleBinding(viewModel, host.get(), host.get(), isTv = false)
+        @Suppress("DEPRECATION") host.get().enterPictureInPictureMode()
+        com.google.common.truth.Truth.assertThat(host.get().isInPictureInPictureMode).isTrue()
+
+        host.pause().stop()
+
+        verify { viewModel.onPlaybackHidden(PlaybackVisibility(false, false), ownerRemoved = false) }
+        binding.dispose()
+        host.destroy()
+    }
 }

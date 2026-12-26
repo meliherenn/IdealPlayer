@@ -42,13 +42,18 @@ class CatalogRefreshWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result {
         val source = playlistDao.getActive() ?: return Result.success()
-        if (!catalogNeedsForegroundRefresh(source.lastUpdated,
-                playlistRepository.hasSyncedContent(source.id), System.currentTimeMillis())) {
+        val hadContent = playlistRepository.hasSyncedContent(source.id)
+        val failures = CatalogRefreshFailures(applicationContext, source.id, source.sourceRevision)
+        val now = System.currentTimeMillis()
+        if (!catalogNeedsForegroundRefresh(source.lastUpdated, hadContent, now) ||
+            (hadContent && failures.isCoolingDown(now))
+        ) {
             return Result.success()
         }
         val active = source.toModel(secretCodec)
         return try {
             val syncResult = playlistRepository.syncPlaylist(active)
+            if (syncResult is Resource.Error) failures.record(now) else failures.clear()
             val hasContent = playlistRepository.hasSyncedContent(active.id)
             if (syncResult is Resource.Error && !hasContent) {
                 Timber.w(
@@ -124,6 +129,37 @@ class CatalogRefreshWorker @AssistedInject constructor(
         }
     }
 }
+
+/**
+ * Remembers failed automatic refreshes. Without this a list that keeps failing is downloaded from
+ * the start every time the user returns to the app.
+ */
+internal class CatalogRefreshFailures(context: Context, playlistId: Long, sourceRevision: Long) {
+    private val preferences = context.getSharedPreferences("catalog_refresh_failures", Context.MODE_PRIVATE)
+    private val key = playlistId.toString()
+    private val prefix = "$sourceRevision:"
+
+    private fun read(): Pair<Int, Long>? = preferences.getString(key, null)
+        ?.takeIf { it.startsWith(prefix) }
+        ?.removePrefix(prefix)?.split(':')
+        ?.let { (it.getOrNull(0)?.toIntOrNull() ?: return null) to (it.getOrNull(1)?.toLongOrNull() ?: return null) }
+
+    fun isCoolingDown(now: Long): Boolean {
+        val (count, failedAt) = read() ?: return false
+        return now - failedAt in 0 until catalogRefreshBackoffMs(count)
+    }
+
+    fun record(now: Long) = preferences.edit()
+        .putString(key, "$prefix${(read()?.first ?: 0) + 1}:$now").apply()
+
+    fun clear() = preferences.edit().remove(key).apply()
+}
+
+internal fun catalogRefreshBackoffMs(failureCount: Int): Long = when {
+    failureCount <= 1 -> 15L
+    failureCount == 2 -> 60L
+    else -> 6L * 60L
+} * 60_000L
 
 internal fun catalogRefreshInitialDelaySeconds(isTv: Boolean): Long =
     if (isTv) 5L else 3L

@@ -48,7 +48,7 @@ data class ChannelEntity(
     val isFavorite: Boolean = false,
     val lastWatched: Long = 0,
     val sortOrder: Int = 0,
-    val isOnline: Boolean = true,  // false = dead stream (health check failed)
+    val isOnline: Boolean = true,  // Unused; kept so the schema does not need a migration.
     /** Accent/case-folded name for SQL search; derived from [name] (see StringUtils.searchKey). */
     @ColumnInfo(defaultValue = "''") val searchKey: String = com.idealplayer.app.core.common.StringUtils.searchKey(name),
     val channelNumber: Int? = null

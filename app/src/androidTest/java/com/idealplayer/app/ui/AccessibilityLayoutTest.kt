@@ -47,6 +47,7 @@ import com.idealplayer.app.R
 import com.idealplayer.app.core.common.DeviceUtils
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerTheme
 import com.idealplayer.app.core.designsystem.theme.IdealPlayerColors
+import com.idealplayer.app.core.model.CatalogSyncFailure
 import com.idealplayer.app.core.model.Channel
 import com.idealplayer.app.core.model.Episode
 import com.idealplayer.app.core.model.Series
@@ -63,6 +64,7 @@ import com.idealplayer.app.ui.guide.GuideContent
 import com.idealplayer.app.ui.guide.GuideRow
 import com.idealplayer.app.ui.guide.GuideStatus
 import com.idealplayer.app.ui.guide.TvGuideState
+import com.idealplayer.app.ui.onboarding.ConnectionTestResult
 import com.idealplayer.app.ui.onboarding.MobileWelcomeContent
 import com.idealplayer.app.ui.onboarding.MobileAddPlaylistDialog
 import com.idealplayer.app.ui.onboarding.TvAddPlaylistDialog
@@ -296,8 +298,8 @@ class AccessibilityLayoutTest {
         )
         rule.setContent {
             TestViewport(tv = television) {
-                val onTest: (String, PlaylistType, String, String, String, String, (Boolean) -> Unit) -> Unit =
-                    { _, _, _, _, _, _, result -> tested++; result(successful) }
+                val onTest: (String, PlaylistType, String, String, String, String, (ConnectionTestResult) -> Unit) -> Unit =
+                    { _, _, _, _, _, _, result -> tested++; result(ConnectionTestResult(if (successful) null else CatalogSyncFailure.UNREACHABLE)) }
                 if (television) {
                     TvAddPlaylistDialog(initialPlaylist = fixture, onDismiss = {}, onAdd = { _, _, _, _, _, _, _ -> }, onTest = onTest)
                 } else {
@@ -310,7 +312,7 @@ class AccessibilityLayoutTest {
                 rule.runOnIdle { successful = outcome }
                 val test = localized(R.string.test_connection, case)
                 rule.onNodeWithText(test).performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
-                val feedback = localized(if (outcome) R.string.connection_success else R.string.connection_failed, case)
+                val feedback = localized(if (outcome) R.string.connection_success else R.string.catalog_sync_initial_failed_unreachable, case)
                 rule.onNodeWithText(feedback).performScrollTo().assertIsDisplayed()
                 assertFullText(feedback)
             }

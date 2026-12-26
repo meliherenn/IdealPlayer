@@ -33,7 +33,7 @@ class TvPlaylistInputFocusTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private var saves = 0
     private var connectionTests = 0
-    private var completeConnectionTest: ((Boolean) -> Unit)? = null
+    private var completeConnectionTest: ((ConnectionTestResult) -> Unit)? = null
     private val fixture = Playlist(name = "Owned TV focus", type = PlaylistType.M3U_URL,
         url = "https://example.invalid/owned.m3u")
 
@@ -52,7 +52,7 @@ class TvPlaylistInputFocusTest {
                     onAdd = { _, _, _, _, _, _, _ -> saves++ },
                     onTest = { _, _, _, _, _, _, result ->
                         connectionTests++
-                        if (deferConnectionResult) completeConnectionTest = result else result(true)
+                        if (deferConnectionResult) completeConnectionTest = result else result(ConnectionTestResult(null))
                     }
                 )
             }
@@ -85,7 +85,7 @@ class TvPlaylistInputFocusTest {
             .performKeyInput { pressKey(Key.Enter) }
         rule.runOnIdle {
             assertThat(connectionTests).isEqualTo(1)
-            checkNotNull(completeConnectionTest).invoke(true)
+            checkNotNull(completeConnectionTest).invoke(ConnectionTestResult(null))
         }
         rule.onNodeWithText(testLabel).assertIsFocused().assertIsDisplayed()
             .performKeyInput { pressKey(Key.DirectionRight) }

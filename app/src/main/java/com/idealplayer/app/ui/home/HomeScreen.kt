@@ -18,6 +18,8 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,6 +37,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -234,6 +237,7 @@ private fun TvHomeContent(
     }
     val initialContentFocusRequester = remember { FocusRequester() }
     val contentFocusRequester = remember { FocusRequester() }
+    val listState = rememberLazyListState()
     // Saveable: survives a trip to Detail/Player and back, so re-entry restores the last focused
     // card instead of re-targeting the hero (which may be scrolled out and not composed).
     var hasRequestedInitialContentFocus by rememberSaveable(state.playlist?.id) { mutableStateOf(false) }
@@ -248,6 +252,9 @@ private fun TvHomeContent(
     // home state one stable content target, but never re-request it for later flow updates.
     LaunchedEffect(initialContentFocusKey, state.playlist?.id) {
         if (initialContentFocusKey != null && entryFocusPending) {
+            // Rows that load first keep their place when the hero is inserted above them, which
+            // leaves the hero off screen and out of reach for the focus request below.
+            if (!hasRequestedInitialContentFocus) listState.scrollToItem(0)
             repeat(6) {
                 withFrameNanos { }
                 val requester = if (hasRequestedInitialContentFocus) {
@@ -272,6 +279,7 @@ private fun TvHomeContent(
             modifier = Modifier.fillMaxSize()
                 .focusRequester(contentFocusRequester)
                 .tvRememberedScrollFocus(),
+            state = listState,
             contentPadding = PaddingValues(top = 20.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
@@ -1113,7 +1121,7 @@ private fun AdaptiveHomeHero(
                 hero.movie.name,
                 hero.movie.id,
                 "MOVIE",
-                hero.movie.lastPosition
+                hero.movie.resumePosition
             )
             is HomeHero.FeaturedSeries -> onDetail(hero.series.id, "SERIES")
             is HomeHero.RecentChannel -> onPlay(
@@ -1404,7 +1412,11 @@ private fun HeroCopy(
             }
         }
         Spacer(modifier = Modifier.height(if (isTv) 16.dp else 12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Wraps the second button to its own line when large text leaves no room beside the first.
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             when (hero) {
                 is HomeHero.ContinueWatching -> {
                     GradientButton(
@@ -1436,7 +1448,7 @@ private fun HeroCopy(
                 is HomeHero.FeaturedMovie -> {
                     GradientButton(
                         text = stringResource(
-                            if (hero.movie.lastPosition > 0L) R.string.action_resume else R.string.action_play
+                            if (hero.movie.resumePosition > 0L) R.string.action_resume else R.string.action_play
                         ),
                         icon = Icons.Filled.PlayArrow,
                         isTv = isTv,
@@ -1447,7 +1459,7 @@ private fun HeroCopy(
                                 hero.movie.name,
                                 hero.movie.id,
                                 "MOVIE",
-                                hero.movie.lastPosition
+                                hero.movie.resumePosition
                             )
                         }
                     )

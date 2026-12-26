@@ -45,4 +45,11 @@ class CatalogRefreshWorkerTest {
 
         coVerify(exactly = 1) { dao.deleteOld(now - METADATA_CACHE_RETENTION_MS) }
     }
+
+    @Test
+    fun `repeated refresh failures wait longer each time`() {
+        val minute = 60_000L
+        assertThat((1..4).map(::catalogRefreshBackoffMs))
+            .containsExactly(15 * minute, 60 * minute, 360 * minute, 360 * minute).inOrder()
+    }
 }

@@ -1,5 +1,6 @@
 package com.idealplayer.app.data.repository
 
+import com.idealplayer.app.core.common.retryOnStorageError
 import com.idealplayer.app.core.database.CategoryPreferenceDao
 import com.idealplayer.app.core.database.CategoryPreferenceEntity
 import com.idealplayer.app.core.model.ContentType
@@ -47,7 +48,7 @@ class CategoryPreferenceRepository @Inject constructor(
         dao.observe(playlistId, type.name)
             .map { rows -> CategoryPreferences(rows.associateBy(CategoryPreferenceEntity::categoryKey)) }
             .distinctUntilChanged()
-            .flowOn(Dispatchers.IO)
+            .flowOn(Dispatchers.IO).retryOnStorageError()
 
     suspend fun snapshot(playlistId: Long, type: ContentType): CategoryPreferences = withContext(Dispatchers.IO) {
         CategoryPreferences(dao.getAll(playlistId, type.name).associateBy(CategoryPreferenceEntity::categoryKey))

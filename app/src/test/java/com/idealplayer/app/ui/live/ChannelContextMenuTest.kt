@@ -146,4 +146,15 @@ class ChannelContextMenuTest {
             tracker.onKeyEvent(AndroidKeyEvent.KEYCODE_DPAD_CENTER, isKeyDown = false, repeatCount = 0, isLongPress = false)
         ).isEqualTo(TvConfirmKeyResult.CLICK)
     }
+
+    @Test
+    fun `the long press that opened the menu does not press its first item`() {
+        val guard = HeldConfirmKeyGuard()
+        val ok = android.view.KeyEvent.KEYCODE_DPAD_CENTER
+        assertThat(guard.shouldSwallow(ok, isKeyDown = true, repeatCount = 7)).isTrue()
+        assertThat(guard.shouldSwallow(ok, isKeyDown = false, repeatCount = 0)).isTrue()
+        assertThat(guard.shouldSwallow(android.view.KeyEvent.KEYCODE_DPAD_DOWN, isKeyDown = true, repeatCount = 0)).isFalse()
+        assertThat(guard.shouldSwallow(ok, isKeyDown = true, repeatCount = 0)).isFalse()
+        assertThat(guard.shouldSwallow(ok, isKeyDown = false, repeatCount = 0)).isFalse()
+    }
 }

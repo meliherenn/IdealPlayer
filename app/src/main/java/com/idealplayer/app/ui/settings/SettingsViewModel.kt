@@ -21,8 +21,10 @@ import com.idealplayer.app.ui.components.*
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 @HiltViewModel
@@ -176,9 +178,24 @@ class SettingsViewModel @Inject constructor(
     fun updateOpenLastPlaylist(v: Boolean) = viewModelScope.launch { settingsDataStore.updateOpenLastPlaylist(v) }
 
     // ━━━ Playlist / Account ━━━
-    fun exitPlaylist() = viewModelScope.launch {
-        val active = activePlaylist.value ?: return@launch
-        playlistRepository.deletePlaylist(active.id)
+    private val _isDeletingPlaylist = MutableStateFlow(false)
+    val isDeletingPlaylist: StateFlow<Boolean> = _isDeletingPlaylist.asStateFlow()
+
+    /**
+     * Deleting a large list takes seconds. [onDeleted] navigates away and ends this scope, so it
+     * runs only afterwards, and leaving the screen earlier does not abandon the deletion.
+     */
+    fun deleteActivePlaylist(onDeleted: () -> Unit) {
+        val active = activePlaylist.value ?: return
+        if (!_isDeletingPlaylist.compareAndSet(expect = false, update = true)) return
+        viewModelScope.launch {
+            try {
+                withContext(NonCancellable) { playlistRepository.deletePlaylist(active.id) }
+                onDeleted()
+            } finally {
+                _isDeletingPlaylist.value = false
+            }
+        }
     }
 
     fun refreshPlaylist() {
@@ -205,6 +222,8 @@ class SettingsViewModel @Inject constructor(
                             failure = result.catalogSyncFailure()
                         )
                     }
+                } else if (result is com.idealplayer.app.core.common.Resource.Success) {
+                    _catalogRefresh.update { it.copy(isPartial = result.data.failedSections.isNotEmpty()) }
                 }
                 if (active.type == com.idealplayer.app.core.model.PlaylistType.XTREAM_CODES) {
                     refreshAccount(active.id, maxAgeMs = 0L)

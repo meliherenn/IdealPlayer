@@ -93,6 +93,111 @@ class CatalogStagingRegressionTest {
         verify(exactly = 0) { f.codec.decryptOrEmpty(oldLiveUrl) }
     }
 
+    private fun xtreamPlaylist() = Playlist(id = 1, name = "Synthetic", type = PlaylistType.XTREAM_CODES,
+        serverUrl = "https://example.test", username = "user", password = "synthetic-secret")
+
+    private suspend fun storeWatchedMovie(url: String = "https://example.test/movie/user/synthetic-secret/9.mp4") {
+        db.playlistDao().insert(xtreamPlaylist().toSecureEntity(f.codec))
+        db.movieDao().insertAll(listOf(MovieEntity(id = 10, playlistId = 1, streamId = 9, name = "Keep",
+            streamUrl = f.codec.encrypt(url), isFavorite = true, lastPosition = 123)))
+        db.categoryDao().insertAll(listOf(CategoryEntity(id = 40, playlistId = 1, categoryId = 3, name = "Movies", contentType = "MOVIE")))
+    }
+
+    private fun answerXtream(loaded: Set<XtreamContentSection>, stage: XtreamStreamingSink.() -> Unit) {
+        coEvery { f.xtream.loadContentStreaming(any(), any(), any(), any(), any(), any(), any()) } coAnswers {
+            val sink = arg<XtreamStreamingSink>(4)
+            sink.onChannels(listOf(ChannelEntity(playlistId = 1, streamId = 7, name = "Live",
+                streamUrl = "https://example.test/live/user/synthetic-secret/7")))
+            sink.stage()
+            loaded
+        }
+    }
+
+    @Test fun `a section the provider returns empty keeps its favourites positions and categories`() = runBlocking<Unit> {
+        storeWatchedMovie()
+        answerXtream(XtreamContentSection.entries.toSet()) {
+            onCategories(listOf(CategoryEntity(playlistId = 1, categoryId = 4, name = "Other", contentType = "MOVIE")))
+        }
+        assertThat(f.playlists().syncPlaylist(xtreamPlaylist())).isInstanceOf(Resource.Success::class.java)
+        val movie = db.movieDao().getById(10)!!
+        assertThat(movie.isFavorite).isTrue()
+        assertThat(movie.lastPosition).isEqualTo(123)
+        assertThat(db.categoryDao().getByType(1, "MOVIE").first().map { it.name }).containsExactly("Movies")
+        assertThat(db.channelDao().countByPlaylist(1)).isEqualTo(1)
+        assertThat(db.playlistDao().getById(1)!!.movieCount).isEqualTo(1)
+    }
+
+    @Test fun `an empty section of a changed account drops content of the old account`() = runBlocking<Unit> {
+        storeWatchedMovie(url = "https://old.example.test/movie/other/secret/9.mp4")
+        answerXtream(XtreamContentSection.entries.toSet()) {}
+        assertThat(f.playlists().syncPlaylist(xtreamPlaylist())).isInstanceOf(Resource.Success::class.java)
+        assertThat(db.movieDao().countByPlaylist(1)).isEqualTo(0)
+    }
+
+    @Test fun `a section that broke off halfway publishes nothing and is reported`() = runBlocking<Unit> {
+        storeWatchedMovie()
+        answerXtream(setOf(XtreamContentSection.LIVE, XtreamContentSection.SERIES)) {
+            onMovies(listOf(MovieEntity(playlistId = 1, streamId = 77, name = "Half", streamUrl = "https://example.test/movie/user/synthetic-secret/77.mp4")))
+            onSectionFailed(XtreamContentSection.MOVIES)
+        }
+        val result = f.playlists().syncPlaylist(xtreamPlaylist()) as Resource.Success
+        assertThat(result.data.failedSections).containsExactly(XtreamContentSection.MOVIES)
+        assertThat(db.movieDao().getByPlaylistSnapshot(1).map { it.name }).containsExactly("Keep")
+    }
+
+    private suspend fun syncM3u(vararg entries: Pair<String, String>) {
+        val playlist = Playlist(id = 1, name = "Synthetic", type = PlaylistType.M3U_URL, url = "https://example.test/list.m3u")
+        if (db.playlistDao().getById(1) == null) db.playlistDao().insert(playlist.toSecureEntity(f.codec))
+        val body = "#EXTM3U\n" + entries.joinToString("") { (info, url) -> "#EXTINF:-1 $info\n$url\n" }
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(body.toResponseBody()).build()
+        }.build()
+        assertThat(f.playlists(client).syncPlaylist(playlist)).isInstanceOf(Resource.Success::class.java)
+    }
+
+    private suspend fun channels() = db.channelDao().getByPlaylistSnapshot(1).sortedBy { it.sortOrder }
+    private suspend fun favourite(channel: ChannelEntity) = db.channelDao().insertAll(listOf(channel.copy(isFavorite = true)))
+
+    @Test fun `M3U favourites survive a new password host and token`() = runBlocking<Unit> {
+        fun list(base: String, token: String) = arrayOf(
+            "group-title=\"News\",One" to "$base/101.ts",
+            "group-title=\"News\",Two" to "$base/102.ts",
+            "tvg-id=\"three.tr\" group-title=\"News\",Three" to "https://cdn.example.test/three/index.m3u8?token=$token"
+        )
+        syncM3u(*list("http://a.example.test/user/old", "t1"))
+        val before = channels()
+        favourite(before[1]); favourite(before[2])
+        syncM3u(*list("http://b.example.test:8080/user/new", "t2"))
+        val after = channels()
+        assertThat(after.map { it.id }).isEqualTo(before.map { it.id })
+        assertThat(after.map { it.isFavorite }).containsExactly(false, true, true).inOrder()
+        assertThat(f.codec.decryptOrEmpty(after[1].streamUrl)).isEqualTo("http://b.example.test:8080/user/new/102.ts")
+    }
+
+    @Test fun `an approximate match never takes the state of a channel that is still listed`() = runBlocking<Unit> {
+        syncM3u("group-title=\"News\",One" to "https://cdn.example.test/a.m3u8")
+        val original = channels().single()
+        favourite(original)
+        // A backup with the same name now comes first; the original address is still in the list.
+        syncM3u("group-title=\"News\",One" to "https://cdn.example.test/backup.m3u8",
+            "group-title=\"News\",One" to "https://cdn.example.test/a.m3u8")
+        assertThat(channels().map { it.isFavorite }).containsExactly(false, true).inOrder()
+        assertThat(channels()[1].id).isEqualTo(original.id)
+    }
+
+    @Test fun `copies of one stream keep their own favourite when the list is refreshed or reordered`() = runBlocking<Unit> {
+        val url = "https://cdn.example.test/same.m3u8"
+        val news = "group-title=\"News\",One" to url
+        val local = "group-title=\"Local\",One" to url
+        syncM3u(news, local)
+        favourite(channels()[1])
+        syncM3u(news, local)
+        assertThat(channels().map { it.groupTitle to it.isFavorite }).containsExactly("News" to false, "Local" to true).inOrder()
+        syncM3u("group-title=\"New\",One" to url, local, news)
+        assertThat(channels().map { it.groupTitle to it.isFavorite })
+            .containsExactly("New" to false, "Local" to true, "News" to false).inOrder()
+    }
+
     @Test fun `M3U refresh removes deleted episodes and preserves surviving playback state`() = runBlocking<Unit> {
         val playlist = Playlist(id = 1, name = "Synthetic", type = PlaylistType.M3U_URL, url = "https://example.test/list.m3u")
         db.playlistDao().insert(playlist.toSecureEntity(f.codec))

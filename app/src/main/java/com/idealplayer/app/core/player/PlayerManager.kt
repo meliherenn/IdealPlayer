@@ -991,7 +991,10 @@ class PlayerManager @Inject constructor(
         )
         engine.setAspectRatio(preferredAspectRatio)
         engine.setVideoQualityMode(preferredVideoQualityMode)
-        engine.setPlaybackSpeed(defaultPlaybackSpeed)
+        // Faster than real time drains a live buffer until it stalls.
+        engine.setPlaybackSpeed(
+            if (lastPlaybackRequest?.profile == PlaybackProfile.LIVE) 1f else defaultPlaybackSpeed
+        )
         applyPreferredTracks(engine)
     }
 

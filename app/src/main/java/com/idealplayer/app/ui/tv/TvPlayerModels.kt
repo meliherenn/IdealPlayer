@@ -94,8 +94,13 @@ internal fun tvPlayerUtilityActions(
     hasAudioTracks: Boolean,
     hasSubtitleTracks: Boolean,
     hasSeasonEpisodes: Boolean = false,
-    hasLastChannel: Boolean = false
+    hasLastChannel: Boolean = false,
+    isCatchup: Boolean = false
 ): List<TvOverlayAction> = buildList {
+    if (isCatchup) {
+        add(TvOverlayAction.GO_LIVE)
+        add(TvOverlayAction.EPG)
+    }
     if (playbackKind == TvPlaybackKind.LIVE) {
         if (hasChannels) add(TvOverlayAction.CHANNELS)
         if (hasLastChannel) add(TvOverlayAction.LAST_CHANNEL)
@@ -257,11 +262,8 @@ internal fun shouldShowTvBlockingPlaybackOverlay(
 
 internal fun shouldShowTvChannelNumberOverlay(
     channelNumberInput: String,
-    activePanel: TvPlayerPanel,
-    showPlaybackError: Boolean
-): Boolean = channelNumberInput.isNotBlank() &&
-    activePanel == TvPlayerPanel.NONE &&
-    !showPlaybackError
+    activePanel: TvPlayerPanel
+): Boolean = channelNumberInput.isNotBlank() && activePanel == TvPlayerPanel.NONE
 
 internal const val TV_CHANNEL_BANNER_DURATION_MS = 3_500L
 

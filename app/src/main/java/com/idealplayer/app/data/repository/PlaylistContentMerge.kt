@@ -50,6 +50,56 @@ internal fun EpisodeEntity.stableContentKey(): String = when {
     else -> "ep:$seriesId:s$seasonNumber:e$episodeNumber"
 }
 
+/**
+ * How a refreshed row finds its previous version.
+ *
+ * [key] is the natural identity. [label] tells apart rows sharing it, such as one stream listed in
+ * two groups or two panels merged into one M3U that both use id 123. [fallbacks] apply only when
+ * [key] is gone from the new catalog: M3U addresses carry the password, host or a token, so
+ * renewing a subscription changes every one of them while the channels stay the same.
+ */
+internal data class ContentIdentity(val key: String, val label: String, val fallbacks: List<String> = emptyList())
+
+/** `scheme://host[/live|/movie|/series]/user/password/123[.ext]`, the path every Xtream panel uses. */
+private val PANEL_STREAM_PATH = Regex(
+    """^[a-z][a-z0-9+.-]*://[^/?#]+/(?:(?:live|movie|series)/)?[^/?#]+/[^/?#]+/(\d+)(?:\.[^/?#]+)?(?:[?#].*)?$""",
+    RegexOption.IGNORE_CASE
+)
+
+private fun urlFallbacks(streamUrl: String, name: String, vararg details: String): List<String> {
+    val normalizedName = name.normalizedKeyPart()
+    if (streamUrl.isBlank() || normalizedName.isEmpty()) return emptyList()
+    val panelId = PANEL_STREAM_PATH.find(normalizedUrlKey(streamUrl))?.groupValues?.get(1)
+    return listOfNotNull(
+        panelId?.let { "panel:$it:$normalizedName" },
+        "entry:$normalizedName:" + details.joinToString(":") { it.normalizedKeyPart() }
+    )
+}
+
+internal fun ChannelEntity.contentIdentity() = ContentIdentity(
+    key = stableContentKey(),
+    label = "$name:$groupTitle",
+    fallbacks = if (streamId > 0) emptyList() else urlFallbacks(streamUrl, name, epgChannelId, groupTitle)
+)
+
+internal fun MovieEntity.contentIdentity() = ContentIdentity(
+    key = stableContentKey(),
+    label = "$name:$categoryName",
+    fallbacks = if (streamId > 0) emptyList() else urlFallbacks(streamUrl, name, categoryName)
+)
+
+internal fun SeriesEntity.contentIdentity() = ContentIdentity(
+    key = stableContentKey(),
+    label = "$name:$categoryName",
+    fallbacks = if (seriesId > 0) emptyList() else listOf("entry:${name.normalizedKeyPart()}")
+)
+
+internal fun EpisodeEntity.contentIdentity() = ContentIdentity(
+    key = stableContentKey(),
+    label = "$seasonNumber:$episodeNumber:$name",
+    fallbacks = if (streamUrl.isBlank()) emptyList() else listOf("ep:$seriesId:s$seasonNumber:e$episodeNumber")
+)
+
 internal fun ChannelEntity.artworkLookupKeys(): List<String> = buildList {
     sequenceOf(epgChannelId, name).forEach { value ->
         epgLookupKeys(value)
@@ -162,6 +212,81 @@ internal fun List<SeriesEntity>.withInheritedSeriesArtwork(
     }
 )
 
+internal fun ChannelEntity.withPreservedState(previous: ChannelEntity?): ChannelEntity =
+    if (previous == null) this else copy(
+        id = previous.id,
+        logoUrl = logoUrl.takeIf(::isUsableArtworkUrl) ?: previous.logoUrl,
+        isFavorite = previous.isFavorite,
+        lastWatched = previous.lastWatched,
+        isOnline = previous.isOnline
+    )
+
+internal fun MovieEntity.withPreservedState(previous: MovieEntity?, syncTime: Long): MovieEntity =
+    if (previous == null) copy(addedAt = addedAt.takeIf { it > 0L } ?: syncTime) else {
+        val incoming = this
+        incoming.copy(
+            id = previous.id,
+            addedAt = previous.addedAt.takeIf { it > 0L } ?: syncTime,
+            isFavorite = previous.isFavorite,
+            lastPosition = previous.lastPosition,
+            lastWatched = previous.lastWatched,
+            totalDuration = previous.totalDuration,
+            // Catalog snapshots are intentionally lightweight. Keep metadata that was
+            // fetched from the provider detail endpoint or TMDB instead of erasing it on
+            // every foreground refresh.
+            posterUrl = incoming.posterUrl.takeIf(::isUsableArtworkUrl)
+                ?: previous.posterUrl,
+            backdropUrl = incoming.backdropUrl.takeIf(::isUsableArtworkUrl)
+                ?: previous.backdropUrl,
+            genre = incoming.genre.ifBlank { previous.genre },
+            plot = incoming.plot.ifBlank { previous.plot },
+            cast = incoming.cast.ifBlank { previous.cast },
+            director = incoming.director.ifBlank { previous.director },
+            releaseDate = incoming.releaseDate.ifBlank { previous.releaseDate },
+            year = incoming.year.takeIf { it > 0 } ?: previous.year,
+            duration = incoming.duration.takeIf { it > 0 } ?: previous.duration,
+            rating = incoming.rating.takeIf { it > 0.0 } ?: previous.rating,
+            imdbId = incoming.imdbId.ifBlank { previous.imdbId },
+            tmdbId = incoming.tmdbId.takeIf { it > 0 } ?: previous.tmdbId
+        )
+    }
+
+internal fun SeriesEntity.withPreservedState(previous: SeriesEntity?, syncTime: Long): SeriesEntity =
+    if (previous == null) copy(addedAt = addedAt.takeIf { it > 0L } ?: syncTime) else {
+        val incoming = this
+        incoming.copy(
+            id = previous.id,
+            addedAt = previous.addedAt.takeIf { it > 0L } ?: syncTime,
+            isFavorite = previous.isFavorite,
+            lastWatchedEpisodeId = previous.lastWatchedEpisodeId,
+            episodesRefreshedAt = previous.episodesRefreshedAt,
+            posterUrl = incoming.posterUrl.takeIf(::isUsableArtworkUrl)
+                ?: previous.posterUrl,
+            backdropUrl = incoming.backdropUrl.takeIf(::isUsableArtworkUrl)
+                ?: previous.backdropUrl,
+            genre = incoming.genre.ifBlank { previous.genre },
+            plot = incoming.plot.ifBlank { previous.plot },
+            cast = incoming.cast.ifBlank { previous.cast },
+            director = incoming.director.ifBlank { previous.director },
+            releaseDate = incoming.releaseDate.ifBlank { previous.releaseDate },
+            year = incoming.year.takeIf { it > 0 } ?: previous.year,
+            rating = incoming.rating.takeIf { it > 0.0 } ?: previous.rating,
+            imdbId = incoming.imdbId.ifBlank { previous.imdbId },
+            tmdbId = incoming.tmdbId.takeIf { it > 0 } ?: previous.tmdbId,
+            seasonCount = incoming.seasonCount.takeIf { it > 0 } ?: previous.seasonCount,
+            episodeCount = incoming.episodeCount.takeIf { it > 0 } ?: previous.episodeCount
+        )
+    }
+
+internal fun EpisodeEntity.withPreservedState(previous: EpisodeEntity?): EpisodeEntity =
+    if (previous == null) this else copy(
+        id = previous.id,
+        isFavorite = previous.isFavorite,
+        lastPosition = previous.lastPosition,
+        lastWatched = previous.lastWatched,
+        totalDuration = previous.totalDuration
+    )
+
 /** Carry the previous id + favorite/online/last-watched state onto refreshed channels. */
 internal fun List<ChannelEntity>.withPreservedChannelState(
     existing: Map<String, ChannelEntity>,
@@ -171,14 +296,7 @@ internal fun List<ChannelEntity>.withPreservedChannelState(
     val merged = map { incoming ->
         val previous = existing[incoming.stableContentKey()]
             ?.takeIf { it.id > 0L && claimedIds.add(it.id) }
-            ?: return@map incoming
-        incoming.copy(
-            id = previous.id,
-            logoUrl = incoming.logoUrl.takeIf(::isUsableArtworkUrl) ?: previous.logoUrl,
-            isFavorite = previous.isFavorite,
-            lastWatched = previous.lastWatched,
-            isOnline = previous.isOnline
-        )
+        incoming.withPreservedState(previous)
     }
     return if (inheritArtwork) merged.withInheritedChannelArtwork(existing.values) else merged
 }
@@ -193,35 +311,7 @@ internal fun List<MovieEntity>.withPreservedMovieState(
     val merged = map { incoming ->
         val previous = existing[incoming.stableContentKey()]
             ?.takeIf { it.id > 0L && claimedIds.add(it.id) }
-        if (previous == null) {
-            incoming.copy(addedAt = incoming.addedAt.takeIf { it > 0L } ?: syncTime)
-        } else {
-            incoming.copy(
-                id = previous.id,
-                addedAt = previous.addedAt.takeIf { it > 0L } ?: syncTime,
-                isFavorite = previous.isFavorite,
-                lastPosition = previous.lastPosition,
-                lastWatched = previous.lastWatched,
-                totalDuration = previous.totalDuration,
-                // Catalog snapshots are intentionally lightweight. Keep metadata that was
-                // fetched from the provider detail endpoint or TMDB instead of erasing it on
-                // every foreground refresh.
-                posterUrl = incoming.posterUrl.takeIf(::isUsableArtworkUrl)
-                    ?: previous.posterUrl,
-                backdropUrl = incoming.backdropUrl.takeIf(::isUsableArtworkUrl)
-                    ?: previous.backdropUrl,
-                genre = incoming.genre.ifBlank { previous.genre },
-                plot = incoming.plot.ifBlank { previous.plot },
-                cast = incoming.cast.ifBlank { previous.cast },
-                director = incoming.director.ifBlank { previous.director },
-                releaseDate = incoming.releaseDate.ifBlank { previous.releaseDate },
-                year = incoming.year.takeIf { it > 0 } ?: previous.year,
-                duration = incoming.duration.takeIf { it > 0 } ?: previous.duration,
-                rating = incoming.rating.takeIf { it > 0.0 } ?: previous.rating,
-                imdbId = incoming.imdbId.ifBlank { previous.imdbId },
-                tmdbId = incoming.tmdbId.takeIf { it > 0 } ?: previous.tmdbId
-            )
-        }
+        incoming.withPreservedState(previous, syncTime)
     }
     return if (inheritArtwork) merged.withInheritedMovieArtwork(existing.values) else merged
 }
@@ -236,32 +326,7 @@ internal fun List<SeriesEntity>.withPreservedSeriesState(
     val merged = map { incoming ->
         val previous = existing[incoming.stableContentKey()]
             ?.takeIf { it.id > 0L && claimedIds.add(it.id) }
-        if (previous == null) {
-            incoming.copy(addedAt = incoming.addedAt.takeIf { it > 0L } ?: syncTime)
-        } else {
-            incoming.copy(
-                id = previous.id,
-                addedAt = previous.addedAt.takeIf { it > 0L } ?: syncTime,
-                isFavorite = previous.isFavorite,
-                lastWatchedEpisodeId = previous.lastWatchedEpisodeId,
-                episodesRefreshedAt = previous.episodesRefreshedAt,
-                posterUrl = incoming.posterUrl.takeIf(::isUsableArtworkUrl)
-                    ?: previous.posterUrl,
-                backdropUrl = incoming.backdropUrl.takeIf(::isUsableArtworkUrl)
-                    ?: previous.backdropUrl,
-                genre = incoming.genre.ifBlank { previous.genre },
-                plot = incoming.plot.ifBlank { previous.plot },
-                cast = incoming.cast.ifBlank { previous.cast },
-                director = incoming.director.ifBlank { previous.director },
-                releaseDate = incoming.releaseDate.ifBlank { previous.releaseDate },
-                year = incoming.year.takeIf { it > 0 } ?: previous.year,
-                rating = incoming.rating.takeIf { it > 0.0 } ?: previous.rating,
-                imdbId = incoming.imdbId.ifBlank { previous.imdbId },
-                tmdbId = incoming.tmdbId.takeIf { it > 0 } ?: previous.tmdbId,
-                seasonCount = incoming.seasonCount.takeIf { it > 0 } ?: previous.seasonCount,
-                episodeCount = incoming.episodeCount.takeIf { it > 0 } ?: previous.episodeCount
-            )
-        }
+        incoming.withPreservedState(previous, syncTime)
     }
     return if (inheritArtwork) merged.withInheritedSeriesArtwork(existing.values) else merged
 }
@@ -274,13 +339,6 @@ internal fun List<EpisodeEntity>.withPreservedEpisodeState(
     return map { incoming ->
         val previous = existing[incoming.stableContentKey()]
             ?.takeIf { it.id > 0L && claimedIds.add(it.id) }
-            ?: return@map incoming
-        incoming.copy(
-            id = previous.id,
-            isFavorite = previous.isFavorite,
-            lastPosition = previous.lastPosition,
-            lastWatched = previous.lastWatched,
-            totalDuration = previous.totalDuration
-        )
+        incoming.withPreservedState(previous)
     }
 }

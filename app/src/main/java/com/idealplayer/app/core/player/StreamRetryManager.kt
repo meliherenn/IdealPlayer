@@ -77,7 +77,6 @@ class StreamRetryManager internal constructor(
 
     private val scope = CoroutineScope(dispatcher + SupervisorJob())
     private var retryJob: Job? = null
-    private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
 
     private val connectivityManager: ConnectivityManager? by lazy {
         context?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -169,7 +168,7 @@ class StreamRetryManager internal constructor(
                         userMessage = resolveString(R.string.retry_waiting_for_network),
                         nextRetryInSeconds = 0
                     )
-                    waitForNetworkProvider?.invoke() ?: waitForNetwork()
+                    withTimeoutOrNull(NETWORK_WAIT_PER_ATTEMPT_MS) { awaitNetwork() }
                     if (!isActive) return@launch
                 }
 
@@ -179,7 +178,6 @@ class StreamRetryManager internal constructor(
 
                 if (succeeded) {
                     _state.value = RetryState()
-                    unregisterConnectivityCallback()
                     Timber.d("StreamRetryManager: attempt $attempt/$maxAttempts confirmed playback")
                     return@launch
                 }
@@ -204,18 +202,17 @@ class StreamRetryManager internal constructor(
         retryJob?.cancel()
         retryJob = null
         _state.value = RetryState()
-        unregisterConnectivityCallback()
     }
 
     /**
      * Mark retry as successful (e.g. playback resumed).
      */
     fun onPlaybackSuccess() {
-        if (_state.value.isRetrying) {
+        // An exhausted cycle leaves its message behind; playing again clears that as well.
+        if (_state.value != RetryState()) {
             retryJob?.cancel()
             retryJob = null
             _state.value = RetryState()
-            unregisterConnectivityCallback()
             Timber.d("StreamRetryManager: playback success, retry cancelled")
         }
     }
@@ -229,7 +226,8 @@ class StreamRetryManager internal constructor(
     /**
      * Suspend until network connectivity is available.
      */
-    private suspend fun waitForNetwork() {
+    suspend fun awaitNetwork() {
+        waitForNetworkProvider?.let { return it() }
         if (isNetworkAvailable) return
         val cm = connectivityManager ?: return
 
@@ -245,34 +243,22 @@ class StreamRetryManager internal constructor(
                 completable.complete(Unit)
             }
         }
-        connectivityCallback = callback
 
+        cm.registerNetworkCallback(request, callback)
         try {
-            cm.registerNetworkCallback(request, callback)
-            withTimeoutOrNull(60_000L) { completable.await() }
+            completable.await()
         } finally {
-            unregisterConnectivityCallback()
-        }
-    }
-
-    private fun unregisterConnectivityCallback() {
-        val cm = connectivityManager ?: run {
-            connectivityCallback = null
-            return
-        }
-        connectivityCallback?.let {
-            try { cm.unregisterNetworkCallback(it) } catch (_: Exception) {}
-            connectivityCallback = null
+            runCatching { cm.unregisterNetworkCallback(callback) }
         }
     }
 
     fun release() {
         scope.cancel()
-        unregisterConnectivityCallback()
     }
 }
 
 internal const val RETRY_MAX_ATTEMPTS = 3
+private const val NETWORK_WAIT_PER_ATTEMPT_MS = 60_000L
 internal const val CONNECTION_LIMIT_MIN_RETRY_DELAY_MS = 5_000L
 
 internal fun computeRetryDelayMs(

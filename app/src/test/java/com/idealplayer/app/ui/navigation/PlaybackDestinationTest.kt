@@ -32,4 +32,13 @@ class PlaybackDestinationTest {
         assertThat(route).doesNotContain("group")
         assertThat(route).doesNotContain("password")
     }
+
+    @Test
+    fun `group names survive the route whatever they contain`() {
+        val group = "Haber & Spor %50 / TR+"
+        val route = Routes.player(PlaybackDestination(41, ContentType.LIVE, group = group))
+        assertThat(java.net.URLDecoder.decode(route.substringAfter("&group="), "UTF-8")).isEqualTo(group)
+        assertThat(route.substringAfter("&group=")).doesNotContain("&")
+        assertThat(Routes.player(41, "LIVE")).doesNotContain("group")
+    }
 }

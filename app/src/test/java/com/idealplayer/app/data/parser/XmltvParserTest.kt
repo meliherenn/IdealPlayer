@@ -375,6 +375,41 @@ class XmltvParserTest {
         }
     }
 
+    @Test
+    fun `an oversized guide keeps the days around now for every channel`() = runTest {
+        val now = parseXmltvTimeToEpochMillis("20260419120000 +0000")
+        val hour = 3_600_000L
+        val format = java.time.format.DateTimeFormatter.ofPattern("yyyyMMddHHmmss Z").withZone(java.time.ZoneOffset.UTC)
+        fun stamp(time: Long) = format.format(java.time.Instant.ofEpochMilli(time))
+        // Two channels, one programme an hour, a week back and two weeks ahead: 1008 programmes.
+        val xml = buildString {
+            append("<tv>")
+            for (channel in listOf("ch1", "ch2")) for (offset in -168 until 336) {
+                val start = now + offset * hour
+                append("""<programme start="${stamp(start)}" stop="${stamp(start + hour)}" channel="$channel"><title>$offset</title></programme>""")
+            }
+            append("</tv>")
+        }
+        val kept = mutableListOf<com.idealplayer.app.core.database.EpgProgramEntity>()
+        parser.parseDocumentStreaming(
+            inputStream = xmlStream(xml),
+            limits = XmltvParserLimits(maxPrograms = 200),
+            timeWindow = XmltvTimeWindow.around(now),
+            batchSize = 7,
+            onWindowNarrowed = { window ->
+                kept.removeAll { !window.overlaps(it.startTime, it.endTime) }
+                kept.size
+            }
+        ) { kept += it }
+
+        assertThat(kept.size).isAtMost(200)
+        for (channel in listOf("ch1", "ch2")) {
+            val hours = kept.filter { it.channelId == channel }.map { it.title.toInt() }
+            assertThat(hours).containsAtLeastElementsIn(-24..23)
+            assertThat(hours).containsNoDuplicates()
+        }
+    }
+
     // ─── Missing stop timestamp inference (VP-03) ────────────────────────────
 
     @Test

@@ -734,6 +734,7 @@ fun MobileScaffoldLayout(
     selectedRoute: String,
     onNavigate: (String) -> Unit,
     modifier: Modifier = Modifier,
+    showNavigation: Boolean = true,
     content: @Composable (PaddingValues) -> Unit
 ) {
     val isTablet = LocalConfiguration.current.smallestScreenWidthDp >= 600
@@ -742,13 +743,16 @@ fun MobileScaffoldLayout(
         Row(
             modifier = modifier
                 .fillMaxSize()
-                .safeDrawingPadding()
+                // Without the rail the screen (player, detail, setup) handles the insets itself.
+                .then(if (showNavigation) Modifier.safeDrawingPadding() else Modifier)
                 .background(IdealPlayerColors.Background)
         ) {
-            TabletNavigationRail(
-                selectedRoute = selectedRoute,
-                onNavigate = onNavigate
-            )
+            if (showNavigation) {
+                TabletNavigationRail(
+                    selectedRoute = selectedRoute,
+                    onNavigate = onNavigate
+                )
+            }
             Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                 content(PaddingValues())
             }
@@ -758,15 +762,35 @@ fun MobileScaffoldLayout(
             modifier = modifier.fillMaxSize(),
             containerColor = IdealPlayerColors.Background,
             bottomBar = {
-                MobileBottomNavigation(
-                    selectedRoute = selectedRoute,
-                    onNavigate = onNavigate
-                )
+                if (showNavigation) {
+                    MobileBottomNavigation(
+                        selectedRoute = selectedRoute,
+                        onNavigate = onNavigate
+                    )
+                }
             }
         ) { paddingValues ->
-            content(paddingValues)
+            content(if (showNavigation) paddingValues else PaddingValues())
         }
     }
+}
+
+private const val MAX_NAVIGATION_LABEL_SCALE = 1.3f
+
+/**
+ * Five destinations share the width of a phone. Beyond this size a label breaks inside the word
+ * ("Favorit / es"), which is harder to read than the smaller whole word next to its icon.
+ */
+@Composable
+private fun NavigationLabelScale(content: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    CompositionLocalProvider(
+        LocalDensity provides androidx.compose.ui.unit.Density(
+            density.density,
+            density.fontScale.coerceAtMost(MAX_NAVIGATION_LABEL_SCALE)
+        ),
+        content = content
+    )
 }
 
 @Composable
@@ -774,7 +798,8 @@ private fun MobileBottomNavigation(
     selectedRoute: String,
     onNavigate: (String) -> Unit
 ) {
-    val barHeight = maxOf(76.dp, (34 + 32 * LocalDensity.current.fontScale).dp)
+    val labelScale = LocalDensity.current.fontScale.coerceAtMost(MAX_NAVIGATION_LABEL_SCALE)
+    val barHeight = maxOf(76.dp, (34 + 32 * labelScale).dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -833,13 +858,15 @@ private fun MobileBottomNavigation(
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = item.label,
-                    color = labelColor,
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                NavigationLabelScale {
+                    Text(
+                        text = item.label,
+                        color = labelColor,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -985,13 +1012,15 @@ private fun TabletNavigationItem(
             tint = iconColor,
             modifier = Modifier.size(22.dp)
         )
-        Text(
-            text = item.label,
-            color = labelColor,
-            style = MaterialTheme.typography.labelSmall,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        NavigationLabelScale {
+            Text(
+                text = item.label,
+                color = labelColor,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

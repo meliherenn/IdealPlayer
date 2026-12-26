@@ -1,5 +1,6 @@
 package com.idealplayer.app.data.repository
 
+import com.idealplayer.app.core.common.retryOnStorageError
 import android.content.Context
 import com.idealplayer.app.BuildConfig
 import com.idealplayer.app.core.common.CompositionMetrics
@@ -14,6 +15,7 @@ import com.idealplayer.app.core.database.EpgProgramEntity
 import com.idealplayer.app.core.database.IdealPlayerDatabase
 import com.idealplayer.app.core.database.PlaylistDao
 import com.idealplayer.app.core.database.EpgSyncStateEntity
+import com.idealplayer.app.core.database.toCatalogModel
 import com.idealplayer.app.core.database.toModel
 import com.idealplayer.app.core.model.EpgSyncResult
 import com.idealplayer.app.core.model.EpgSyncFailure
@@ -24,7 +26,7 @@ import com.idealplayer.app.data.parser.XmltvDocumentException
 import com.idealplayer.app.data.parser.XmltvParseLimitExceededException
 import com.idealplayer.app.data.parser.XmltvParser
 import com.idealplayer.app.data.parser.XmltvTimeWindow
-import com.idealplayer.app.data.parser.MAX_XMLTV_COMPRESSED_BYTES
+import com.idealplayer.app.data.parser.MAX_XMLTV_EXPANDED_BYTES
 import com.idealplayer.app.data.parser.asXmltvInputStream
 import com.idealplayer.app.data.parser.buildEpgChannelIdMap
 import com.idealplayer.app.data.parser.epgLookupKeys
@@ -43,6 +45,10 @@ import okhttp3.Request
 import timber.log.Timber
 import javax.inject.Inject
 import javax.inject.Singleton
+
+private class EpgHttpException(code: Int) : IOException("EPG transport failed: HTTP $code") {
+    val isTransient = code >= 500 || code == 408 || code == 425 || code == 429
+}
 
 @Singleton
 class EpgRepository @Inject constructor(
@@ -67,6 +73,7 @@ class EpgRepository @Inject constructor(
     fun getProgramsForChannel(playlistId: Long, channelId: String): Flow<List<EpgProgram>> =
         epgDao.getPrograms(playlistId, channelId, System.currentTimeMillis())
             .map { list -> list.map { it.toUiModel() } }
+            .retryOnStorageError()
 
     /**
      * Returns the currently-airing program for [channelId], or null.
@@ -124,6 +131,7 @@ class EpgRepository @Inject constructor(
 
     fun observeSyncState(playlistId: Long): Flow<EpgSyncStateEntity?> =
         epgDao.observeSyncState(playlistId)
+            .retryOnStorageError()
 
     suspend fun fetchAndSave(
         url: String,
@@ -141,17 +149,18 @@ class EpgRepository @Inject constructor(
             val request = Request.Builder().url(url).header("User-Agent", "IdealPlayer/Android").build()
             EpgStagingStore(context).use { staging ->
                 val parseResult = okHttpClient.newCall(request).awaitResponse().use { response ->
-                    if (!response.isSuccessful) throw IOException("EPG transport failed")
+                    if (!response.isSuccessful) throw EpgHttpException(response.code)
                     val body = response.body ?: throw IOException("EPG body missing")
-                    if (body.contentLength() > MAX_XMLTV_COMPRESSED_BYTES) {
-                        throw InputSizeLimitExceededException(MAX_XMLTV_COMPRESSED_BYTES)
+                    if (body.contentLength() > MAX_XMLTV_EXPANDED_BYTES) {
+                        throw InputSizeLimitExceededException(MAX_XMLTV_EXPANDED_BYTES)
                     }
                     val syncWindow = XmltvTimeWindow.around(System.currentTimeMillis())
                     xmltvParser.parseDocumentStreaming(
-                        inputStream = body.byteStream().asXmltvInputStream(url, body.contentType()?.toString()),
+                        inputStream = body.byteStream().asXmltvInputStream(),
                         channelIdMap = channelIdMap,
                         timeWindow = syncWindow,
-                        batchSize = 250
+                        batchSize = 250,
+                        onWindowNarrowed = staging::retain
                     ) { batch ->
                         currentCoroutineContext().ensureActive()
                         staging.append(batch)
@@ -182,7 +191,10 @@ class EpgRepository @Inject constructor(
             }
             recordFailure(owner, reason)
             Timber.w("EPG sync failed: %s", reason.name)
-            EpgSyncResult.Failure(reason)
+            EpgSyncResult.Failure(
+                reason = reason,
+                isTransient = reason == EpgSyncFailure.TRANSPORT && (error as? EpgHttpException)?.isTransient != false
+            )
         }
     }
 
@@ -273,6 +285,20 @@ class EpgRepository @Inject constructor(
                 afterId = page.last().id
             }
             changed
+        }
+    }
+
+    /** Maps every XMLTV id, name and alias of the playlist's channels, a page at a time. */
+    suspend fun loadChannelIdMap(playlistId: Long): Map<String, String> {
+        val channelIdMap = linkedMapOf<String, String>()
+        var afterId = 0L
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val page = channelDao.getRefreshPage(playlistId, afterId, 500)
+            if (page.isEmpty()) return channelIdMap
+            buildChannelIdMap(page.map { it.toCatalogModel() })
+                .forEach { (key, value) -> channelIdMap.putIfAbsent(key, value) }
+            afterId = page.last().id
         }
     }
 

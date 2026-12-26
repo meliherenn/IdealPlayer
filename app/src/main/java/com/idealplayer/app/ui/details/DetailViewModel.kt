@@ -30,7 +30,9 @@ class DetailViewModel @Inject constructor(
             contentRepository.observeContentAccess(id, contentType).collectLatest { allowed ->
                 kotlinx.coroutines.coroutineScope {
                     activeContentScope = this
-                    _state.value = DetailState(isLoading = allowed)
+                    // Coming back from the player loads the same title again. Keep it on screen
+                    // meanwhile, or the page jumps to the top behind a spinner.
+                    if (!allowed || !isShowing(id, contentType)) _state.value = DetailState(isLoading = allowed)
                     when (if (allowed) type else "") {
                         "MOVIE" -> loadMovie(id)
                         "SERIES" -> loadSeries(id)
@@ -41,6 +43,12 @@ class DetailViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    private fun isShowing(id: Long, type: ContentType): Boolean = when (type) {
+        ContentType.MOVIE -> _state.value.movie?.id == id
+        ContentType.SERIES -> _state.value.series?.id == id
+        ContentType.LIVE -> false
     }
 
     private suspend fun loadMovie(id: Long) {
@@ -66,7 +74,7 @@ class DetailViewModel @Inject constructor(
             enrichMovieMetadata(movie)
         }
         if (!hasUsableMovieArtwork(hydratedMovie)) {
-            repairMovieArtwork(movie.id)
+            repairMovieArtwork(movie.id, artworkFailed = false)
         }
     }
 
@@ -82,7 +90,11 @@ class DetailViewModel @Inject constructor(
         val allEpisodes = contentRepository.getAllEpisodes(series.id)
         val resumeEpisode = contentRepository.getSeriesResumeEpisode(series.id)
         val seasons = allEpisodes.map { it.seasonNumber }.distinct().sorted()
-        val selectedSeason = resumeEpisode?.seasonNumber ?: seasons.firstOrNull() ?: 1
+        // On a reload keep the season being browsed, unless playback has moved on to another episode.
+        val browsedSeason = _state.value
+            .takeIf { it.series?.id == id && it.resumeEpisode?.id == resumeEpisode?.id }
+            ?.selectedSeason?.takeIf(seasons::contains)
+        val selectedSeason = browsedSeason ?: resumeEpisode?.seasonNumber ?: seasons.firstOrNull() ?: 1
         val seasonEpisodes = allEpisodes.filter { it.seasonNumber == selectedSeason }
 
         _state.value = DetailState(
@@ -159,10 +171,12 @@ class DetailViewModel @Inject constructor(
         }
     }
 
-    fun repairMovieArtwork(movieId: Long) {
+    fun repairMovieArtwork(movieId: Long) = repairMovieArtwork(movieId, artworkFailed = true)
+
+    private fun repairMovieArtwork(movieId: Long, artworkFailed: Boolean) {
         activeContentScope?.launch {
             _state.update { it.copy(isEnrichingMetadata = true) }
-            val repaired = contentRepository.repairMovieArtwork(movieId)
+            val repaired = contentRepository.repairMovieArtwork(movieId, artworkFailed)
             val updatedMovie = contentRepository.getMovie(movieId)
             if (updatedMovie == null) {
                 _state.update { it.copy(isEnrichingMetadata = false) }

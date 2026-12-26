@@ -12,6 +12,7 @@ import com.idealplayer.app.core.datastore.SettingsDataStore
 import com.idealplayer.app.core.model.Channel
 import com.idealplayer.app.core.model.ContentType
 import com.idealplayer.app.core.model.Episode
+import com.idealplayer.app.core.model.VirtualLiveGroups
 import com.idealplayer.app.core.player.AspectRatioMode
 import com.idealplayer.app.core.player.LiveStreamFormat
 import com.idealplayer.app.core.player.PlaybackVisibility
@@ -52,10 +53,13 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -118,6 +122,12 @@ private data class AutoPlayNextSnapshot(
     val duration: Long
 )
 
+/** Why a live start failed, captured before the engine is stopped and its error is gone. */
+private data class LiveStartFailure(val message: String?, val failure: PlaybackFailure?)
+
+/** The channel list a zap moves through, together with the group it belongs to. */
+private data class LiveNavigation(val channels: List<Channel>, val group: String)
+
 private data class LiveBufferingWatchSnapshot(
     val requestId: Long,
     val isBuffering: Boolean,
@@ -153,6 +163,9 @@ class PlayerViewModel @Inject constructor(
     val session: StateFlow<PlayerSessionState> = _session.asStateFlow()
     private val _liveChannelSwitch = MutableStateFlow(LiveChannelSwitchState())
     val liveChannelSwitch: StateFlow<LiveChannelSwitchState> = _liveChannelSwitch.asStateFlow()
+    private val _failedSwitchNotice = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    /** Title of a channel that could not be opened while the previous one kept playing. */
+    val failedSwitchNotice: SharedFlow<String> = _failedSwitchNotice.asSharedFlow()
     private val _playerReady = MutableStateFlow(false)
     val playerReady: StateFlow<Boolean> = _playerReady.asStateFlow()
     private val _currentEpgProgram = MutableStateFlow<com.idealplayer.app.data.parser.EpgProgram?>(null)
@@ -189,6 +202,8 @@ class PlayerViewModel @Inject constructor(
     private var contentPlaybackJob: Job? = null
     private var httpRetryJob: Job? = null
     private var liveReconnectJob: Job? = null
+    private var lateLiveRecoveryJob: Job? = null
+    private var lastLiveStartFailure: LiveStartFailure? = null
     private var destinationResolutionJob: Job? = null
     private var destinationResolutionSequence = 0L
     private val playbackOperationMutex = Mutex()
@@ -196,6 +211,8 @@ class PlayerViewModel @Inject constructor(
     private val channelRecall = LiveChannelRecall()
     private var liveNavigationAnchorChannelId: Long? = null
     private var liveNavigationChannels: List<Channel> = emptyList()
+    private var liveNavigationGroup = ""
+    private var channelBrowserGroup = ""
     private var liveEpgAutoDiscoveryPlaylistId: Long? = null
     private var autoPlayNextTriggeredContentId: Long? = null
     private var playerReleaseRequested = false
@@ -226,6 +243,15 @@ class PlayerViewModel @Inject constructor(
         internal const val LIVE_HISTORY_DWELL_MS = 15_000L
         private const val AUTO_PLAY_NEXT_MIN_DURATION_MS = 30_000L
         private const val AUTO_PLAY_NEXT_END_TOLERANCE_MS = 2_500L
+        internal val LATE_LIVE_RECOVERY_DELAYS_MS = listOf(30_000L, 60_000L, 120_000L, 240_000L, 480_000L)
+        private const val NETWORK_SETTLE_MS = 2_000L
+        private val REJECTED_FAILURES = setOf(PlaybackFailure.Authorization, PlaybackFailure.NotFound)
+        private val VAGUE_FAILURES = setOf(null, PlaybackFailure.NotFound, PlaybackFailure.Unknown)
+        private val TRANSIENT_FAILURES = setOf(
+            PlaybackFailure.Network,
+            PlaybackFailure.Timeout,
+            PlaybackFailure.ServerError
+        )
     }
 
     init {
@@ -340,6 +366,8 @@ class PlayerViewModel @Inject constructor(
                             LiveEndedAction.SILENT_RECONNECT -> scheduleSilentLiveReconnect(reason = "ended")
                             LiveEndedAction.ESCALATE_TO_RETRY -> {
                                 Timber.w("LivePlayback ENDED silent reconnect budget exhausted; escalating to retry manager")
+                                // Release the provider connection too; reporting alone leaves it open.
+                                playerManager.stop(playbackOwner)
                                 playerManager.reportPlaybackFailure(PlaybackFailure.Network, playbackOwner)
                                 publishLivePlaybackFailure(
                                     channelId = currentContentId,
@@ -351,6 +379,8 @@ class PlayerViewModel @Inject constructor(
                             }
                             LiveEndedAction.REPORT_ERROR_ONLY -> {
                                 Timber.w("LivePlayback ENDED with auto-reconnect disabled; reporting failure")
+                                // Release the provider connection too; reporting alone leaves it open.
+                                playerManager.stop(playbackOwner)
                                 playerManager.reportPlaybackFailure(PlaybackFailure.Network, playbackOwner)
                                 publishLivePlaybackFailure(
                                     channelId = currentContentId,
@@ -377,9 +407,21 @@ class PlayerViewModel @Inject constructor(
                             errorMessage?.contains("503") == true ||
                             errorMessage?.contains("HTTP_STATUS") == true ||
                             errorMessage?.contains("BAD_HTTP") == true
-                        val isNonRetryablePlaybackError = isNonRetryablePlaybackError(errorMessage, failure)
-                        
-                        if (isHttpError && httpRetryCount < maxHttpRetries) {
+                        val isLivePlayback = currentContentType == ContentType.LIVE.name && currentCatchup == null
+                        // A live stream that was playing may answer 403/404 for a moment while the
+                        // provider restarts it; a first open or a film that does so is simply gone.
+                        val isNonRetryablePlaybackError = isNonRetryablePlaybackError(
+                            errorMessage,
+                            failure,
+                            rejectionMayPass = isLivePlayback && hasConfirmedCurrentContent
+                        )
+                        // A dropped connection in the middle of a film resumes at the same position.
+                        val isInterruptedVod = !isLivePlayback && hasConfirmedCurrentContent &&
+                            failure in TRANSIENT_FAILURES
+
+                        if ((isHttpError || isInterruptedVod) && !isNonRetryablePlaybackError &&
+                            httpRetryCount < maxHttpRetries
+                        ) {
                             httpRetryCount++
                             val failedContentId = currentContentId
                             val failedUrl = currentUrl
@@ -410,19 +452,9 @@ class PlayerViewModel @Inject constructor(
                             handlePlaybackError(errorMessage)
 
                             val autoRetry = settings.value.liveReconnectOnFailure
-                            if (autoRetry &&
-                                currentContentType == ContentType.LIVE.name && currentCatchup == null &&
-                                !isNonRetryablePlaybackError
-                            ) {
-                                retryManager.startRetry(
-                                    errorMessage = errorMessage,
-                                    failure = failure,
-                                    onRetry = ::performAutomaticLiveRetryAttempt,
-                                    onExhausted = { Timber.w("Auto-retry exhausted") }
-                                )
-                            } else if (isNonRetryablePlaybackError &&
-                                currentContentType == ContentType.LIVE.name && currentCatchup == null
-                            ) {
+                            if (autoRetry && isLivePlayback && !isNonRetryablePlaybackError) {
+                                startAutomaticLiveRetry(errorMessage, failure)
+                            } else if (isNonRetryablePlaybackError && isLivePlayback) {
                                 _liveChannelSwitch.value = LiveChannelSwitchState(
                                     targetTitle = currentTitle,
                                     errorMessage = errorMessage ?: buildPlaybackFailureMessage(
@@ -439,7 +471,9 @@ class PlayerViewModel @Inject constructor(
                         httpRetryJob = null
                         liveReconnectJob?.cancel()
                         liveReconnectJob = null
+                        cancelLateLiveRecovery()
                         retryManager.onPlaybackSuccess()
+                        dismissErrorBehindPlayback()
                     }
                 }
         }
@@ -542,8 +576,13 @@ class PlayerViewModel @Inject constructor(
         // currently active engine plus retryManager when enabled.
     }
 
-    private fun isNonRetryablePlaybackError(errorMessage: String?, failure: PlaybackFailure? = null): Boolean {
+    private fun isNonRetryablePlaybackError(
+        errorMessage: String?,
+        failure: PlaybackFailure? = null,
+        rejectionMayPass: Boolean = false
+    ): Boolean {
         if (failure?.isPermanentForDevice == true) return true
+        if (failure in REJECTED_FAILURES && !rejectionMayPass) return true
         val normalized = errorMessage?.lowercase(java.util.Locale.ROOT) ?: return false
         return normalized.contains("not supported on this device") ||
             normalized.contains("no_exceeds_capabilities") ||
@@ -676,13 +715,14 @@ class PlayerViewModel @Inject constructor(
             val normalizedGroup = group?.takeIf { it.isNotBlank() }
             val channels = when (normalizedGroup) {
                 null -> contentRepository.getChannels(playlist.id).firstOrNull().orEmpty()
-                com.idealplayer.app.core.model.VirtualLiveGroups.FAVORITES ->
+                VirtualLiveGroups.FAVORITES ->
                     contentRepository.getFavoriteChannels(playlist.id).firstOrNull().orEmpty()
-                com.idealplayer.app.core.model.VirtualLiveGroups.RECENT ->
+                VirtualLiveGroups.RECENT ->
                     contentRepository.getRecentlyWatchedChannels(playlist.id).firstOrNull().orEmpty()
                 else -> contentRepository.getChannelsByGroup(playlist.id, normalizedGroup).firstOrNull().orEmpty()
             }
 
+            channelBrowserGroup = normalizedGroup.orEmpty()
             _channelBrowserChannels.value = channels
             withContext(Dispatchers.Main.immediate) { loadEpgForChannels(channels) }
         }
@@ -700,7 +740,7 @@ class PlayerViewModel @Inject constructor(
         val providerGroups = contentRepository.getChannelGroups(playlistId).firstOrNull().orEmpty()
         val favoriteCount = contentRepository.getFavoriteChannels(playlistId).firstOrNull().orEmpty().size
         val recentCount = contentRepository.getRecentlyWatchedChannels(playlistId).firstOrNull().orEmpty().size
-        return com.idealplayer.app.core.model.VirtualLiveGroups.prependVirtualGroups(
+        return VirtualLiveGroups.prependVirtualGroups(
             providerGroups = providerGroups,
             favoriteCount = favoriteCount,
             recentCount = recentCount
@@ -754,7 +794,7 @@ class PlayerViewModel @Inject constructor(
                     startPos = startPos,
                     contentId = contentId,
                     contentType = contentType,
-                    groupContext = resolved.groupContext,
+                    groupContext = groupContext.ifBlank { resolved.groupContext },
                     catchupStart = catchupStart, catchupEnd = catchupEnd
                 )
             }
@@ -797,6 +837,7 @@ class PlayerViewModel @Inject constructor(
         httpRetryJob = null
         liveReconnectJob?.cancel()
         liveReconnectJob = null
+        cancelLateLiveRecovery()
         liveReconnectBudget.reset()
 
         val initializeAndPlay: suspend () -> Unit = initializeAndPlay@{
@@ -867,8 +908,8 @@ class PlayerViewModel @Inject constructor(
                 publishLivePlaybackFailure(
                     channelId = contentId,
                     title = title,
-                    errorMessage = state.value.errorMessage,
-                    failure = state.value.failure,
+                    errorMessage = lastLiveStartFailure?.message ?: state.value.errorMessage,
+                    failure = lastLiveStartFailure?.failure ?: state.value.failure,
                     allowAutoRetry = playbackSettings.liveReconnectOnFailure
                 )
             }
@@ -925,8 +966,20 @@ class PlayerViewModel @Inject constructor(
         if (!playbackAllowed || exitRequested) return
         if (state.value.playbackState in listOf(PlaybackState.IDLE, PlaybackState.STOPPED)) {
             retryCurrent()
+        } else if (state.value.playbackState == PlaybackState.ENDED && currentPlaybackProfile() == PlaybackProfile.VOD) {
+            replayFromStart()
         } else viewModelScope.launch {
             if (checkContentAccess()) playerManager.resume(playbackOwner)
+        }
+    }
+
+    /** Neither engine restarts an ended film on a plain play command. */
+    private fun replayFromStart() {
+        contentPlaybackJob?.cancel()
+        contentPlaybackJob = viewModelScope.launch {
+            playbackOperationMutex.withLock {
+                playAuthorized(url = currentUrl, startPosition = 0L, profile = PlaybackProfile.VOD)
+            }
         }
     }
 
@@ -1009,8 +1062,9 @@ class PlayerViewModel @Inject constructor(
             ?: currentStartPosition
     )
 
-    fun retryCurrent(manual: Boolean = false) {
+    fun retryCurrent(manual: Boolean = false, autoRetryOnFailure: Boolean = false) {
         if (manual) {
+            cancelLateLiveRecovery()
             retryManager.cancel()
             httpRetryJob?.cancel()
             httpRetryJob = null
@@ -1032,7 +1086,7 @@ class PlayerViewModel @Inject constructor(
         }
 
         if (currentContentType == ContentType.LIVE.name && currentCatchup == null) {
-            retryCurrentLive(allowAutoRetryOnFailure = false)
+            retryCurrentLive(allowAutoRetryOnFailure = autoRetryOnFailure)
         } else {
             contentPlaybackJob?.cancel()
             val position = retryPosition()
@@ -1055,7 +1109,7 @@ class PlayerViewModel @Inject constructor(
         if (!currentContentType.equals(ContentType.LIVE.name, ignoreCase = true) || currentCatchup != null) {
             return false
         }
-        val failedChannel = _liveChannelSwitch.value.targetChannelId?.let { failedTargetId ->
+        val failedChannel = _liveChannelSwitch.value.targetChannelId?.takeIf { it != currentContentId }?.let { failedTargetId ->
             liveNavigationChannels.firstOrNull { it.id == failedTargetId }
                 ?: session.value.availableChannels.firstOrNull { it.id == failedTargetId }
         }
@@ -1063,7 +1117,7 @@ class PlayerViewModel @Inject constructor(
         launchLatestLivePlayback {
             try {
                 if (failedChannel != null) {
-                    switchLiveChannel(failedChannel)
+                    switchLiveChannel(failedChannel, liveNavigationFor(failedChannel, fromBrowser = false).group)
                     result.complete(_liveChannelSwitch.value.errorMessage.isNullOrBlank())
                 } else {
                     clearLiveChannelSwitchError()
@@ -1080,8 +1134,8 @@ class PlayerViewModel @Inject constructor(
                         publishLivePlaybackFailure(
                             channelId = currentContentId,
                             title = currentTitle,
-                            errorMessage = state.value.errorMessage,
-                            failure = state.value.failure,
+                            errorMessage = lastLiveStartFailure?.message ?: state.value.errorMessage,
+                            failure = lastLiveStartFailure?.failure ?: state.value.failure,
                             allowAutoRetry = false
                         )
                     }
@@ -1111,8 +1165,8 @@ class PlayerViewModel @Inject constructor(
                 publishLivePlaybackFailure(
                     channelId = currentContentId,
                     title = currentTitle,
-                    errorMessage = state.value.errorMessage,
-                    failure = state.value.failure,
+                    errorMessage = lastLiveStartFailure?.message ?: state.value.errorMessage,
+                    failure = lastLiveStartFailure?.failure ?: state.value.failure,
                     allowAutoRetry = allowAutoRetryOnFailure && !retryManager.state.value.isRetrying
                 )
             }
@@ -1138,6 +1192,30 @@ class PlayerViewModel @Inject constructor(
             }
             Timber.w("LivePlayback silent reconnect triggered (%s)", reason)
             retryCurrentLive(allowAutoRetryOnFailure = settings.value.liveReconnectOnFailure)
+        }
+    }
+
+    /** All channels of the active playlist, for numbers that are not in the current group. */
+    suspend fun allLiveChannels(): List<Channel> = withContext(Dispatchers.IO) {
+        val playlist = playlistRepository.getActivePlaylistSummary().first() ?: return@withContext emptyList()
+        contentRepository.getChannels(playlist.id).first()
+    }
+
+    /**
+     * Runs outside the stall watcher: stopping the engine changes the state that watcher collects,
+     * which would cancel this before the failure is reported.
+     */
+    private fun failStalledLivePlayback(allowAutoRetry: Boolean) {
+        viewModelScope.launch {
+            playerManager.stop(playbackOwner)
+            playerManager.reportPlaybackFailure(PlaybackFailure.Timeout, playbackOwner)
+            publishLivePlaybackFailure(
+                channelId = currentContentId,
+                title = currentTitle,
+                errorMessage = "Live stream stalled while buffering",
+                failure = PlaybackFailure.Timeout,
+                allowAutoRetry = allowAutoRetry
+            )
         }
     }
 
@@ -1185,25 +1263,11 @@ class PlayerViewModel @Inject constructor(
             }
             LiveStallAction.ESCALATE_TO_RETRY -> {
                 Timber.w("LivePlayback BUFFERING stall reconnect budget exhausted; escalating to retry manager")
-                playerManager.reportPlaybackFailure(PlaybackFailure.Timeout, playbackOwner)
-                publishLivePlaybackFailure(
-                    channelId = currentContentId,
-                    title = currentTitle,
-                    errorMessage = "Live stream stalled while buffering",
-                    failure = PlaybackFailure.Timeout,
-                    allowAutoRetry = true
-                )
+                failStalledLivePlayback(allowAutoRetry = true)
             }
             LiveStallAction.REPORT_ERROR_ONLY -> {
                 Timber.w("LivePlayback BUFFERING stall with auto-reconnect disabled; reporting timeout")
-                playerManager.reportPlaybackFailure(PlaybackFailure.Timeout, playbackOwner)
-                publishLivePlaybackFailure(
-                    channelId = currentContentId,
-                    title = currentTitle,
-                    errorMessage = "Live stream stalled while buffering",
-                    failure = PlaybackFailure.Timeout,
-                    allowAutoRetry = false
-                )
+                failStalledLivePlayback(allowAutoRetry = false)
             }
         }
     }
@@ -1226,13 +1290,10 @@ class PlayerViewModel @Inject constructor(
         playEpisode(episode)
     }
 
-    fun playNextChannel() {
-        adjacentLiveChannel(offset = 1)?.let(::playChannel)
-    }
+    /** Returns the channel actually requested, so the caller never names a different one. */
+    fun playNextChannel(): Channel? = adjacentLiveChannel(offset = 1)?.also { playChannel(it) }
 
-    fun playPreviousChannel() {
-        adjacentLiveChannel(offset = -1)?.let(::playChannel)
-    }
+    fun playPreviousChannel(): Channel? = adjacentLiveChannel(offset = -1)?.also { playChannel(it) }
 
     fun playLastChannel(): Boolean {
         if (!currentContentType.equals(ContentType.LIVE.name, ignoreCase = true) || currentCatchup != null) {
@@ -1245,23 +1306,28 @@ class PlayerViewModel @Inject constructor(
 
     private fun playNextMediaItem() {
         when (currentContentType) {
-            ContentType.LIVE.name -> if (currentCatchup == null) playNextChannel()
+            ContentType.LIVE.name -> { if (currentCatchup == null) playNextChannel() }
             ContentType.SERIES.name -> playNextEpisode()
         }
     }
 
     private fun playPreviousMediaItem() {
         when (currentContentType) {
-            ContentType.LIVE.name -> if (currentCatchup == null) playPreviousChannel()
+            ContentType.LIVE.name -> { if (currentCatchup == null) playPreviousChannel() }
             ContentType.SERIES.name -> playPreviousEpisode()
         }
     }
 
-    fun playChannel(channel: Channel) {
-        requestLiveChannel(channel, cancelAutomaticRetry = true)
+    /** [fromBrowser]: picked in the channel panel, so zapping continues in the panel's group. */
+    fun playChannel(channel: Channel, fromBrowser: Boolean = false) {
+        requestLiveChannel(channel, cancelAutomaticRetry = true, fromBrowser = fromBrowser)
     }
 
-    private fun requestLiveChannel(channel: Channel, cancelAutomaticRetry: Boolean) {
+    private fun requestLiveChannel(
+        channel: Channel,
+        cancelAutomaticRetry: Boolean,
+        fromBrowser: Boolean = false
+    ) {
         val switchState = _liveChannelSwitch.value
         if (
             currentContentType == ContentType.LIVE.name && currentCatchup == null &&
@@ -1277,13 +1343,14 @@ class PlayerViewModel @Inject constructor(
         if (cancelAutomaticRetry) {
             retryManager.cancel()
         }
+        cancelLateLiveRecovery()
         httpRetryJob?.cancel()
         httpRetryJob = null
         liveReconnectJob?.cancel()
         liveReconnectJob = null
         liveNavigationAnchorChannelId = channel.id
-        val navigationChannels = liveNavigationChannelsFor(channel)
-        applyLiveNavigationContext(channel, navigationChannels)
+        val navigation = liveNavigationFor(channel, fromBrowser)
+        applyLiveNavigationContext(channel, navigation)
         clearLiveChannelSwitchError()
         val nowMs = android.os.SystemClock.elapsedRealtime()
         val settleMs = liveZapSettleDelayMs(nowMs - lastLiveChannelRequestAtMs)
@@ -1293,8 +1360,8 @@ class PlayerViewModel @Inject constructor(
             // While the user is still zapping, a newer press cancels this job during the delay,
             // so passed-over channels never open a provider connection.
             if (settleMs > 0) delay(settleMs)
-            applyLiveNavigationContext(channel, navigationChannels)
-            switchLiveChannel(channel)
+            applyLiveNavigationContext(channel, navigation)
+            switchLiveChannel(channel, navigation.group)
         }
     }
 
@@ -1327,7 +1394,10 @@ class PlayerViewModel @Inject constructor(
             val pendingStop = lifecycleJob
             lifecycleJob = viewModelScope.launch {
                 pendingStop?.join()
-                if (generation == visibilityGeneration) retryCurrent()
+                // Wi-Fi is often still reconnecting right after standby, so keep trying.
+                if (generation == visibilityGeneration) {
+                    retryCurrent(autoRetryOnFailure = settings.value.liveReconnectOnFailure)
+                }
             }
         }
     }
@@ -1418,6 +1488,7 @@ class PlayerViewModel @Inject constructor(
         httpRetryJob?.cancel()
         liveReconnectJob?.cancel()
         liveReconnectJob = null
+        cancelLateLiveRecovery()
         destinationResolutionJob?.cancel()
         destinationResolutionSequence++
         retryManager.cancel()
@@ -1460,7 +1531,7 @@ class PlayerViewModel @Inject constructor(
                     title = buildEpisodePlayerTitle(series?.name.orEmpty(), episode),
                     contentId = episode.id,
                     contentType = ContentType.SERIES.name,
-                    startPosition = episode.lastPosition,
+                    startPosition = episode.resumePosition,
                     groupContext = ""
                 )
             }
@@ -1504,6 +1575,7 @@ class PlayerViewModel @Inject constructor(
         httpRetryJob = null
         liveReconnectJob?.cancel()
         liveReconnectJob = null
+        cancelLateLiveRecovery()
         liveReconnectBudget.reset()
         liveHistoryDwellJob?.cancel()
         liveHistoryDwellJob = null
@@ -1526,7 +1598,7 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    private suspend fun switchLiveChannel(channel: Channel) {
+    private suspend fun switchLiveChannel(channel: Channel, targetGroupContext: String) {
         if (!contentRepository.canPlay(channel.id, ContentType.LIVE.name)) {
             blockContentAccess()
             return
@@ -1545,7 +1617,6 @@ class PlayerViewModel @Inject constructor(
         val previousStartPosition = currentStartPosition
         val previousPlaybackWasConfirmed = hasConfirmedCurrentContent || state.value.isPlaybackConfirmed
         val previousSession = session.value
-        val targetGroupContext = channel.groupTitle.ifBlank { currentGroupContext }
         val playbackSettings = settingsDataStore.settings.first()
         val preferredFormat = LiveStreamFormat.fromStoredValue(playbackSettings.preferredLiveStreamFormat)
         val playbackCandidates = resolvePlaybackCandidates(resolvedSource.url, ContentType.LIVE.name, preferredFormat)
@@ -1561,6 +1632,7 @@ class PlayerViewModel @Inject constructor(
 
         var switchErrorMessage: String? = null
         var switchFailure: PlaybackFailure? = null
+        var returnedToPreviousChannel = false
 
         try {
             currentOriginalUrl = resolvedSource.url
@@ -1619,10 +1691,17 @@ class PlayerViewModel @Inject constructor(
             currentStartPosition = previousStartPosition
             hasConfirmedCurrentContent = previousPlaybackWasConfirmed
             _session.value = previousSession
-            switchErrorMessage = state.value.errorMessage ?: buildPlaybackFailureMessage(channel.name)
-            switchFailure = state.value.failure ?: state.value.errorMessage?.let(::classifyPlaybackFailure)
+            switchErrorMessage = lastLiveStartFailure?.message ?: state.value.errorMessage
+                ?: buildPlaybackFailureMessage(channel.name)
+            switchFailure = lastLiveStartFailure?.failure ?: state.value.failure
+                ?: state.value.errorMessage?.let(::classifyPlaybackFailure)
 
-            if (previousPlaybackWasConfirmed && previousUrl.isNotBlank()) {
+            // Retrying the channel that just died has no "previous channel" to return to: reopening
+            // it here started a new retry cycle that never ended.
+            if (previousContentId != channel.id && previousPlaybackWasConfirmed && previousUrl.isNotBlank()) {
+                returnedToPreviousChannel = true
+                // It has to prove itself again; otherwise two dead channels keep handing over.
+                hasConfirmedCurrentContent = false
                 playAuthorized(
                     url = previousUrl,
                     startPosition = 0L,
@@ -1640,7 +1719,20 @@ class PlayerViewModel @Inject constructor(
                     failure = switchFailure
                 )
             }
+            if (returnedToPreviousChannel && hasConfirmedCurrentContent) dismissErrorBehindPlayback()
         }
+    }
+
+    /** The picture is back, so the error card must not stay on top of it. */
+    private fun dismissErrorBehindPlayback() {
+        val failed = _liveChannelSwitch.value
+        if (failed.errorMessage == null || failed.isSwitching) return
+        if (failed.targetChannelId != null && failed.targetChannelId != currentContentId) {
+            _failedSwitchNotice.tryEmit(failed.targetTitle)
+        }
+        // Zapping continues from the channel that is actually playing.
+        liveNavigationAnchorChannelId = currentContentId.takeIf { it > 0L }
+        _liveChannelSwitch.value = LiveChannelSwitchState()
     }
 
     private fun launchLatestLivePlayback(block: suspend () -> Unit) {
@@ -1685,25 +1777,35 @@ class PlayerViewModel @Inject constructor(
         )
     }
 
-    private fun liveNavigationChannelsFor(channel: Channel): List<Channel> {
-        return liveNavigationChannelsForTarget(
+    private fun liveNavigationFor(channel: Channel, fromBrowser: Boolean): LiveNavigation {
+        val browserChannels = if (fromBrowser) _channelBrowserChannels.value else emptyList()
+        val channels = liveNavigationChannelsForTarget(
             targetChannel = channel,
-            browserChannels = _channelBrowserChannels.value,
+            browserChannels = browserChannels,
             retainedChannels = liveNavigationChannels,
             sessionChannels = session.value.availableChannels
         )
+        val group = when {
+            channels === browserChannels -> channelBrowserGroup
+            channels === liveNavigationChannels -> liveNavigationGroup
+            channels === session.value.availableChannels -> session.value.liveGroup
+            else -> channel.groupTitle
+        }
+        return LiveNavigation(channels, group)
     }
 
-    private fun applyLiveNavigationContext(channel: Channel, channels: List<Channel>) {
+    private fun applyLiveNavigationContext(channel: Channel, navigation: LiveNavigation) {
+        val channels = navigation.channels
         val targetIndex = channels.indexOfFirst { it.id == channel.id }
         if (targetIndex < 0) return
 
         liveNavigationChannels = channels
+        liveNavigationGroup = navigation.group
         _session.value = _session.value.copy(
             previousChannel = channels.getOrNull(targetIndex - 1),
             nextChannel = channels.getOrNull(targetIndex + 1),
             availableChannels = channels,
-            liveGroup = channel.groupTitle.ifBlank { _session.value.liveGroup }
+            liveGroup = navigation.group
         )
     }
 
@@ -1726,13 +1828,66 @@ class PlayerViewModel @Inject constructor(
         )
 
         if (allowAutoRetry && !isNonRetryablePlaybackError(resolvedError, resolvedFailure)) {
-            retryManager.startRetry(
-                errorMessage = resolvedError,
-                failure = resolvedFailure,
-                onRetry = ::performAutomaticLiveRetryAttempt,
-                onExhausted = { Timber.w("Auto-retry exhausted") }
-            )
+            startAutomaticLiveRetry(resolvedError, resolvedFailure)
         }
+    }
+
+    private fun startAutomaticLiveRetry(errorMessage: String?, failure: PlaybackFailure?) {
+        cancelLateLiveRecovery()
+        retryManager.startRetry(
+            errorMessage = errorMessage,
+            failure = failure,
+            onRetry = ::performAutomaticLiveRetryAttempt,
+            onExhausted = {
+                Timber.w("Auto-retry exhausted")
+                scheduleLateLiveRecovery()
+            }
+        )
+    }
+
+    /**
+     * An outage longer than the quick retries gets a few widely spaced attempts, so an unattended
+     * TV recovers without hammering the provider. Ends for good after the last delay.
+     */
+    private fun scheduleLateLiveRecovery() {
+        val contentId = currentContentId
+        cancelLateLiveRecovery()
+        lateLiveRecoveryJob = viewModelScope.launch {
+            for (delayMs in LATE_LIVE_RECOVERY_DELAYS_MS) {
+                // Offline there is nothing to try; the moment the network is back there is.
+                if (retryManager.isNetworkAvailable) {
+                    delay(delayMs)
+                } else {
+                    retryManager.awaitNetwork()
+                    delay(NETWORK_SETTLE_MS)
+                }
+                if (currentContentId != contentId || retryManager.state.value.isRetrying) return@launch
+                if (performAutomaticLiveRetryAttempt()) return@launch
+                if (_liveChannelSwitch.value.failure in REJECTED_FAILURES) return@launch
+            }
+        }
+    }
+
+    private fun cancelLateLiveRecovery() {
+        lateLiveRecoveryJob?.cancel()
+        lateLiveRecoveryJob = null
+    }
+
+    private fun liveStartFailure(state: PlayerState): LiveStartFailure? {
+        val message = state.errorMessage
+        val failure = state.failure ?: message?.let { classifyPlaybackFailure(it, state) }
+        return if (message == null && failure == null) null else LiveStartFailure(message, failure)
+    }
+
+    /**
+     * The first address normally names the real reason. The fallback format is often simply absent
+     * (404), which must not hide "account limit" or "subscription ended".
+     */
+    private fun moreSpecificLiveFailure(current: LiveStartFailure?, next: LiveStartFailure?): LiveStartFailure? = when {
+        current == null -> next
+        next == null -> current
+        current.failure in VAGUE_FAILURES -> next
+        else -> current
     }
 
     private suspend fun startLiveChannelPlayback(
@@ -1747,6 +1902,7 @@ class PlayerViewModel @Inject constructor(
             // Adopt that working candidate before retrying the configured first choice.
             .sortedByDescending { playerManager.canResumeHandoff(it, PlaybackProfile.LIVE, playbackOwner) }
 
+        lastLiveStartFailure = null
         uniqueCandidates.forEachIndexed { candidateIndex, candidate ->
             Timber.d(
                 "LivePlayback: trying candidate[%d] url=%s",
@@ -1777,7 +1933,14 @@ class PlayerViewModel @Inject constructor(
                 return true
             }
 
+            // Stopping the engine below clears its error, so keep the reason for the caller now.
+            lastLiveStartFailure = moreSpecificLiveFailure(lastLiveStartFailure, liveStartFailure(state.value))
             Timber.w("LivePlayback candidate failed: %s", SensitiveLog.redactUrl(candidate))
+            if (lastLiveStartFailure?.failure == PlaybackFailure.ConnectionLimit) {
+                // Another format of the same channel would only take one more slot.
+                resetPlaybackAttempt()
+                return false
+            }
             if (isUnavailableHttpStatus(state.value.httpStatus, state.value.errorMessage)) {
                 Timber.w("LivePlayback HTTP unavailable, moving to the next candidate")
             } else if (!shouldRetryCurrentLiveCandidate(candidate, state.value)) {
@@ -1857,13 +2020,22 @@ class PlayerViewModel @Inject constructor(
                     val liveGroups = playlist?.let {
                         loadLiveGroupsWithVirtual(it.id)
                     } ?: emptyList()
-                    val scopedChannels = when {
+                    val loadedChannels = when {
                         playlist == null || groupContext.isBlank() -> emptyList()
-                        groupContext == com.idealplayer.app.core.model.VirtualLiveGroups.FAVORITES ->
+                        groupContext == VirtualLiveGroups.FAVORITES ->
                             contentRepository.getFavoriteChannels(playlist.id).firstOrNull().orEmpty()
-                        groupContext == com.idealplayer.app.core.model.VirtualLiveGroups.RECENT ->
+                        groupContext == VirtualLiveGroups.RECENT ->
                             contentRepository.getRecentlyWatchedChannels(playlist.id).firstOrNull().orEmpty()
                         else -> contentRepository.getChannelsByGroup(playlist.id, groupContext).firstOrNull().orEmpty()
+                    }
+                    // Watching a recent channel moves it to the top. Zapping keeps the order the
+                    // viewer started with, otherwise the same two channels alternate forever.
+                    val scopedChannels = if (groupContext == VirtualLiveGroups.RECENT &&
+                        liveNavigationGroup == groupContext
+                    ) {
+                        keepNavigationOrder(loadedChannels, liveNavigationChannels, contentId)
+                    } else {
+                        loadedChannels
                     }
                     val primaryChannels = when {
                         scopedChannels.isNotEmpty() -> scopedChannels
@@ -1895,6 +2067,7 @@ class PlayerViewModel @Inject constructor(
         _session.value = updatedSession.copy(isCatchup = currentCatchup != null)
         if (contentType.equals(ContentType.LIVE.name, ignoreCase = true)) {
             liveNavigationChannels = updatedSession.availableChannels
+            liveNavigationGroup = groupContext
         }
     }
 
@@ -2296,6 +2469,17 @@ internal fun liveNavigationChannelsForTarget(
     retainedChannels.any { it.id == targetChannel.id } -> retainedChannels
     sessionChannels.any { it.id == targetChannel.id } -> sessionChannels
     else -> listOf(targetChannel)
+}
+
+/** [fresh] in the order of [previous]; new entries follow. Falls back when the channel is gone. */
+internal fun keepNavigationOrder(
+    fresh: List<Channel>,
+    previous: List<Channel>,
+    currentChannelId: Long
+): List<Channel> {
+    if (previous.none { it.id == currentChannelId } || fresh.none { it.id == currentChannelId }) return fresh
+    val position = previous.withIndex().associate { (index, channel) -> channel.id to index }
+    return fresh.sortedBy { position[it.id] ?: Int.MAX_VALUE }
 }
 
 internal fun shouldTriggerAutoPlayNextEpisode(

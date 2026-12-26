@@ -20,7 +20,8 @@ import com.idealplayer.app.ui.navigation.Routes
 @Composable
 fun TvPlaylistsScreen(
     onNavigate: (String) -> Unit,
-    onPlaylistSelected: () -> Unit
+    onPlaylistSelected: () -> Unit,
+    onActivePlaylistLost: () -> Unit
 ) {
     var isDrawerExpanded by remember { mutableStateOf(false) }
 
@@ -33,7 +34,8 @@ fun TvPlaylistsScreen(
     ) {
         OnboardingScreen(
             isTv = true,
-            onPlaylistSelected = onPlaylistSelected
+            onPlaylistSelected = onPlaylistSelected,
+            onActivePlaylistLost = onActivePlaylistLost
         )
     }
 }
@@ -121,12 +123,14 @@ fun TvSearchScreen(
 @Composable
 fun TvSettingsScreen(
     onNavigate: (String) -> Unit,
-    onBackToPlaylists: () -> Unit
+    onBackToPlaylists: () -> Unit,
+    onPlaylistDeleted: () -> Unit
 ) {
     SettingsScreen(
         isTv = true,
         onNavigate = onNavigate,
-        onBackToOnboarding = onBackToPlaylists
+        onBackToOnboarding = onBackToPlaylists,
+        onPlaylistDeleted = onPlaylistDeleted
     )
 }
 

@@ -29,7 +29,10 @@ class SearchViewModel @Inject constructor(
     private val _state = MutableStateFlow(SearchState())
     val state: StateFlow<SearchState> = _state.asStateFlow()
 
-    private val _queryFlow = MutableStateFlow("")
+    /** The number makes every edit count, so typing a letter and deleting it still ends the search state. */
+    private data class SearchInput(val query: String = "", val edit: Long = 0)
+
+    private val _queryFlow = MutableStateFlow(SearchInput())
     private val _filterFlow = MutableStateFlow<ContentType?>(null)
     private val activePlaylist = playlistRepository.getActivePlaylistSummary()
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
@@ -39,8 +42,7 @@ class SearchViewModel @Inject constructor(
             combine(
                 _queryFlow
                     .debounce(Constants.SEARCH_DEBOUNCE_MS)
-                    .map { it.trim() }
-                    .distinctUntilChanged(),
+                    .map { it.query },
                 _filterFlow,
                 activePlaylist,
                 contentRepository.accessChanges
@@ -59,7 +61,13 @@ class SearchViewModel @Inject constructor(
     }
 
     fun updateQuery(query: String) {
-        val isSearchable = query.trim().length >= MIN_SEARCH_QUERY_LENGTH
+        val trimmed = query.trim()
+        if (trimmed == _queryFlow.value.query) {
+            // Only surrounding spaces changed: same search, same results.
+            _state.update { it.copy(query = query) }
+            return
+        }
+        val isSearchable = trimmed.length >= MIN_SEARCH_QUERY_LENGTH
         _state.update {
             it.copy(
                 query = query,
@@ -67,7 +75,7 @@ class SearchViewModel @Inject constructor(
                 isSearching = isSearchable
             )
         }
-        _queryFlow.value = query
+        _queryFlow.update { SearchInput(trimmed, it.edit + 1) }
     }
 
     fun setFilter(type: ContentType?) {

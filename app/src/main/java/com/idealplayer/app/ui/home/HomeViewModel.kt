@@ -56,6 +56,11 @@ data class HomeState(
     val isLoading: Boolean = true
 )
 
+/** Sources that decide which hero Home shows and whether it is empty. */
+private enum class HomeSource {
+    ContinueWatching, UpNext, RecentChannels, PreviewChannels, LatestMovies, LatestSeries, AllMovies, AllSeries
+}
+
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val playlistRepository: PlaylistRepository,
@@ -103,6 +108,14 @@ class HomeViewModel @Inject constructor(
     }
 
     private suspend fun loadContent(playlistId: Long) = coroutineScope {
+        // Home counts as loaded once every source that decides the hero and the empty state has
+        // answered. Ending the load earlier gave TV focus to a provisional hero that was replaced
+        // a moment later, which dropped focus into the side menu. All collectors run on Main.
+        val awaited = HomeSource.entries.toMutableSet()
+        fun stillLoading(answered: HomeSource): Boolean {
+            awaited -= answered
+            return awaited.isNotEmpty()
+        }
         launch(Dispatchers.IO) {
             contentRepository.backfillMissingMovieArtwork(playlistId, limit = 12)
         }
@@ -113,7 +126,8 @@ class HomeViewModel @Inject constructor(
             ) { items, settings ->
                 if (settings.continueWatching) items else emptyList()
             }.collect { items ->
-                _state.update { it.copy(continueWatching = items) }
+                val loading = stillLoading(HomeSource.ContinueWatching)
+                _state.update { it.copy(continueWatching = items, isLoading = loading) }
             }
         }
         launch {
@@ -123,7 +137,8 @@ class HomeViewModel @Inject constructor(
             ) { items, settings ->
                 if (settings.continueWatching) items else emptyList()
             }.collect { items ->
-                _state.update { it.copy(upNext = items) }
+                val loading = stillLoading(HomeSource.UpNext)
+                _state.update { it.copy(upNext = items, isLoading = loading) }
             }
         }
         launch {
@@ -138,12 +153,18 @@ class HomeViewModel @Inject constructor(
             ) { channels, settings ->
                 if (settings.rememberLastChannel) channels else emptyList()
             }.collect { channels ->
-                _state.update { it.copy(recentChannels = channels.take(MAX_HOME_CHANNELS_PER_RAIL)) }
+                val loading = stillLoading(HomeSource.RecentChannels)
+                _state.update {
+                    it.copy(recentChannels = channels.take(MAX_HOME_CHANNELS_PER_RAIL), isLoading = loading)
+                }
             }
         }
         launch {
             contentRepository.getChannelPreview(playlistId, limit = MAX_HOME_CHANNELS_PER_RAIL).collect { channels ->
-                _state.update { it.copy(previewChannels = channels.take(MAX_HOME_CHANNELS_PER_RAIL)) }
+                val loading = stillLoading(HomeSource.PreviewChannels)
+                _state.update {
+                    it.copy(previewChannels = channels.take(MAX_HOME_CHANNELS_PER_RAIL), isLoading = loading)
+                }
             }
         }
         launch {
@@ -166,22 +187,26 @@ class HomeViewModel @Inject constructor(
         }
         launch {
             contentRepository.getLatestAddedMovies(playlistId).collect { movies ->
-                _state.update { it.copy(latestMovies = movies) }
+                val loading = stillLoading(HomeSource.LatestMovies)
+                _state.update { it.copy(latestMovies = movies, isLoading = loading) }
             }
         }
         launch {
             contentRepository.getLatestAddedSeries(playlistId).collect { series ->
-                _state.update { it.copy(latestSeries = series) }
+                val loading = stillLoading(HomeSource.LatestSeries)
+                _state.update { it.copy(latestSeries = series, isLoading = loading) }
             }
         }
         launch {
             contentRepository.getMoviePreview(playlistId).collect { movies ->
-                _state.update { it.copy(allMovies = movies, isLoading = false) }
+                val loading = stillLoading(HomeSource.AllMovies)
+                _state.update { it.copy(allMovies = movies, isLoading = loading) }
             }
         }
         launch {
             contentRepository.getSeriesPreview(playlistId).collect { series ->
-                _state.update { it.copy(allSeries = series) }
+                val loading = stillLoading(HomeSource.AllSeries)
+                _state.update { it.copy(allSeries = series, isLoading = loading) }
             }
         }
         launch {

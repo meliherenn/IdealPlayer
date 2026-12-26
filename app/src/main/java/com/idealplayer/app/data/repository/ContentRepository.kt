@@ -1,5 +1,6 @@
 package com.idealplayer.app.data.repository
 
+import com.idealplayer.app.core.common.retryOnStorageError
 import androidx.room.withTransaction
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -81,6 +82,7 @@ class ContentRepository @Inject constructor(
     /** A persisted publication marker; user-state writes do not advance it. */
     fun observeCatalogRevision(playlistId: Long): Flow<Long> =
         playlistDao.observeCatalogRevision(playlistId).map { it ?: 0L }.distinctUntilChanged()
+            .retryOnStorageError()
 
     // Observe only the prefix already held by the pager, without re-counting or replaying pages.
     // Reusing catalogQuery keeps permissions before LIMIT and excludes playback secrets.
@@ -91,7 +93,7 @@ class ContentRepository @Inject constructor(
                 channelDao.browse(catalogQuery(CatalogTable.CHANNELS, playlistId, group,
                     permittedCategories(CatalogTable.CHANNELS, playlistId), query = query,
                     limit = size, maxLimit = size)).map { it.toCatalogModel() }
-            }.distinctUntilChanged().flowOn(Dispatchers.IO)
+            }.distinctUntilChanged().flowOn(Dispatchers.IO).retryOnStorageError()
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun observeMoviesWindow(playlistId: Long, category: String?, sort: CatalogSortOption, size: Int): Flow<List<Movie>> =
@@ -100,7 +102,7 @@ class ContentRepository @Inject constructor(
                 movieDao.browse(catalogQuery(CatalogTable.MOVIES, playlistId, category,
                     permittedCategories(CatalogTable.MOVIES, playlistId), sort = sort.ordinal,
                     limit = size, maxLimit = size, slim = true)).map { it.toCatalogModel() }
-            }.distinctUntilChanged().flowOn(Dispatchers.IO)
+            }.distinctUntilChanged().flowOn(Dispatchers.IO).retryOnStorageError()
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun observeSeriesWindow(playlistId: Long, category: String?, sort: CatalogSortOption, size: Int): Flow<List<Series>> =
@@ -109,7 +111,7 @@ class ContentRepository @Inject constructor(
                 seriesDao.browse(catalogQuery(CatalogTable.SERIES, playlistId, category,
                     permittedCategories(CatalogTable.SERIES, playlistId), sort = sort.ordinal,
                     limit = size, maxLimit = size, slim = true)).map { it.toModel() }
-            }.distinctUntilChanged().flowOn(Dispatchers.IO)
+            }.distinctUntilChanged().flowOn(Dispatchers.IO).retryOnStorageError()
 
     /** Home rows apply permissions before SQL LIMIT; never materialize the full catalog. */
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -119,7 +121,7 @@ class ContentRepository @Inject constructor(
         channelDao.browse(catalogQuery(CatalogTable.CHANNELS, playlistId, null,
             permittedCategories(CatalogTable.CHANNELS, playlistId), limit = limit))
             .map { it.toCatalogModel() }
-    }.flowOn(Dispatchers.IO)
+    }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun getMoviePreview(playlistId: Long, limit: Int = 50): Flow<List<Movie>> = combine(
@@ -128,7 +130,7 @@ class ContentRepository @Inject constructor(
         movieDao.browse(catalogQuery(CatalogTable.MOVIES, playlistId, null,
             permittedCategories(CatalogTable.MOVIES, playlistId), limit = limit))
             .map { it.toCatalogModel() }
-    }.flowOn(Dispatchers.IO)
+    }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun getSeriesPreview(playlistId: Long, limit: Int = 50): Flow<List<Series>> = combine(
@@ -137,7 +139,7 @@ class ContentRepository @Inject constructor(
         seriesDao.browse(catalogQuery(CatalogTable.SERIES, playlistId, null,
             permittedCategories(CatalogTable.SERIES, playlistId), limit = limit))
             .map { it.toModel() }
-    }.flowOn(Dispatchers.IO)
+    }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     /** True while a parental lock restricts browsing (or its storage is not readable yet). */
     suspend fun isBrowsingRestricted(): Boolean = access.snapshot().let { !it.ready || it.enabled }
@@ -155,6 +157,7 @@ class ContentRepository @Inject constructor(
     fun getParentalCategories(playlistId: Long): Flow<List<String>> = combine(
         channelDao.getGroups(playlistId), movieDao.getCategories(playlistId), seriesDao.getCategories(playlistId)
     ) { live, vod, shows -> orderCategoryNames((live + vod + shows).filter(String::isNotBlank).distinct()) }
+            .retryOnStorageError()
 
     private suspend fun permittedCategories(table: CatalogTable, playlistId: Long): List<String>? {
         val policy = access.snapshot()
@@ -187,7 +190,7 @@ class ContentRepository @Inject constructor(
         return combine(counts, categoryPreferences.observe(playlistId, type)) { rows, preferences ->
             preferences.arrange(rows) { it.first }
                 .map { (name, count) -> CategoryEditorEntry(name, count, preferences.isHidden(name)) }
-        }.distinctUntilChanged().flowOn(Dispatchers.IO)
+        }.distinctUntilChanged().flowOn(Dispatchers.IO).retryOnStorageError()
     }
 
     private val CatalogTable.contentType: ContentType
@@ -208,21 +211,22 @@ class ContentRepository @Inject constructor(
 
     // Channels
     fun getChannels(playlistId: Long): Flow<List<Channel>> =
-        access.filter(channelDao.getByPlaylist(playlistId)) { it.groupTitle }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
+        access.filter(channelDao.getByPlaylist(playlistId)) { it.groupTitle }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     fun getRecentlyWatchedChannels(playlistId: Long): Flow<List<Channel>> =
-        access.filter(channelDao.getRecentlyWatched(playlistId)) { it.groupTitle }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
+        access.filter(channelDao.getRecentlyWatched(playlistId)) { it.groupTitle }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     fun getChannelsByGroup(playlistId: Long, group: String): Flow<List<Channel>> =
-        access.filter(channelDao.getByGroup(playlistId, group)) { it.groupTitle }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
+        access.filter(channelDao.getByGroup(playlistId, group)) { it.groupTitle }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     fun getChannelGroups(playlistId: Long): Flow<List<String>> =
         access.filter(channelDao.getGroups(playlistId)) { it }.map { orderCategoryNames(it) }
             .applyCategoryPreferences(playlistId, ContentType.LIVE) { it }
             .distinctUntilChanged()
+            .retryOnStorageError()
 
     fun getFavoriteChannels(playlistId: Long): Flow<List<Channel>> =
-        access.filter(channelDao.getFavorites(playlistId)) { it.groupTitle }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
+        access.filter(channelDao.getFavorites(playlistId)) { it.groupTitle }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     suspend fun getChannel(id: Long): Channel? = withContext(Dispatchers.IO) {
         channelDao.getById(id)?.takeIf { access.allowsCategory(it.groupTitle) }?.toCatalogModel()
@@ -243,7 +247,7 @@ class ContentRepository @Inject constructor(
             .applyCategoryPreferences(playlistId, ContentType.LIVE) { it.groupTitle }
             .map { list -> list.associate { it.groupTitle to it.count } }
             .distinctUntilChanged { old, new -> old.entries.toList() == new.entries.toList() }
-            .flowOn(Dispatchers.IO)
+            .flowOn(Dispatchers.IO).retryOnStorageError()
 
     suspend fun getChannelsPaged(
         playlistId: Long,
@@ -280,29 +284,30 @@ class ContentRepository @Inject constructor(
 
     // Movies
     fun getMovies(playlistId: Long): Flow<List<Movie>> =
-        access.filter(movieDao.getByPlaylist(playlistId)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
+        access.filter(movieDao.getByPlaylist(playlistId)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     fun getMoviesByCategory(playlistId: Long, category: String): Flow<List<Movie>> =
-        access.filter(movieDao.getByCategory(playlistId, category)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
+        access.filter(movieDao.getByCategory(playlistId, category)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     fun getMovieCategories(playlistId: Long): Flow<List<String>> =
         access.filter(movieDao.getCategories(playlistId)) { it }.map { orderCategoryNames(it) }
             .applyCategoryPreferences(playlistId, ContentType.MOVIE) { it }
+            .retryOnStorageError()
 
     fun getFavoriteMovies(playlistId: Long): Flow<List<Movie>> =
-        access.filter(movieDao.getFavorites(playlistId)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
+        access.filter(movieDao.getFavorites(playlistId)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     fun getRecentMovies(playlistId: Long): Flow<List<Movie>> =
-        access.filter(movieDao.getRecentlyWatched(playlistId)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
+        access.filter(movieDao.getRecentlyWatched(playlistId)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     fun getLatestAddedMovies(playlistId: Long, limit: Int = 30): Flow<List<Movie>> =
-        access.filter(movieDao.getLatestAdded(playlistId, limit)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
+        access.filter(movieDao.getLatestAdded(playlistId, limit)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     fun getContinueWatchingMovies(playlistId: Long): Flow<List<Movie>> =
-        access.filter(movieDao.getContinueWatching(playlistId)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
+        access.filter(movieDao.getContinueWatching(playlistId)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     fun getSimilarMovies(playlistId: Long, category: String, excludeId: Long): Flow<List<Movie>> =
-        access.filter(movieDao.getSimilar(playlistId, category, excludeId)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO)
+        access.filter(movieDao.getSimilar(playlistId, category, excludeId)) { it.categoryName }.map { list -> list.map { it.toCatalogModel() } }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     suspend fun getMovie(id: Long): Movie? = withContext(Dispatchers.IO) {
         movieDao.getById(id)?.takeIf { access.allowsCategory(it.categoryName) }?.toCatalogModel()
@@ -321,7 +326,7 @@ class ContentRepository @Inject constructor(
             .applyCategoryPreferences(playlistId, ContentType.MOVIE) { it.categoryName }
             .map { list -> list.associate { it.categoryName to it.count } }
             .distinctUntilChanged { old, new -> old.entries.toList() == new.entries.toList() }
-            .flowOn(Dispatchers.IO)
+            .flowOn(Dispatchers.IO).retryOnStorageError()
 
     suspend fun getMoviesPaged(
         playlistId: Long,
@@ -399,11 +404,20 @@ class ContentRepository @Inject constructor(
         }
     }
 
-    suspend fun repairMovieArtwork(movieId: Long): Boolean = withContext(Dispatchers.IO) {
-        if (!movieArtworkAttemptedIds.add(movieId)) return@withContext false
+    /**
+     * [artworkFailed]: the stored image could not be shown, so a replacement may overwrite it.
+     * Otherwise only missing images are filled in. Without a replacement the stored address always
+     * stays: the failure may have been a dropped connection.
+     */
+    suspend fun repairMovieArtwork(
+        movieId: Long,
+        artworkFailed: Boolean = true
+    ): Boolean = withContext(Dispatchers.IO) {
+        val attemptedIds = if (artworkFailed) movieArtworkAttemptedIds else movieBackfillAttemptedIds
+        if (!attemptedIds.add(movieId)) return@withContext false
         val entity = movieDao.getById(movieId) ?: return@withContext false
         val playlist = playlistDao.getById(entity.playlistId)?.toModel(secretCodec) ?: return@withContext false
-        cardArtworkRepairPermits.withPermit { repairMovieArtwork(entity, playlist, replaceExistingArtwork = true) }
+        cardArtworkRepairPermits.withPermit { repairMovieArtwork(entity, playlist, replaceExistingArtwork = artworkFailed) }
     }
 
     private suspend fun repairMovieArtwork(
@@ -456,11 +470,6 @@ class ContentRepository @Inject constructor(
                 )
                 return true
             }
-            if (replaceExistingArtwork && entity.posterUrl.isNotBlank()) {
-                // Provider artwork failed to decode and TMDB had no replacement; clear the broken URL
-                // so the card renders its clean placeholder instead of failing on every scroll.
-                movieDao.clearPoster(entity.id)
-            }
             return providerMetadataResult?.improves(movie, replaceExistingArtwork) == true
         } finally {
             movieArtworkRepairIds.remove(entity.id)
@@ -469,20 +478,21 @@ class ContentRepository @Inject constructor(
 
     // Series
     fun getSeries(playlistId: Long): Flow<List<Series>> =
-        access.filter(seriesDao.getByPlaylist(playlistId)) { it.categoryName }.map { list -> list.map { it.toModel() } }.flowOn(Dispatchers.IO)
+        access.filter(seriesDao.getByPlaylist(playlistId)) { it.categoryName }.map { list -> list.map { it.toModel() } }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     fun getSeriesByCategory(playlistId: Long, category: String): Flow<List<Series>> =
-        access.filter(seriesDao.getByCategory(playlistId, category)) { it.categoryName }.map { list -> list.map { it.toModel() } }.flowOn(Dispatchers.IO)
+        access.filter(seriesDao.getByCategory(playlistId, category)) { it.categoryName }.map { list -> list.map { it.toModel() } }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     fun getSeriesCategories(playlistId: Long): Flow<List<String>> =
         access.filter(seriesDao.getCategories(playlistId)) { it }.map { orderCategoryNames(it) }
             .applyCategoryPreferences(playlistId, ContentType.SERIES) { it }
+            .retryOnStorageError()
 
     fun getFavoriteSeries(playlistId: Long): Flow<List<Series>> =
-        access.filter(seriesDao.getFavorites(playlistId)) { it.categoryName }.map { list -> list.map { it.toModel() } }.flowOn(Dispatchers.IO)
+        access.filter(seriesDao.getFavorites(playlistId)) { it.categoryName }.map { list -> list.map { it.toModel() } }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     fun getLatestAddedSeries(playlistId: Long, limit: Int = 30): Flow<List<Series>> =
-        access.filter(seriesDao.getLatestAdded(playlistId, limit)) { it.categoryName }.map { list -> list.map { it.toModel() } }.flowOn(Dispatchers.IO)
+        access.filter(seriesDao.getLatestAdded(playlistId, limit)) { it.categoryName }.map { list -> list.map { it.toModel() } }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     suspend fun getSeriesById(id: Long): Series? = withContext(Dispatchers.IO) {
         seriesDao.getById(id)?.takeIf { access.allowsCategory(it.categoryName) }?.toModel()
@@ -497,7 +507,7 @@ class ContentRepository @Inject constructor(
             .applyCategoryPreferences(playlistId, ContentType.SERIES) { it.categoryName }
             .map { list -> list.associate { it.categoryName to it.count } }
             .distinctUntilChanged { old, new -> old.entries.toList() == new.entries.toList() }
-            .flowOn(Dispatchers.IO)
+            .flowOn(Dispatchers.IO).retryOnStorageError()
 
     suspend fun getSeriesPaged(
         playlistId: Long,
@@ -701,19 +711,11 @@ class ContentRepository @Inject constructor(
                 tmdbId = requestedTmdbId
             )
             if (fetched == null) {
-                if (replaceExistingArtwork && entity.posterUrl.isNotBlank()) {
-                    seriesDao.clearPoster(entity.id)
-                }
                 return providerMetadataResult?.improves(series, replaceExistingArtwork) == true
             }
             val identityCorrected = requestedTmdbId > 0 && fetched.tmdbId > 0 &&
                 fetched.tmdbId != requestedTmdbId
-            if (!fetched.improves(series, replaceExistingArtwork) && !identityCorrected) {
-                if (replaceExistingArtwork && entity.posterUrl.isNotBlank()) {
-                    seriesDao.clearPoster(entity.id)
-                }
-                return false
-            }
+            if (!fetched.improves(series, replaceExistingArtwork) && !identityCorrected) return false
             updateSeriesWithMetadata(
                 seriesId = series.id,
                 metadata = fetched,
@@ -730,7 +732,7 @@ class ContentRepository @Inject constructor(
     fun getEpisodes(seriesId: Long): Flow<List<Episode>> =
         combine(episodeDao.getBySeries(seriesId), access.changes) { list, policy ->
             if (access.allows(policy, seriesId, ContentType.SERIES)) list.map { it.toCatalogModel() } else emptyList()
-        }.flowOn(Dispatchers.IO)
+        }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     fun getEpisodesBySeason(seriesId: Long, season: Int): Flow<List<Episode>> =
         getEpisodes(seriesId).map { list -> list.filter { it.seasonNumber == season } }
@@ -1007,9 +1009,11 @@ class ContentRepository @Inject constructor(
     // Watch History
     fun getWatchHistory(): Flow<List<WatchHistoryItem>> =
         allowedHistory(watchHistoryDao.getRecent())
+            .retryOnStorageError()
 
     fun getContinueWatching(playlistId: Long? = null): Flow<List<WatchHistoryItem>> =
         allowedHistory(watchHistoryDao.getContinueWatching(), playlistId).map(::dedupeContinueWatching)
+            .retryOnStorageError()
 
     /**
      * The next unwatched episode of every series whose most recent episode was watched to the end.
@@ -1018,7 +1022,7 @@ class ContentRepository @Inject constructor(
     fun getUpNextEpisodes(playlistId: Long, limit: Int = 12): Flow<List<WatchHistoryItem>> =
         allowedHistory(watchHistoryDao.getRecentByType(ContentType.SERIES.name, 100), playlistId)
             .map { history -> buildUpNext(history, limit) }
-            .flowOn(Dispatchers.IO)
+            .flowOn(Dispatchers.IO).retryOnStorageError()
 
     private suspend fun buildUpNext(history: List<WatchHistoryItem>, limit: Int): List<WatchHistoryItem> {
         val episodes = history.mapNotNull { item -> episodeDao.getById(item.contentId) }.associateBy { it.id }
@@ -1103,12 +1107,12 @@ class ContentRepository @Inject constructor(
                 val type = runCatching { ContentType.valueOf(it.contentType) }.getOrNull()
                 type != null && access.allows(policy, it.contentId, type)
             }.map { it.copy(streamUrl = "") }
-        }.flowOn(Dispatchers.IO)
+        }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     fun isFavorite(contentId: Long, type: ContentType): Flow<Boolean> =
         combine(favoriteDao.isFavorite(contentId, type.name), access.changes) { stored, policy ->
             stored && access.allows(policy, contentId, type)
-        }.flowOn(Dispatchers.IO)
+        }.flowOn(Dispatchers.IO).retryOnStorageError()
 
     suspend fun addFavorite(contentId: Long, type: ContentType, title: String, posterUrl: String, streamUrl: String) {
         if (!access.allows(contentId, type)) return
@@ -1139,6 +1143,7 @@ class ContentRepository @Inject constructor(
                 ).map { it.toCatalogModel() }
             }
             .flowOn(Dispatchers.Default)
+            .retryOnStorageError()
 
     suspend fun searchChannelsNow(
         playlistId: Long,
@@ -1180,6 +1185,7 @@ class ContentRepository @Inject constructor(
                 ).map { it.toCatalogModel() }
             }
             .flowOn(Dispatchers.Default)
+            .retryOnStorageError()
 
     suspend fun searchMoviesNow(
         playlistId: Long,
@@ -1228,6 +1234,7 @@ class ContentRepository @Inject constructor(
                 ).map { it.toModel() }
             }
             .flowOn(Dispatchers.Default)
+            .retryOnStorageError()
 
     suspend fun searchSeriesNow(
         playlistId: Long,

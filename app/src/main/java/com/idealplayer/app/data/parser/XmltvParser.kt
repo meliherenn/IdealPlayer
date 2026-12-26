@@ -7,15 +7,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.xml.sax.Attributes
+import org.xml.sax.InputSource
 import org.xml.sax.helpers.DefaultHandler
 import timber.log.Timber
 import java.io.InputStream
 import java.io.IOException
+import java.time.DateTimeException
 import java.time.LocalDateTime
-import java.time.OffsetDateTime
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.time.format.DateTimeParseException
 import javax.inject.Inject
 import javax.inject.Singleton
 import javax.xml.parsers.SAXParserFactory
@@ -60,6 +59,12 @@ class XmltvParser @Inject constructor() {
         limits: XmltvParserLimits = XmltvParserLimits(),
         timeWindow: XmltvTimeWindow? = null,
         batchSize: Int = 500,
+        /**
+         * Called when the guide holds more programmes than [XmltvParserLimits.maxPrograms]. Drops
+         * already delivered programmes outside the narrower window and returns how many remain.
+         * Without it an oversized guide fails.
+         */
+        onWindowNarrowed: ((XmltvTimeWindow) -> Int)? = null,
         onProgramBatch: suspend (List<EpgProgramEntity>) -> Unit
     ): XmltvParseResult {
         return withContext(Dispatchers.IO) {
@@ -72,6 +77,7 @@ class XmltvParser @Inject constructor() {
                         limits = limits,
                         timeWindow = timeWindow,
                         batchSize = batchSize,
+                        onWindowNarrowed = onWindowNarrowed,
                         onProgramBatch = { batch ->
                             // SAX callbacks are synchronous. Retain the caller's cancellation and
                             // Room transaction context when bridging to the suspending sink.
@@ -109,6 +115,7 @@ class XmltvParser @Inject constructor() {
                         limits = limits,
                         timeWindow = timeWindow,
                         batchSize = 500,
+                        onWindowNarrowed = null,
                         onProgramBatch = { batch -> programs.addAll(batch) },
                         checkCancellation = { coroutineContext.ensureActive() }
                     )
@@ -131,6 +138,7 @@ class XmltvParser @Inject constructor() {
         limits: XmltvParserLimits,
         timeWindow: XmltvTimeWindow?,
         batchSize: Int,
+        onWindowNarrowed: ((XmltvTimeWindow) -> Int)?,
         onProgramBatch: (List<EpgProgramEntity>) -> Unit,
         checkCancellation: () -> Unit
     ): XmltvParseResult {
@@ -141,24 +149,49 @@ class XmltvParser @Inject constructor() {
         val currentBatch = mutableListOf<EpgProgramEntity>()
         val pendingOpenPrograms = linkedMapOf<String, ProgramBuilder>()
         var totalProgramCount = 0
+        var activeWindow = timeWindow
+        var full = false
         // Every programme of a channel resolves to the same internal id (or "" if unmatched).
         // Cache per XMLTV channel id and bound cache size so huge feeds with unmatched channels
         // do not retain unbounded entries.
         val resolvedProgramChannelIds = hashMapOf<String, String>()
 
-        fun emitProgram(builder: ProgramBuilder) {
-            if (!builder.isValid()) return
-            if (timeWindow != null && !timeWindow.overlaps(builder.startTime, builder.endTime)) return
-            if (programKeys.add(builder.deduplicationKey())) {
-                if (++totalProgramCount > limits.maxPrograms) {
-                    throw XmltvParseLimitExceededException("program count", limits.maxPrograms)
+        fun flushBatch() {
+            if (currentBatch.isEmpty()) return
+            onProgramBatch(ArrayList(currentBatch))
+            currentBatch.clear()
+        }
+
+        /** Gives up distant days so every channel keeps its programmes around now. */
+        fun makeRoom() {
+            val narrow = onWindowNarrowed
+                ?: throw XmltvParseLimitExceededException("program count", limits.maxPrograms)
+            flushBatch()
+            while (totalProgramCount >= limits.maxPrograms) {
+                val narrower = activeWindow?.narrowed()
+                if (narrower == null) {
+                    full = true
+                    Timber.w("XMLTV guide is larger than the limit even for the nearest day")
+                    return
                 }
-                currentBatch.add(builder.build(builder.resolvedChannelId))
-                if (currentBatch.size >= batchSize) {
-                    onProgramBatch(ArrayList(currentBatch))
-                    currentBatch.clear()
-                }
+                activeWindow = narrower
+                totalProgramCount = narrow(narrower)
             }
+            // Dropped programmes no longer count; the database ignores a repeated one.
+            programKeys.clear()
+        }
+
+        fun emitProgram(builder: ProgramBuilder) {
+            if (full || !builder.isValid()) return
+            if (activeWindow?.overlaps(builder.startTime, builder.endTime) == false) return
+            if (!programKeys.add(builder.deduplicationKey())) return
+            if (totalProgramCount >= limits.maxPrograms) {
+                makeRoom()
+                if (full || activeWindow?.overlaps(builder.startTime, builder.endTime) == false) return
+            }
+            totalProgramCount++
+            currentBatch.add(builder.build(builder.resolvedChannelId))
+            if (currentBatch.size >= batchSize) flushBatch()
         }
 
         fun cacheResolvedChannel(xmlChannelId: String, resolvedId: String) {
@@ -196,7 +229,7 @@ class XmltvParser @Inject constructor() {
         var rootSeen = false
         val textBuffer = StringBuilder()
 
-        factory.newSAXParser().parse(inputStream, object : DefaultHandler() {
+        factory.newSAXParser().parse(InputSource(inputStream.asXmltvReader()), object : DefaultHandler() {
             override fun startElement(
                 uri: String?,
                 localName: String?,
@@ -236,7 +269,7 @@ class XmltvParser @Inject constructor() {
                         }
                         val rawStop = attributes.getValue("stop").orEmpty().trim()
                         if (rawStop.isBlank()) {
-                            currentProgram = if (timeWindow != null && startMs > timeWindow.endMs) {
+                            currentProgram = if (activeWindow.let { it != null && startMs > it.endMs }) {
                                 null
                             } else {
                                 ProgramBuilder(
@@ -248,7 +281,7 @@ class XmltvParser @Inject constructor() {
                             }
                         } else {
                             val stopMs = parseXmltvTimeToEpochMillis(rawStop)
-                            val inWindow = timeWindow == null || timeWindow.overlaps(startMs, stopMs)
+                            val inWindow = activeWindow?.overlaps(startMs, stopMs) != false
                             currentProgram = if (stopMs > startMs && inWindow) {
                                 ProgramBuilder(
                                     channelId = channelXmlId,
@@ -373,10 +406,7 @@ class XmltvParser @Inject constructor() {
                     emitProgram(pending)
                 }
                 pendingOpenPrograms.clear()
-                if (currentBatch.isNotEmpty()) {
-                    onProgramBatch(ArrayList(currentBatch))
-                    currentBatch.clear()
-                }
+                flushBatch()
             }
         })
         checkCancellation()
@@ -503,10 +533,23 @@ internal fun inferMissingStopTime(
 
 internal data class XmltvTimeWindow(
     val startMs: Long,
-    val endMs: Long
+    val endMs: Long,
+    /** The moment the guide is for; the last part of the window to be given up. */
+    val focusMs: Long = startMs + (endMs - startMs) / 2
 ) {
     init {
         require(endMs >= startMs) { "endMs must not precede startMs" }
+    }
+
+    /** History goes first, then half of what is ahead; null once only the nearest hours are left. */
+    fun narrowed(): XmltvTimeWindow? {
+        val past = focusMs - startMs
+        val future = endMs - focusMs
+        return when {
+            past > DAY_MS -> copy(startMs = focusMs - maxOf(DAY_MS, past / 3))
+            future / 2 >= MIN_FUTURE_MS -> copy(endMs = focusMs + future / 2)
+            else -> null
+        }
     }
 
     fun overlaps(programStartMs: Long, programEndMs: Long): Boolean =
@@ -522,8 +565,12 @@ internal data class XmltvTimeWindow(
             futureHorizonMs: Long = DEFAULT_FUTURE_HORIZON_MS
         ): XmltvTimeWindow = XmltvTimeWindow(
             startMs = nowMs - pastRetentionMs,
-            endMs = nowMs + futureHorizonMs
+            endMs = nowMs + futureHorizonMs,
+            focusMs = nowMs
         )
+
+        private const val DAY_MS = 24L * 60 * 60 * 1000L
+        private const val MIN_FUTURE_MS = 6L * 60 * 60 * 1000L
     }
 }
 
@@ -597,20 +644,15 @@ fun EpgProgramEntity.toUiModel() = EpgProgram(
     genre = genre
 )
 
-// XMLTV standard time format: "YYYYMMDDHHmmss +ZZZZ"
-private val XMLTV_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMddHHmmss Z")
-// Fallback when the timestamp carries no offset.
-private val XMLTV_FORMATTER_NO_TZ = DateTimeFormatter.ofPattern("yyyyMMddHHmmss")
-
 /**
  * Parse an XMLTV time string to epoch milliseconds.
  *
- * Format: "20240419120000 +0300" (with offset) or "20240419120000" (no offset).
+ * Accepts `20240419120000 +0300`, any shorter form the DTD allows (`202404191200`), and the zone
+ * written as `+03:00`, `Z`, `UTC`, `GMT` or a zone name.
  *
- * When the string carries no timezone offset, XMLTV convention treats it as local time,
- * so it is interpreted in [fallbackZone] (the device zone by default). This matches
- * [parseXtreamDateMs] in XtreamEpgParser; interpreting it as UTC would shift "now playing"
- * by the device's UTC offset.
+ * When the string carries no usable zone it is read in [fallbackZone] (the device zone by
+ * default). The DTD asks for UTC, but feeds without an offset are written in local time, and this
+ * matches [parseXtreamDateMs] in XtreamEpgParser; UTC would shift "now playing" by the offset.
  *
  * @return epoch millis, or -1L if the string is blank/unparseable.
  */
@@ -619,28 +661,27 @@ internal fun parseXmltvTimeToEpochMillis(
     fallbackZone: ZoneId = ZoneId.systemDefault()
 ): Long {
     val cleaned = timeStr.trim()
-    if (cleaned.isBlank()) return -1L
-
+    val digits = cleaned.takeWhile { it in '0'..'9' }
+    if (digits.length !in 8..14 || digits.length % 2 != 0) {
+        if (cleaned.isNotEmpty()) Timber.w("Cannot parse XMLTV time")
+        return -1L
+    }
     return try {
-        OffsetDateTime.parse(normalizeXmltvTime(cleaned), XMLTV_FORMATTER)
-            .toInstant()
-            .toEpochMilli()
-    } catch (e: DateTimeParseException) {
-        try {
-            LocalDateTime.parse(cleaned.take(14), XMLTV_FORMATTER_NO_TZ)
-                .atZone(fallbackZone)
-                .toInstant()
-                .toEpochMilli()
-        } catch (e2: DateTimeParseException) {
-            Timber.w("Cannot parse XMLTV time: $cleaned")
-            -1L
-        }
+        LocalDateTime.of(
+            digits.substring(0, 4).toInt(), digits.timePart(4), digits.timePart(6),
+            digits.timePart(8), digits.timePart(10), digits.timePart(12)
+        ).atZone(xmltvZone(cleaned.drop(digits.length).trim()) ?: fallbackZone).toInstant().toEpochMilli()
+    } catch (_: DateTimeException) {
+        Timber.w("Cannot parse XMLTV time")
+        -1L
     }
 }
 
-private fun normalizeXmltvTime(timeStr: String): String {
-    if (timeStr.length <= 14) return timeStr
-    val date = timeStr.take(14)
-    val timezone = timeStr.drop(14).trim()
-    return "$date $timezone"
+private fun String.timePart(index: Int): Int = if (index < length) substring(index, index + 2).toInt() else 0
+
+private fun xmltvZone(value: String): ZoneId? = if (value.isEmpty()) null else try {
+    // ZoneId reads "+0300", "+03:00", "Z", "UTC", "GMT", "UTC+3" and region names.
+    ZoneId.of(value, ZoneId.SHORT_IDS)
+} catch (_: DateTimeException) {
+    null
 }
