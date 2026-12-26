@@ -43,12 +43,12 @@ class SecretEnvelopeCodecTest {
     }
 
     @Test fun `batch key cache is bounded and evicted keys can be recovered from keystore`() {
-        val batches = List(10) { codec.encryptBatch(listOf("synthetic-$it")).single() }
+        val batches = List(70) { codec.encryptBatch(listOf("synthetic-$it")).single() }
         var reads = 0
         val reader = SecretEnvelopeCodec(SecretKeyProvider { reads++; key })
         batches.forEachIndexed { index, value -> assertThat(reader.decryptOrEmpty(value)).isEqualTo("synthetic-$index") }
         assertThat(reader.decryptOrEmpty(batches.first())).isEqualTo("synthetic-0")
-        assertThat(reads).isEqualTo(11)
+        assertThat(reads).isEqualTo(71)
         assertThat(runCatching { codec.encryptBatch(List(1_001) { "secret" }) }.isFailure).isTrue()
     }
 

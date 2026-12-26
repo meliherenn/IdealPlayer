@@ -62,7 +62,7 @@ class LiveTvViewModel @Inject constructor(
         viewModelScope.launch {
             playlistRepository.getActivePlaylistSummary().distinctUntilChangedBy { it?.id to it?.sourceRevision }
                 .collectLatest { playlist ->
-                    pager.clear()
+                    pager.clear(loadFollows = playlist != null)
                     selectionGeneration++
                     visibleEpgJob?.cancel()
                     catchupLoadJob?.cancel()

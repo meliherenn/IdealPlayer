@@ -84,6 +84,28 @@ class CatalogSelectionLoadingTest {
         stores += ViewModelStore().also { store -> store.put("test", it) }
     }
 
+    @Test fun `no list claims to be empty while its categories are still being read`() = runTest(dispatcher) {
+        // A running refresh holds these reads back for as long as it writes.
+        every { content.getMovieCategoryCounts(1) } returns kotlinx.coroutines.flow.flow { kotlinx.coroutines.awaitCancellation() }
+        every { content.getSeriesCategoryCounts(1) } returns kotlinx.coroutines.flow.flow { kotlinx.coroutines.awaitCancellation() }
+        every { content.getChannelGroups(1) } returns kotlinx.coroutines.flow.flow { kotlinx.coroutines.awaitCancellation() }
+        val movies = own(MoviesViewModel(playlists, content))
+        val series = own(SeriesViewModel(playlists, content))
+        val guide = own(TvGuideViewModel(playlists, content, epg))
+        runCurrent()
+        assertThat(movies.state.value.isLoading).isTrue()
+        assertThat(series.state.value.isLoading).isTrue()
+        assertThat(guide.state.value.isLoading).isTrue()
+        assertThat(guide.state.value.status).isNull()
+    }
+
+    @Test fun `without a playlist nothing is loading`() = runTest(dispatcher) {
+        every { playlists.getActivePlaylistSummary() } returns flowOf(null)
+        val movies = own(MoviesViewModel(playlists, content))
+        runCurrent()
+        assertThat(movies.state.value.isLoading).isFalse()
+    }
+
     @Test fun `movie category and sort changes publish loading atomically and clear a prior failure`() = runTest(dispatcher) {
         var pending: CompletableDeferred<CatalogPage<Movie>>? = null
         coEvery { content.getMoviesPage(any(), any(), any(), any(), any()) } coAnswers {

@@ -1,6 +1,7 @@
 package com.idealplayer.app.data.repository
 
 import android.content.Context
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteStatement
 import com.idealplayer.app.core.database.CategoryEntity
@@ -14,6 +15,17 @@ import com.idealplayer.app.data.parser.XtreamContentSection
 import timber.log.Timber
 import java.io.Closeable
 import java.io.File
+
+/** [storedId] is the main-database row this one continues, 0 for a new row. */
+internal data class StagedRow<T>(val rowId: Long, val storedId: Long, val value: T)
+
+/** What publication does with one staged row; a row that is stored as is already needs no write. */
+internal data class RowPlan(val rowId: Long, val storedId: Long, val write: Boolean, val missingArtwork: Int = 0)
+
+internal data class ArtworkRow(
+    val rowId: Long, val name: String, val epgChannelId: String, val year: Int,
+    val poster: String, val backdrop: String, val missing: Int
+)
 
 /**
  * Isolated SQLite database in application cache for staging large catalog imports
@@ -43,7 +55,8 @@ class CatalogStagingStore(
     private val lockFile = File(dbFile.path + ".lock")
     private val lockHandle: java.io.RandomAccessFile
     private val fileLock: java.nio.channels.FileLock
-    internal val stateIndex by lazy { CatalogStateIndex(requireDb(), secretCodec, dbLock) }
+    internal val artworkIndex by lazy { CatalogArtworkIndex(requireDb(), dbLock) }
+    internal val stateIndex by lazy { CatalogStateIndex(requireDb(), dbLock) }
 
     init {
         cleanupAbandoned(context.cacheDir)
@@ -73,7 +86,11 @@ class CatalogStagingStore(
                 epgChannelId TEXT NOT NULL,
                 catchupSource TEXT NOT NULL,
                 sortOrder INTEGER NOT NULL,
-                channelNumber INTEGER
+                channelNumber INTEGER,
+                searchKey TEXT NOT NULL,
+                missingArtwork INTEGER NOT NULL DEFAULT 0,
+                storedId INTEGER NOT NULL DEFAULT 0,
+                ready INTEGER NOT NULL DEFAULT 0
             )
         """.trimIndent())
 
@@ -99,7 +116,11 @@ class CatalogStagingStore(
                 categoryId INTEGER NOT NULL,
                 categoryName TEXT NOT NULL,
                 addedAt INTEGER NOT NULL,
-                sourceOrder INTEGER NOT NULL
+                sourceOrder INTEGER NOT NULL,
+                searchKey TEXT NOT NULL,
+                missingArtwork INTEGER NOT NULL DEFAULT 0,
+                storedId INTEGER NOT NULL DEFAULT 0,
+                ready INTEGER NOT NULL DEFAULT 0
             )
         """.trimIndent())
 
@@ -125,7 +146,11 @@ class CatalogStagingStore(
                 episodeCount INTEGER NOT NULL,
                 episodesRefreshedAt INTEGER NOT NULL,
                 addedAt INTEGER NOT NULL,
-                sourceOrder INTEGER NOT NULL
+                sourceOrder INTEGER NOT NULL,
+                searchKey TEXT NOT NULL,
+                missingArtwork INTEGER NOT NULL DEFAULT 0,
+                storedId INTEGER NOT NULL DEFAULT 0,
+                ready INTEGER NOT NULL DEFAULT 0
             )
         """.trimIndent())
 
@@ -143,7 +168,9 @@ class CatalogStagingStore(
                 duration INTEGER NOT NULL,
                 rating REAL NOT NULL,
                 containerExtension TEXT NOT NULL,
-                sourceEpisodeId TEXT NOT NULL
+                sourceEpisodeId TEXT NOT NULL,
+                storedId INTEGER NOT NULL DEFAULT 0,
+                ready INTEGER NOT NULL DEFAULT 0
             )
         """.trimIndent())
 
@@ -179,14 +206,13 @@ class CatalogStagingStore(
 
     fun insertChannels(channels: List<ChannelEntity>) = synchronized(dbLock) {
         if (channels.isEmpty()) return
-        stateIndex.channelArtwork(channels)
         stateIndex.expectChannels(channels)
         val database = requireDb()
         database.beginTransaction()
         try {
             val stmt: SQLiteStatement = database.compileStatement("""
-                INSERT INTO channels (streamId, name, logoUrl, groupTitle, streamUrl, epgChannelId, catchupSource, sortOrder, channelNumber)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO channels (streamId, name, logoUrl, groupTitle, streamUrl, epgChannelId, catchupSource, sortOrder, channelNumber, searchKey)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """.trimIndent())
             for (ch in channels) {
                 stmt.bindLong(1, ch.streamId.toLong())
@@ -198,6 +224,7 @@ class CatalogStagingStore(
                 stmt.bindString(7, secretCodec.encrypt(ch.catchupSource))
                 stmt.bindLong(8, ch.sortOrder.toLong())
                 if (ch.channelNumber != null) stmt.bindLong(9, ch.channelNumber.toLong()) else stmt.bindNull(9)
+                stmt.bindString(10, ch.searchKey)
                 stmt.executeInsert()
                 stmt.clearBindings()
             }
@@ -210,7 +237,6 @@ class CatalogStagingStore(
 
     fun insertMovies(movies: List<MovieEntity>) = synchronized(dbLock) {
         if (movies.isEmpty()) return
-        stateIndex.movieArtwork(movies)
         stateIndex.expectMovies(movies)
         val database = requireDb()
         database.beginTransaction()
@@ -218,8 +244,8 @@ class CatalogStagingStore(
             val stmt: SQLiteStatement = database.compileStatement("""
                 INSERT INTO movies (streamId, name, posterUrl, backdropUrl, streamUrl, genre, plot, castMembers,
                     director, releaseDate, year, duration, rating, imdbId, tmdbId, containerExtension,
-                    categoryId, categoryName, addedAt, sourceOrder)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    categoryId, categoryName, addedAt, sourceOrder, searchKey)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """.trimIndent())
             for (m in movies) {
                 stmt.bindLong(1, m.streamId.toLong())
@@ -242,6 +268,7 @@ class CatalogStagingStore(
                 stmt.bindString(18, m.categoryName)
                 stmt.bindLong(19, m.addedAt)
                 stmt.bindLong(20, m.sourceOrder.toLong())
+                stmt.bindString(21, m.searchKey)
                 stmt.executeInsert()
                 stmt.clearBindings()
             }
@@ -254,7 +281,6 @@ class CatalogStagingStore(
 
     fun insertSeries(series: List<SeriesEntity>) = synchronized(dbLock) {
         if (series.isEmpty()) return
-        stateIndex.seriesArtwork(series)
         stateIndex.expectSeries(series)
         val database = requireDb()
         database.beginTransaction()
@@ -262,8 +288,8 @@ class CatalogStagingStore(
             val stmt: SQLiteStatement = database.compileStatement("""
                 INSERT INTO series (seriesId, name, posterUrl, backdropUrl, genre, plot, castMembers,
                     director, releaseDate, year, rating, imdbId, tmdbId, categoryId, categoryName,
-                    seasonCount, episodeCount, episodesRefreshedAt, addedAt, sourceOrder)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    seasonCount, episodeCount, episodesRefreshedAt, addedAt, sourceOrder, searchKey)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """.trimIndent())
             for (s in series) {
                 stmt.bindLong(1, s.seriesId.toLong())
@@ -286,6 +312,7 @@ class CatalogStagingStore(
                 stmt.bindLong(18, s.episodesRefreshedAt)
                 stmt.bindLong(19, s.addedAt)
                 stmt.bindLong(20, s.sourceOrder.toLong())
+                stmt.bindString(21, s.searchKey)
                 stmt.executeInsert()
                 stmt.clearBindings()
             }
@@ -420,159 +447,204 @@ class CatalogStagingStore(
         }
     }
 
-    fun readChannels(limit: Int, offset: Int): List<ChannelEntity> {
-        val database = requireDb()
-        val list = mutableListOf<ChannelEntity>()
-        database.rawQuery("SELECT streamId, name, logoUrl, groupTitle, streamUrl, epgChannelId, catchupSource, sortOrder, channelNumber FROM channels ORDER BY id LIMIT ? OFFSET ?",
-            arrayOf(limit.toString(), offset.toString())).use { c ->
-            while (c.moveToNext()) {
-                list.add(ChannelEntity(
-                    playlistId = playlistId,
-                    streamId = c.getInt(0),
-                    name = c.getString(1),
-                    logoUrl = c.getString(2),
-                    groupTitle = c.getString(3),
-                    streamUrl = secretCodec.decryptOrEmpty(c.getString(4)),
-                    epgChannelId = c.getString(5),
-                    catchupSource = secretCodec.decryptOrEmpty(c.getString(6)),
-                    sortOrder = c.getInt(7),
-                    channelNumber = if (c.isNull(8)) null else c.getInt(8)
-                ))
-            }
+    /**
+     * New rows in list order, after [afterRowId]. With [ready] only the rows [CatalogPublisher] marked
+     * for writing, their addresses still in the permanent envelope.
+     */
+    internal fun readChannels(limit: Int, afterRowId: Long = 0, ready: Boolean = false): List<StagedRow<ChannelEntity>> =
+        readPage("streamId, name, logoUrl, groupTitle, streamUrl, epgChannelId, catchupSource, sortOrder, channelNumber, searchKey",
+            "channels", limit, afterRowId, ready) { c ->
+            ChannelEntity(
+                playlistId = playlistId,
+                streamId = c.getInt(0),
+                name = c.getString(1),
+                logoUrl = c.getString(2),
+                groupTitle = c.getString(3),
+                streamUrl = c.address(4, ready),
+                epgChannelId = c.getString(5),
+                catchupSource = c.address(6, ready),
+                sortOrder = c.getInt(7),
+                channelNumber = if (c.isNull(8)) null else c.getInt(8),
+                searchKey = c.getString(9)
+            )
         }
-        return list
+
+    internal fun readMovies(limit: Int, afterRowId: Long = 0, ready: Boolean = false): List<StagedRow<MovieEntity>> =
+        readPage("streamId, name, posterUrl, backdropUrl, streamUrl, genre, plot, castMembers, director, releaseDate, year, " +
+            "duration, rating, imdbId, tmdbId, containerExtension, categoryId, categoryName, addedAt, sourceOrder, searchKey",
+            "movies", limit, afterRowId, ready) { c ->
+            MovieEntity(
+                playlistId = playlistId,
+                streamId = c.getInt(0),
+                name = c.getString(1),
+                posterUrl = c.getString(2),
+                backdropUrl = c.getString(3),
+                streamUrl = c.address(4, ready),
+                genre = c.getString(5),
+                plot = c.getString(6),
+                cast = c.getString(7),
+                director = c.getString(8),
+                releaseDate = c.getString(9),
+                year = c.getInt(10),
+                duration = c.getInt(11),
+                rating = c.getDouble(12),
+                imdbId = c.getString(13),
+                tmdbId = c.getInt(14),
+                containerExtension = c.getString(15),
+                categoryId = c.getInt(16),
+                categoryName = c.getString(17),
+                addedAt = c.getLong(18),
+                sourceOrder = c.getInt(19),
+                searchKey = c.getString(20)
+            )
+        }
+
+    internal fun readSeries(limit: Int, afterRowId: Long = 0, ready: Boolean = false): List<StagedRow<SeriesEntity>> =
+        readPage("seriesId, name, posterUrl, backdropUrl, genre, plot, castMembers, director, releaseDate, year, rating, " +
+            "imdbId, tmdbId, categoryId, categoryName, seasonCount, episodeCount, episodesRefreshedAt, addedAt, sourceOrder, searchKey",
+            "series", limit, afterRowId, ready) { c ->
+            SeriesEntity(
+                playlistId = playlistId,
+                seriesId = c.getInt(0),
+                name = c.getString(1),
+                posterUrl = c.getString(2),
+                backdropUrl = c.getString(3),
+                genre = c.getString(4),
+                plot = c.getString(5),
+                cast = c.getString(6),
+                director = c.getString(7),
+                releaseDate = c.getString(8),
+                year = c.getInt(9),
+                rating = c.getDouble(10),
+                imdbId = c.getString(11),
+                tmdbId = c.getInt(12),
+                categoryId = c.getInt(13),
+                categoryName = c.getString(14),
+                seasonCount = c.getInt(15),
+                episodeCount = c.getInt(16),
+                episodesRefreshedAt = c.getLong(17),
+                addedAt = c.getLong(18),
+                sourceOrder = c.getInt(19),
+                searchKey = c.getString(20)
+            )
+        }
+
+    /** M3U episodes with the name of their series; the series row gets its id only on publication. */
+    internal fun readEpisodes(limit: Int, afterRowId: Long = 0, ready: Boolean = false): List<StagedRow<Pair<String, EpisodeEntity>>> =
+        readPage("seriesName, seasonNumber, episodeNumber, name, plot, posterUrl, streamUrl, duration, rating, containerExtension, sourceEpisodeId",
+            "episodes", limit, afterRowId, ready) { c ->
+            c.getString(0) to EpisodeEntity(
+                seriesId = 0L,
+                seasonNumber = c.getInt(1),
+                episodeNumber = c.getInt(2),
+                name = c.getString(3),
+                plot = c.getString(4),
+                posterUrl = c.getString(5),
+                streamUrl = c.address(6, ready),
+                duration = c.getInt(7),
+                rating = c.getDouble(8),
+                containerExtension = c.getString(9),
+                sourceEpisodeId = c.getString(10)
+            )
+        }
+
+    private fun <T> readPage(
+        columns: String, table: String, limit: Int, afterRowId: Long, ready: Boolean, map: (Cursor) -> T
+    ): List<StagedRow<T>> {
+        // The two plan columns come last, so the mappers can count from zero.
+        val planColumn = columns.count { it == ',' } + 1
+        return requireDb().rawQuery(
+            "SELECT $columns, id, storedId FROM $table WHERE id > ?${if (ready) " AND ready = 1" else ""} ORDER BY id LIMIT ?",
+            arrayOf(afterRowId.toString(), limit.toString())
+        ).use { c -> buildList {
+            while (c.moveToNext()) add(StagedRow(c.getLong(planColumn), c.getLong(planColumn + 1), map(c)))
+        } }
     }
 
-    fun readMovies(limit: Int, offset: Int): List<MovieEntity> {
+    private fun Cursor.address(column: Int, sealed: Boolean): String =
+        getString(column).let { if (sealed) it else secretCodec.decryptOrEmpty(it) }
+
+    /** Ids of the stored series the staged ones continue, by name; 0 for a new series. */
+    internal fun storedSeriesIds(names: Collection<String>): Map<String, Long> {
         val database = requireDb()
-        val list = mutableListOf<MovieEntity>()
-        database.rawQuery("""
-            SELECT streamId, name, posterUrl, backdropUrl, streamUrl, genre, plot, castMembers,
-                director, releaseDate, year, duration, rating, imdbId, tmdbId, containerExtension,
-                categoryId, categoryName, addedAt, sourceOrder
-            FROM movies ORDER BY id LIMIT ? OFFSET ?
-        """.trimIndent(), arrayOf(limit.toString(), offset.toString())).use { c ->
-            while (c.moveToNext()) {
-                list.add(MovieEntity(
-                    playlistId = playlistId,
-                    streamId = c.getInt(0),
-                    name = c.getString(1),
-                    posterUrl = c.getString(2),
-                    backdropUrl = c.getString(3),
-                    streamUrl = secretCodec.decryptOrEmpty(c.getString(4)),
-                    genre = c.getString(5),
-                    plot = c.getString(6),
-                    cast = c.getString(7),
-                    director = c.getString(8),
-                    releaseDate = c.getString(9),
-                    year = c.getInt(10),
-                    duration = c.getInt(11),
-                    rating = c.getDouble(12),
-                    imdbId = c.getString(13),
-                    tmdbId = c.getInt(14),
-                    containerExtension = c.getString(15),
-                    categoryId = c.getInt(16),
-                    categoryName = c.getString(17),
-                    addedAt = c.getLong(18),
-                    sourceOrder = c.getInt(19)
-                ))
-            }
+        database.execSQL("CREATE INDEX IF NOT EXISTS idx_series_name ON series(name)")
+        return names.associateWith { name ->
+            database.rawQuery("SELECT storedId FROM series WHERE name = ? ORDER BY id DESC LIMIT 1", arrayOf(name))
+                .use { if (it.moveToFirst()) it.getLong(0) else 0L }
         }
-        return list
     }
 
-    fun readSeries(limit: Int, offset: Int): List<SeriesEntity> {
-        val database = requireDb()
-        val list = mutableListOf<SeriesEntity>()
-        database.rawQuery("""
-            SELECT seriesId, name, posterUrl, backdropUrl, genre, plot, castMembers,
-                director, releaseDate, year, rating, imdbId, tmdbId, categoryId, categoryName,
-                seasonCount, episodeCount, episodesRefreshedAt, addedAt, sourceOrder
-            FROM series ORDER BY id LIMIT ? OFFSET ?
-        """.trimIndent(), arrayOf(limit.toString(), offset.toString())).use { c ->
-            while (c.moveToNext()) {
-                list.add(SeriesEntity(
-                    playlistId = playlistId,
-                    seriesId = c.getInt(0),
-                    name = c.getString(1),
-                    posterUrl = c.getString(2),
-                    backdropUrl = c.getString(3),
-                    genre = c.getString(4),
-                    plot = c.getString(5),
-                    cast = c.getString(6),
-                    director = c.getString(7),
-                    releaseDate = c.getString(8),
-                    year = c.getInt(9),
-                    rating = c.getDouble(10),
-                    imdbId = c.getString(11),
-                    tmdbId = c.getInt(12),
-                    categoryId = c.getInt(13),
-                    categoryName = c.getString(14),
-                    seasonCount = c.getInt(15),
-                    episodeCount = c.getInt(16),
-                    episodesRefreshedAt = c.getLong(17),
-                    addedAt = c.getLong(18),
-                    sourceOrder = c.getInt(19)
-                ))
+    internal fun savePlan(table: String, plans: List<RowPlan>) = inTransaction {
+        compileStatement("UPDATE $table SET storedId = ?, ready = ? WHERE id = ?").use { stmt ->
+            plans.forEach { plan ->
+                stmt.bindLong(1, plan.storedId)
+                stmt.bindLong(2, if (plan.write) 1L else 0L)
+                stmt.bindLong(3, plan.rowId)
+                stmt.executeUpdateDelete()
             }
         }
-        return list
+        plans.filter { it.missingArtwork != 0 }.forEach { plan ->
+            execSQL("UPDATE $table SET missingArtwork = ? WHERE id = ?", arrayOf<Any>(plan.missingArtwork, plan.rowId))
+        }
     }
 
-    fun readEpisodes(limit: Int, offset: Int): List<EpisodeEntity> {
-        val database = requireDb()
-        val list = mutableListOf<EpisodeEntity>()
-        database.rawQuery("""
-            SELECT seriesId, seasonNumber, episodeNumber, name,
-                plot, posterUrl, streamUrl, duration, rating, containerExtension, sourceEpisodeId
-            FROM episodes ORDER BY id LIMIT ? OFFSET ?
-        """.trimIndent(), arrayOf(limit.toString(), offset.toString())).use { c ->
-            while (c.moveToNext()) {
-                list.add(EpisodeEntity(
-                    seriesId = c.getLong(0),
-                    seasonNumber = c.getInt(1),
-                    episodeNumber = c.getInt(2),
-                    name = c.getString(3),
-                    plot = c.getString(4),
-                    posterUrl = c.getString(5),
-                    streamUrl = secretCodec.decryptOrEmpty(c.getString(6)),
-                    duration = c.getInt(7),
-                    rating = c.getDouble(8),
-                    containerExtension = c.getString(9),
-                    sourceEpisodeId = c.getString(10)
-                ))
-            }
-        }
-        return list
+    /** Artwork slots some row lacks ([lacking]) or some row has. */
+    internal fun artworkSlots(table: String, lacking: Boolean): Int = listOf(POSTER, BACKDROP).filter { slot ->
+        requireDb().rawQuery("SELECT 1 FROM $table WHERE missingArtwork & $slot ${if (lacking) "!=" else "="} 0 LIMIT 1", null)
+            .use { it.moveToFirst() }
+    }.sum()
+
+    /** The columns artwork matching needs, without opening any address. */
+    internal fun artworkPage(table: String, afterRowId: Long, limit: Int): List<ArtworkRow> {
+        val columns = if (table == "channels") "name, epgChannelId, 0, logoUrl, ''" else "name, '', year, posterUrl, backdropUrl"
+        return requireDb().rawQuery(
+            "SELECT id, $columns, missingArtwork FROM $table WHERE id > ? ORDER BY id LIMIT ?",
+            arrayOf(afterRowId.toString(), limit.toString())
+        ).use { c -> buildList {
+            while (c.moveToNext()) add(ArtworkRow(
+                rowId = c.getLong(0), name = c.getString(1), epgChannelId = c.getString(2), year = c.getInt(3),
+                poster = c.getString(4), backdrop = c.getString(5), missing = c.getInt(6)
+            ))
+        } }
     }
 
-    fun readM3uEpisodesWithSeriesName(limit: Int, offset: Int): List<Pair<String, EpisodeEntity>> {
-        val database = requireDb()
-        val list = mutableListOf<Pair<String, EpisodeEntity>>()
-        database.rawQuery("""
-            SELECT seriesName, seasonNumber, episodeNumber, name,
-                plot, posterUrl, streamUrl, duration, rating, containerExtension, sourceEpisodeId
-            FROM episodes WHERE seriesName != '' ORDER BY id LIMIT ? OFFSET ?
-        """.trimIndent(), arrayOf(limit.toString(), offset.toString())).use { c ->
-            while (c.moveToNext()) {
-                val seriesName = c.getString(0)
-                val episode = EpisodeEntity(
-                    seriesId = 0L,
-                    seasonNumber = c.getInt(1),
-                    episodeNumber = c.getInt(2),
-                    name = c.getString(3),
-                    plot = c.getString(4),
-                    posterUrl = c.getString(5),
-                    streamUrl = secretCodec.decryptOrEmpty(c.getString(6)),
-                    duration = c.getInt(7),
-                    rating = c.getDouble(8),
-                    containerExtension = c.getString(9),
-                    sourceEpisodeId = c.getString(10)
-                )
-                list.add(seriesName to episode)
+    /** [write] marks the row for writing; without it the value is only offered to other rows. */
+    internal fun saveArtwork(table: String, column: String, values: Map<Long, String>, write: Boolean) = inTransaction {
+        values.forEach { (rowId, value) ->
+            execSQL("UPDATE $table SET $column = ?${if (write) ", ready = 1" else ""} WHERE id = ?", arrayOf<Any>(value, rowId))
+        }
+    }
+
+    /** Replaces the import-scoped envelopes with permanent ones, so publishing only copies them. */
+    internal fun saveSealed(table: String, columns: List<String>, values: List<Pair<Long, List<String>>>) = inTransaction {
+        compileStatement("UPDATE $table SET ${columns.joinToString { "$it = ?" }} WHERE id = ?").use { stmt ->
+            values.forEach { (rowId, sealed) ->
+                sealed.forEachIndexed { index, value -> stmt.bindString(index + 1, value) }
+                stmt.bindLong(columns.size + 1, rowId)
+                stmt.executeUpdateDelete()
             }
         }
-        return list
+    }
+
+    internal fun sealedPage(table: String, columns: List<String>, afterRowId: Long, limit: Int): List<Pair<Long, List<String>>> =
+        requireDb().rawQuery(
+            "SELECT id, ${columns.joinToString()} FROM $table WHERE id > ? AND ready = 1 ORDER BY id LIMIT ?",
+            arrayOf(afterRowId.toString(), limit.toString())
+        ).use { c -> buildList {
+            while (c.moveToNext()) add(c.getLong(0) to columns.indices.map { secretCodec.decryptOrEmpty(c.getString(it + 1)) })
+        } }
+
+    internal fun readyCount(table: String): Int = queryCount("$table WHERE ready = 1")
+
+    private inline fun inTransaction(block: SQLiteDatabase.() -> Unit) = synchronized(dbLock) {
+        val database = requireDb()
+        database.beginTransaction()
+        try {
+            database.block()
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
     }
 
     fun readCategories(limit: Int, offset: Int): List<CategoryEntity> {
@@ -622,6 +694,10 @@ class CatalogStagingStore(
     }
 
     companion object {
+        /** Bits of the missingArtwork column. A channel logo counts as its poster. */
+        internal const val POSTER = 1
+        internal const val BACKDROP = 2
+
         /** Locked imports are never removed; scan work is capped on every new import. */
         internal fun cleanupAbandoned(cacheDir: File) {
             if (!cacheDir.isDirectory) return

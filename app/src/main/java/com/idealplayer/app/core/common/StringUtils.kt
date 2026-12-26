@@ -75,6 +75,12 @@ object StringUtils {
                 .replace(whitespacePattern, " ")
         }
 
+        // Catalog refreshes run this for every title, and each pattern scans the whole text. Skip
+        // the ones that need a character the title does not have.
+        val hasDigit = title.any(Char::isDigit)
+        val hasParenthesis = '(' in title
+        val hasBracket = '[' in title
+
         var clean = title
 
         // Provider catalogs commonly prepend locale/content buckets. Remove only tokens that
@@ -85,7 +91,7 @@ object StringUtils {
         )
 
         // 1. Remove common file extensions and tags
-        clean = clean.replace(fileExtensionsPattern, "")
+        if ('.' in title) clean = clean.replace(fileExtensionsPattern, "")
 
         // 2. Remove quality and codec tags (more comprehensive)
         clean = clean.replace(qualityTagsPattern, "")
@@ -94,21 +100,23 @@ object StringUtils {
         clean = clean.replace(displayTagsPattern, "")
 
         // 4. Remove S01E01, S01, E01 style tags
-        clean = clean.replace(episodeTagsPattern, "")
+        if (hasDigit) clean = clean.replace(episodeTagsPattern, "")
 
         // 5. Remove language, dubbing, sub tags
         clean = clean.replace(languageTagsPattern, "")
-        clean = clean.replace(languageAnnotationsPattern, "")
+        if (hasParenthesis || hasBracket) clean = clean.replace(languageAnnotationsPattern, "")
 
         // 6. Remove year in parentheses or brackets (but save for later use)
-        clean = clean.replace(wrappedYearPattern, "")
-        clean = clean.replace(standaloneYearPattern, "")
+        if (hasDigit) {
+            clean = clean.replace(wrappedYearPattern, "")
+            clean = clean.replace(standaloneYearPattern, "")
+        }
 
         // 7. Remove content commonly inside brackets or parentheses that is noise
         // e.g. [TR-EN], (ProviderName) — but be careful not to remove meaningful parenthetical names
-        clean = clean.replace(bracketNotesPattern, "")
+        if (hasBracket) clean = clean.replace(bracketNotesPattern, "")
         // Only remove parenthetical content if it looks like noise (short, has numbers/special chars)
-        clean = clean.replace(shortParenthesesPattern, "")
+        if (hasParenthesis) clean = clean.replace(shortParenthesesPattern, "")
 
         // 8. Normalize quote/separator punctuation so provider titles still match TMDB titles.
         // Example: "Doctor Who" Joy to the World -> Doctor Who Joy to the World

@@ -22,7 +22,8 @@ internal data class CatalogPageState<T>(
 
 /** One source/selection owns every page, including refreshes and append retries. */
 internal class CatalogPager<T>(private val pageSize: Int = 60, private val keyOf: (T) -> Any? = { it }) {
-    private val mutable = MutableStateFlow(CatalogPageState<T>())
+    // Nothing was asked yet, so "empty" would be a claim about a list nobody has read.
+    private val mutable = MutableStateFlow(CatalogPageState<T>(isLoading = true))
     val state = mutable.asStateFlow()
     private var generation = 0L
     private var job: Job? = null
@@ -32,13 +33,17 @@ internal class CatalogPager<T>(private val pageSize: Int = 60, private val keyOf
     private var retryTarget = pageSize
     private val replacements = mutableMapOf<Any?, T>()
 
-    fun clear() {
+    /**
+     * [loadFollows] keeps the state loading until [reset]. What a screen needs before its first page,
+     * such as category counts, can wait on a running refresh; the list must not look empty meanwhile.
+     */
+    fun clear(loadFollows: Boolean = false) {
         generation++
         job?.cancel()
         scope = null
         fetch = null
         replacements.clear()
-        mutable.value = CatalogPageState(generation = generation)
+        mutable.value = CatalogPageState(isLoading = loadFollows, generation = generation)
     }
 
     fun reset(

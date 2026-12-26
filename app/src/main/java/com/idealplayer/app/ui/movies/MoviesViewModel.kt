@@ -44,7 +44,7 @@ class MoviesViewModel @Inject constructor(
             playlistRepository.getActivePlaylistSummary()
                 .distinctUntilChangedBy { it?.id to it?.sourceRevision }
                 .collectLatest { playlist ->
-                    pager.clear()
+                    pager.clear(loadFollows = playlist != null)
                     sourceScope = null
                     activePlaylistId = playlist?.id
                     _state.value = MoviesState(isLoading = playlist != null)

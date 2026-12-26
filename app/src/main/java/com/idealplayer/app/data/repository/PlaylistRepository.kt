@@ -209,7 +209,7 @@ class PlaylistRepository @Inject constructor(
             activeEpgSyncJobs.remove(playlist.id)?.cancel()
 
             database.withTransaction {
-                replacePlaylistContent(playlist.id)
+                deletePlaylistContent(playlist.id)
                 playlistDao.delete(playlist.toSecureEntity(secretCodec))
             }
             settingsDataStore.clearEpgDiscoveryNegativeAttempt(playlist.id)
@@ -333,47 +333,51 @@ class PlaylistRepository @Inject constructor(
                 currentCoroutineContext().ensureActive()
 
                 val syncTime = System.currentTimeMillis()
-                var persistedItems = 0
-                val onItemsPersisted: (Int) -> Unit = { count ->
-                    persistedItems += count
+                // Categories are written with the rest at the end and need no preparation.
+                val itemsToPrepare = totalItems - staging.categoryCount()
+                var preparedItems = 0
+                val onItemsPrepared: (Int) -> Unit = { count ->
+                    preparedItems += count
                     reportCatalogSync(
                         playlistId = playlist.id,
                         stage = CatalogSyncStage.PERSISTING_CATALOG,
-                        processedItems = persistedItems,
-                        totalItems = totalItems
+                        processedItems = preparedItems,
+                        totalItems = itemsToPrepare
                     )
                 }
                 reportCatalogSync(
                     playlistId = playlist.id,
                     stage = CatalogSyncStage.PERSISTING_CATALOG,
-                    totalItems = totalItems
+                    totalItems = itemsToPrepare
                 )
 
-                val publishingStarted = System.nanoTime()
-                database.withTransaction {
+                val publisher = CatalogPublisher(
+                    channelDao, movieDao, seriesDao, episodeDao, categoryDao, secretCodec, staging,
+                    sections = loadedSections,
+                    listHasEpisodes = normalizedPlaylist.type != PlaylistType.XTREAM_CODES,
+                    syncTime = syncTime
+                )
+                val preparingStarted = System.nanoTime()
+                publisher.prepare(onItemsPrepared)
+                Timber.d("Catalog preparation: items=%d elapsedMs=%d", totalItems,
+                    (System.nanoTime() - preparingStarted) / 1_000_000)
+
+                reportCatalogSync(playlist.id, CatalogSyncStage.FINALIZING)
+                var publishingStarted = 0L
+                val written = database.withTransaction {
+                    publishingStarted = System.nanoTime()
                     currentCoroutineContext().ensureActive()
                     check(playlistDao.getById(playlist.id)?.sourceIdentity() == expectedSource) {
                         "Playlist source changed during synchronization"
                     }
-                    snapshotExistingContent(staging, playlist.id, loadedSections)
-
-                    replacePlaylistContent(playlist.id, loadedSections)
-                    publishStagedCatalog(
-                        staging = staging,
-                        playlistId = playlist.id,
-                        preserveExistingEpisodes = normalizedPlaylist.type == PlaylistType.XTREAM_CODES &&
-                            XtreamContentSection.SERIES in loadedSections,
-                        syncTime = syncTime,
-                        onItemsPersisted = onItemsPersisted
-                    )
-
-                    reportCatalogSync(playlist.id, CatalogSyncStage.FINALIZING)
-                    val channelCount = channelDao.countByPlaylist(playlist.id)
-                    val movieCount = movieDao.countByPlaylist(playlist.id)
-                    val seriesCount = seriesDao.countByPlaylist(playlist.id)
-                    playlistDao.updateCounts(playlist.id, channelCount, movieCount, seriesCount)
+                    publisher.publish().also {
+                        val channelCount = channelDao.countByPlaylist(playlist.id)
+                        val movieCount = movieDao.countByPlaylist(playlist.id)
+                        val seriesCount = seriesDao.countByPlaylist(playlist.id)
+                        playlistDao.updateCounts(playlist.id, channelCount, movieCount, seriesCount)
+                    }
                 }
-                Timber.d("Catalog publication: items=%d elapsedMs=%d", totalItems,
+                Timber.d("Catalog publication: written=%d elapsedMs=%d", written,
                     (System.nanoTime() - publishingStarted) / 1_000_000)
 
                 val epgDiscoverySeed = when (normalizedPlaylist.type) {
@@ -636,98 +640,6 @@ class PlaylistRepository @Inject constructor(
         )
     }
 
-    private suspend fun publishStagedCatalog(
-        staging: CatalogStagingStore,
-        playlistId: Long,
-        preserveExistingEpisodes: Boolean,
-        syncTime: Long,
-        onItemsPersisted: (Int) -> Unit
-    ) {
-        val totalChannels = staging.channelCount()
-        var offset = 0
-        while (offset < totalChannels) {
-            currentCoroutineContext().ensureActive()
-            val chunk = staging.readChannels(limit = INSERT_CHUNK_SIZE, offset = offset)
-            if (chunk.isEmpty()) break
-            val prepared = staging.stateIndex.mergeChannels(chunk)
-                .encryptSecrets(secretCodec)
-            channelDao.insertAll(prepared)
-            onItemsPersisted(chunk.size)
-            offset += chunk.size
-        }
-
-        val totalMovies = staging.movieCount()
-        offset = 0
-        while (offset < totalMovies) {
-            currentCoroutineContext().ensureActive()
-            val chunk = staging.readMovies(limit = INSERT_CHUNK_SIZE, offset = offset)
-            if (chunk.isEmpty()) break
-            val prepared = staging.stateIndex.mergeMovies(chunk, syncTime)
-                .encryptSecrets(secretCodec)
-            movieDao.insertAll(prepared)
-            onItemsPersisted(chunk.size)
-            offset += chunk.size
-        }
-
-        val totalSeries = staging.seriesCount()
-        offset = 0
-        while (offset < totalSeries) {
-            currentCoroutineContext().ensureActive()
-            val chunk = staging.readSeries(limit = INSERT_CHUNK_SIZE, offset = offset)
-            if (chunk.isEmpty()) break
-            val prepared = staging.stateIndex.mergeSeries(chunk, syncTime)
-            seriesDao.insertAll(prepared)
-            onItemsPersisted(chunk.size)
-            offset += chunk.size
-        }
-
-        if (preserveExistingEpisodes) {
-            var afterId = 0L
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val page = staging.stateIndex.episodePage(afterId, INSERT_CHUNK_SIZE)
-                if (page.isEmpty()) break
-                val survivingIds = seriesDao.getSurvivingIds(playlistId, page.map { it.seriesId }.distinct()).toSet()
-                episodeDao.insertAll(page.filter { it.seriesId in survivingIds }.encryptSecrets(secretCodec))
-                afterId = page.last().id
-            }
-        }
-
-        // Insert staged M3U episodes and link with seriesId
-        val totalM3uEpisodes = staging.episodeCount()
-        var epOffset = 0
-        while (epOffset < totalM3uEpisodes) {
-            currentCoroutineContext().ensureActive()
-            val chunk = staging.readM3uEpisodesWithSeriesName(limit = INSERT_CHUNK_SIZE, offset = epOffset)
-            if (chunk.isEmpty()) break
-            val storedSeries = seriesDao.getByNames(playlistId, chunk.map { it.first }.distinct()).associateBy { it.name }
-            val resolvedEpisodes = staging.stateIndex.mergeEpisodes(chunk.mapNotNull { (seriesName, ep) ->
-                val series = storedSeries[seriesName] ?: return@mapNotNull null
-                ep.copy(seriesId = series.id)
-            })
-
-            if (resolvedEpisodes.isNotEmpty()) {
-                val encrypted = resolvedEpisodes.encryptSecrets(secretCodec)
-                episodeDao.insertAll(encrypted)
-            }
-            onItemsPersisted(chunk.size)
-            epOffset += chunk.size
-        }
-
-        if (totalM3uEpisodes > 0) seriesDao.recountEpisodes(playlistId)
-
-        val totalCategories = staging.categoryCount()
-        var catOffset = 0
-        while (catOffset < totalCategories) {
-            currentCoroutineContext().ensureActive()
-            val chunk = staging.readCategories(limit = INSERT_CHUNK_SIZE, offset = catOffset)
-            if (chunk.isEmpty()) break
-            categoryDao.insertAll(chunk)
-            onItemsPersisted(chunk.size)
-            catOffset += chunk.size
-        }
-    }
-
     /**
      * Reads the start of the address the way the import does. A bare status check calls a login
      * page or an error page with HTTP 200 "successful".
@@ -773,23 +685,12 @@ class PlaylistRepository @Inject constructor(
         return file.inputStream()
     }
 
-    private suspend fun replacePlaylistContent(
-        playlistId: Long,
-        sections: Set<XtreamContentSection> = XtreamContentSection.entries.toSet()
-    ) {
-        if (XtreamContentSection.LIVE in sections) {
-            channelDao.deleteByPlaylist(playlistId)
-            categoryDao.deleteByPlaylistAndContentType(playlistId, ContentType.LIVE.name)
-        }
-        if (XtreamContentSection.MOVIES in sections) {
-            movieDao.deleteByPlaylist(playlistId)
-            categoryDao.deleteByPlaylistAndContentType(playlistId, ContentType.MOVIE.name)
-        }
-        if (XtreamContentSection.SERIES in sections) {
-            episodeDao.deleteByPlaylist(playlistId)
-            seriesDao.deleteByPlaylist(playlistId)
-            categoryDao.deleteByPlaylistAndContentType(playlistId, ContentType.SERIES.name)
-        }
+    private suspend fun deletePlaylistContent(playlistId: Long) {
+        channelDao.deleteByPlaylist(playlistId)
+        movieDao.deleteByPlaylist(playlistId)
+        episodeDao.deleteByPlaylist(playlistId)
+        seriesDao.deleteByPlaylist(playlistId)
+        categoryDao.deleteByPlaylist(playlistId)
     }
 
     private suspend fun syncDiscoveredEpg(
@@ -1048,49 +949,6 @@ class PlaylistRepository @Inject constructor(
             if (page.isEmpty()) return false
             if (epgRepository.getCurrentProgramsForChannels(page.map { it.toCatalogModel() }).isNotEmpty()) return true
             afterId = page.last().id
-        }
-    }
-
-    private suspend fun snapshotExistingContent(
-        staging: CatalogStagingStore,
-        playlistId: Long,
-        sections: Set<XtreamContentSection>
-    ) {
-        val index = staging.stateIndex
-        suspend fun <T> copyPages(load: suspend (Long) -> List<T>, id: (T) -> Long, save: (List<T>) -> Unit) {
-            var afterId = 0L
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val page = load(afterId)
-                if (page.isEmpty()) break
-                save(page)
-                afterId = id(page.last())
-            }
-        }
-        if (XtreamContentSection.LIVE in sections) copyPages(
-            { channelDao.getRefreshPage(playlistId, it, INSERT_CHUNK_SIZE) }, ChannelEntity::id
-        ) { rows ->
-            // Provider IDs own Xtream identity; old URLs are not needed for merging state.
-            // M3U rows still need their plaintext URL as the natural identity.
-            val clear = rows.map { if (it.streamId > 0) it else it.decryptSecrets(secretCodec) }
-            index.rememberChannels(clear)
-            index.channelArtwork(clear)
-        }
-        if (XtreamContentSection.MOVIES in sections) copyPages(
-            { movieDao.getRefreshPage(playlistId, it, INSERT_CHUNK_SIZE) }, MovieEntity::id
-        ) { rows ->
-            val clear = rows.map { if (it.streamId > 0) it else it.decryptSecrets(secretCodec) }
-            index.rememberMovies(clear)
-            index.movieArtwork(clear)
-        }
-        if (XtreamContentSection.SERIES in sections) {
-            copyPages({ seriesDao.getRefreshPage(playlistId, it, INSERT_CHUNK_SIZE) }, SeriesEntity::id) {
-                index.rememberSeries(it)
-                index.seriesArtwork(it)
-            }
-            copyPages({ episodeDao.getRefreshPage(playlistId, it, INSERT_CHUNK_SIZE) }, EpisodeEntity::id) { rows ->
-                index.rememberEpisodes(rows.map { it.decryptSecrets(secretCodec) })
-            }
         }
     }
 

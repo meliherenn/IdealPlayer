@@ -76,10 +76,21 @@ internal class AndroidKeystoreSecretKeyProvider @Inject constructor() : Resettab
 class SecretEnvelopeCodec private constructor(
     private val provider: SecretKeyProvider
 ) {
-    // Bounded, process-only cache of authenticated batch keys; no raw keys reach disk.
-    private val batchKeys = object : LinkedHashMap<String, SecretKey>(8, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SecretKey>?) = size > 8
+    // Bounded, process-only cache of authenticated batch keys; no raw keys reach disk. A catalog
+    // refreshed many times holds rows of many batches, and each miss costs a Keystore call.
+    private val batchKeys = object : LinkedHashMap<String, SecretKey>(MAX_BATCH_KEYS, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SecretKey>?) = size > MAX_BATCH_KEYS
     }
+    // Looking up a provider for a new Cipher takes longer than encrypting an address, so software
+    // keys share one per thread. Keystore keys need a Cipher of their own provider.
+    private val softwareCipher = ThreadLocal<Cipher>()
+
+    private inline fun cipherFor(key: SecretKey, init: Cipher.() -> Unit): Cipher {
+        if (key !is SecretKeySpec) return Cipher.getInstance(TRANSFORMATION).apply(init)
+        // Shared only after it worked: a failed first init leaves a Cipher without any provider.
+        return (softwareCipher.get() ?: Cipher.getInstance(TRANSFORMATION)).apply(init).also(softwareCipher::set)
+    }
+
     @Inject internal constructor(keyProvider: AndroidKeystoreSecretKeyProvider) : this(
         keyProvider as SecretKeyProvider
     )
@@ -128,7 +139,7 @@ class SecretEnvelopeCodec private constructor(
     }
 
     private fun seal(bytes: ByteArray, key: SecretKey, aad: ByteArray): String {
-        val cipher = Cipher.getInstance(TRANSFORMATION).apply {
+        val cipher = cipherFor(key) {
             // Android Keystore keys created with randomized encryption reject caller-provided
             // IVs. Let the provider generate a fresh random GCM IV, then persist it in the
             // envelope for decryption. Software-backed test keys follow the same contract.
@@ -179,11 +190,10 @@ class SecretEnvelopeCodec private constructor(
         val decoder = Base64.getUrlDecoder()
         val iv = decoder.decode(parts[0])
         require(iv.size == IV_BYTES)
-        return Cipher.getInstance(TRANSFORMATION).run {
+        return cipherFor(key) {
             init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
             updateAAD(aad)
-            doFinal(decoder.decode(parts[1]))
-        }
+        }.doFinal(decoder.decode(parts[1]))
     }
 
     fun decryptOrEmpty(value: String): String = when (val result = decode(value)) {
@@ -217,6 +227,7 @@ class SecretEnvelopeCodec private constructor(
         const val BATCH_PREFIX = "enc:v2:"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val IV_BYTES = 12
+        private const val MAX_BATCH_KEYS = 64
         private const val TAG_BITS = 128
         private val KEY_RETRY_DELAYS_MS = longArrayOf(50, 200, 500)
         private val AAD = "IdealPlayer:source-secret:v1".toByteArray(Charsets.UTF_8)

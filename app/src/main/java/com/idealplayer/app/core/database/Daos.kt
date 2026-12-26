@@ -138,6 +138,17 @@ interface ChannelDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(channels: List<ChannelEntity>)
 
+    /** At most 999 ids; older SQLite versions accept no more. */
+    @Query("SELECT * FROM channels WHERE id IN (:ids)")
+    suspend fun getByIds(ids: List<Long>): List<ChannelEntity>
+
+    /** Changes stored rows in place, touching only the indexes whose columns differ. */
+    @Update
+    suspend fun updateAll(channels: List<ChannelEntity>)
+
+    @Query("DELETE FROM channels WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
     @Query("UPDATE channels SET isFavorite = :favorite WHERE id = :id")
     suspend fun setFavorite(id: Long, favorite: Boolean)
 
@@ -269,6 +280,17 @@ interface MovieDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(movies: List<MovieEntity>)
 
+    /** At most 999 ids; older SQLite versions accept no more. */
+    @Query("SELECT * FROM movies WHERE id IN (:ids)")
+    suspend fun getByIds(ids: List<Long>): List<MovieEntity>
+
+    /** Changes stored rows in place, touching only the indexes whose columns differ. */
+    @Update
+    suspend fun updateAll(movies: List<MovieEntity>)
+
+    @Query("DELETE FROM movies WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
     @Update
     suspend fun update(entity: MovieEntity)
 
@@ -334,9 +356,6 @@ interface MovieDao {
 interface SeriesDao {
     @Query("SELECT * FROM series WHERE playlistId = :playlistId AND name IN (:names)")
     suspend fun getByNames(playlistId: Long, names: List<String>): List<SeriesEntity>
-
-    @Query("SELECT id FROM series WHERE playlistId = :playlistId AND id IN (:ids)")
-    suspend fun getSurvivingIds(playlistId: Long, ids: List<Long>): List<Long>
 
     @Query("UPDATE series SET episodeCount = (SELECT COUNT(*) FROM episodes WHERE episodes.seriesId = series.id), seasonCount = (SELECT COUNT(DISTINCT seasonNumber) FROM episodes WHERE episodes.seriesId = series.id) WHERE playlistId = :playlistId")
     suspend fun recountEpisodes(playlistId: Long)
@@ -420,6 +439,17 @@ interface SeriesDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(series: List<SeriesEntity>)
 
+    /** At most 999 ids; older SQLite versions accept no more. */
+    @Query("SELECT * FROM series WHERE id IN (:ids)")
+    suspend fun getByIds(ids: List<Long>): List<SeriesEntity>
+
+    /** Changes stored rows in place, touching only the indexes whose columns differ. */
+    @Update
+    suspend fun updateAll(series: List<SeriesEntity>)
+
+    @Query("DELETE FROM series WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
     @Update
     suspend fun update(entity: SeriesEntity)
 
@@ -499,6 +529,20 @@ interface EpisodeDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(episodes: List<EpisodeEntity>)
+
+    /** At most 999 ids; older SQLite versions accept no more. */
+    @Query("SELECT * FROM episodes WHERE id IN (:ids)")
+    suspend fun getByIds(ids: List<Long>): List<EpisodeEntity>
+
+    /** Changes stored rows in place, touching only the indexes whose columns differ. */
+    @Update
+    suspend fun updateAll(episodes: List<EpisodeEntity>)
+
+    @Query("DELETE FROM episodes WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
+    @Query("DELETE FROM episodes WHERE seriesId IN (:seriesIds)")
+    suspend fun deleteBySeriesIds(seriesIds: List<Long>)
 
     @Query("UPDATE episodes SET lastPosition = :position, totalDuration = :total, lastWatched = :time WHERE id = :id")
     suspend fun updateProgress(id: Long, position: Long, total: Long, time: Long = System.currentTimeMillis())

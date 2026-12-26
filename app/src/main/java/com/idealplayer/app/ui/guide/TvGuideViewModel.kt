@@ -65,7 +65,7 @@ class TvGuideViewModel @Inject constructor(
             playlistRepository.getActivePlaylistSummary()
                 .distinctUntilChangedBy { it?.id to it?.sourceRevision }
                 .collectLatest { playlist ->
-                    pager.clear()
+                    pager.clear(loadFollows = playlist != null)
                     sourceScope = null
                     _state.value = TvGuideState(playlist = playlist, isLoading = playlist != null)
                     if (playlist == null) return@collectLatest
