@@ -6,10 +6,9 @@ export default async (request) => {
   return handlePairingRequest(request, store);
 };
 
-// Free plan allows up to 2 code-based rateLimit rules per project. Keeping all pairing routes
-// in one function with two static URLPattern paths stays within the Free tier allowance.
+// The Free plan allows 2 code-based rateLimit rules per project: this one and open-pairing.mjs.
 export const config = {
-  path: ["/api/v2/pairings", "/api/v2/pairings/*"],
+  path: "/api/v2/pairings/*",
   rateLimit: {
     windowLimit: 120,
     windowSize: 60,

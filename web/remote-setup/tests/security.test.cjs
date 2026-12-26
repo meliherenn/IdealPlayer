@@ -364,6 +364,34 @@ test("Turkish error states map cleanly for expired (410), already used (409), an
   assert.match(largePage.element("#resultTitle").textContent, /Veri çok büyük/);
 });
 
+test("a rate limited key check is repeated on the next submit instead of staying stuck", async () => {
+  const tv = await makeTvKeyPair();
+  let limited = true;
+  const page = load({
+    search: "?code=A7K9Q2BC",
+    hash: `#k=${tv.publicKey}`,
+    formValues: {
+      name: "Salon",
+      serverUrl: "https://portal.example.test",
+      username: "user",
+      password: "synthetic-password",
+    },
+    fetchImpl: async (url, init) => {
+      if (limited) return new Response("", { status: 429 });
+      if (init.method === "GET") {
+        return new Response(JSON.stringify({ publicKey: tv.publicKey }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "ready" }), { status: 200 });
+    },
+  });
+  await vm.runInContext("setup.keyFetchPromise", page.context);
+  assert.equal(page.element("#pairingState").textContent, "Çok Fazla İstek");
+
+  limited = false;
+  await page.element("#setupForm").listeners.submit({ preventDefault() {} });
+  assert.equal(page.element("#pairingState").textContent, "Gönderildi");
+});
+
 test("editing pairing code manually drops QR fragment binding and requires fingerprint confirmation", async () => {
   const tvQr = await makeTvKeyPair();
   const tvOther = await makeTvKeyPair();

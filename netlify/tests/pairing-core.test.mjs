@@ -8,6 +8,7 @@ import { createRequire } from "node:module";
 
 import {
   MAX_CIPHERTEXT_BYTES,
+  MAX_READY_DOWNLOADS,
   PAIRING_TTL_MS,
   createMemoryPairingStore,
   handlePairingRequest,
@@ -148,7 +149,7 @@ test("full v2 lifecycle: open, key fetch, submit once, poll, decrypt, and delete
   assert.deepEqual(decrypted, payload);
 
   // Record remains until DELETE ACK
-  assert.equal(store.size(), 1);
+  assert.ok(await store.getWithEtag(code));
 
   // 7. TV ACKs with DELETE
   const deleteRes = await handlePairingRequest(
@@ -367,6 +368,93 @@ test("purgeExpiredPairings removes expired and malformed entries while preservin
   assert.equal(result.deleted, 2);
   assert.equal(store.size(), 1);
   assert.ok(await store.getWithEtag("G5S8V9NP"));
+});
+
+async function openAndSubmit(store, tv, code, now) {
+  await handlePairingRequest(
+    makeRequest("/api/v2/pairings", {
+      method: "POST",
+      body: JSON.stringify({ code, publicKey: tv.publicKey, claimHash: tv.claimHash }),
+    }),
+    store,
+    { now },
+  );
+  const envelope = await cryptoLib.encryptPayload({ type: "M3U_URL" }, tv.publicKey, code);
+  const submitted = await handlePairingRequest(
+    makeRequest(`/api/v2/pairings/${code}/payload`, { method: "POST", body: JSON.stringify(envelope) }),
+    store,
+    { now },
+  );
+  assert.equal(submitted.status, 200);
+}
+
+test("a ready payload can be fetched again after a dropped download, but not without limit", async () => {
+  const store = createMemoryPairingStore();
+  const now = () => Date.parse("2026-12-08T12:00:00.000Z");
+  const tv = await generateTvIdentity();
+  await openAndSubmit(store, tv, "F4R7U8LM", now);
+  const poll = () =>
+    handlePairingRequest(
+      makeRequest("/api/v2/pairings/F4R7U8LM", {
+        headers: { Authorization: `Bearer ${tv.claimSecret}` },
+      }),
+      store,
+      { now },
+    );
+
+  for (let i = 0; i < MAX_READY_DOWNLOADS; i += 1) {
+    assert.equal((await poll()).status, 200);
+  }
+  assert.equal((await poll()).status, 404);
+  assert.equal(store.size(), 0);
+});
+
+test("acknowledging a payload removes the record and its download counter", async () => {
+  const store = createMemoryPairingStore();
+  const now = () => Date.parse("2026-12-08T12:00:00.000Z");
+  const tv = await generateTvIdentity();
+  await openAndSubmit(store, tv, "F4R7U8LM", now);
+  const headers = { Authorization: `Bearer ${tv.claimSecret}` };
+  await handlePairingRequest(makeRequest("/api/v2/pairings/F4R7U8LM", { headers }), store, { now });
+  assert.equal(store.size(), 2);
+
+  const ack = await handlePairingRequest(
+    makeRequest("/api/v2/pairings/F4R7U8LM", { method: "DELETE", headers }),
+    store,
+    { now },
+  );
+  assert.equal(ack.status, 204);
+  assert.equal(store.size(), 0);
+});
+
+test("purge skips an unreadable record and does not download the ones with a known expiry", async () => {
+  const deleted = [];
+  const downloaded = [];
+  const store = {
+    async *listKeys() {
+      yield "BROKEN22";
+      yield "EXPIRED2";
+      yield "ACTIVE22";
+      yield "LEGACY22";
+    },
+    async getExpiresAt(key) {
+      if (key === "BROKEN22") throw new Error("storage unavailable");
+      return { EXPIRED2: "2026-12-08T11:00:00.000Z", ACTIVE22: "2026-12-08T13:00:00.000Z" }[key] ?? null;
+    },
+    async getWithEtag(key) {
+      downloaded.push(key);
+      return { data: { expiresAt: "2026-12-08T11:00:00.000Z" }, etag: "1" };
+    },
+    async delete(key) {
+      deleted.push(key);
+    },
+  };
+  const result = await purgeExpiredPairings(store, {
+    now: () => Date.parse("2026-12-08T12:00:00.000Z"),
+  });
+  assert.deepEqual(result, { scanned: 4, deleted: 2, failed: 1 });
+  assert.deepEqual(deleted, ["EXPIRED2", "LEGACY22"]);
+  assert.deepEqual(downloaded, ["LEGACY22"]);
 });
 
 test("validation rejects bad code patterns, invalid public keys, bad IVs, and oversized ciphertexts", async () => {

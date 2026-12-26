@@ -23,6 +23,11 @@ export const MAX_CIPHERTEXT_BASE64URL_LENGTH = Math.ceil((MAX_CIPHERTEXT_BYTES *
 export const MAX_OPEN_REQUEST_BYTES = 4 * 1024;
 export const MAX_PAYLOAD_REQUEST_BYTES = MAX_CIPHERTEXT_BASE64URL_LENGTH + 64 * 1024;
 
+// The TV needs one download; the rest covers dropped connections and app restarts. Past the cap
+// the pairing is closed so one code cannot be used to pull the 4 MB record over and over.
+export const MAX_READY_DOWNLOADS = 10;
+const DOWNLOAD_COUNTER_SUFFIX = ".downloads";
+
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
 const BEARER_PATTERN = /^Bearer ([A-Za-z0-9_-]{43})$/;
 const subtle = globalThis.crypto?.subtle ?? webcrypto.subtle;
@@ -41,6 +46,9 @@ export function createMemoryPairingStore() {
       const entry = entries.get(key);
       if (!entry) return null;
       return { data: structuredClone(entry.data), etag: entry.etag };
+    },
+    async getExpiresAt(key) {
+      return entries.get(key)?.data?.expiresAt ?? null;
     },
     async setIfNew(key, value) {
       if (entries.has(key)) return { modified: false };
@@ -206,18 +214,54 @@ export async function purgeExpiredPairings(store, options = {}) {
   const nowMs = now();
   let scanned = 0;
   let deleted = 0;
+  let failed = 0;
 
   const keys = store.listKeys();
   for await (const key of keys) {
     scanned += 1;
-    const entry = await store.getWithEtag(key);
-    if (!entry || isRecordExpired(entry.data, nowMs)) {
-      await store.delete(key);
-      deleted += 1;
+    // One unreadable record must not keep the ones after it on the server.
+    try {
+      if (await isStoredRecordExpired(store, key, nowMs)) {
+        await store.delete(key);
+        deleted += 1;
+      }
+    } catch {
+      failed += 1;
     }
   }
 
-  return { scanned, deleted };
+  return { scanned, deleted, failed };
+}
+
+async function isStoredRecordExpired(store, key, nowMs) {
+  // Metadata answers without downloading an envelope of up to 4 MB.
+  const expiresAt = await store.getExpiresAt(key);
+  if (expiresAt) return isRecordExpired({ expiresAt }, nowMs);
+  const entry = await store.getWithEtag(key);
+  return !entry || isRecordExpired(entry.data, nowMs);
+}
+
+async function deletePairing(store, code) {
+  await store.delete(code);
+  await store.delete(code + DOWNLOAD_COUNTER_SUFFIX);
+}
+
+/** Counts one envelope download; false once this pairing has used up its allowance. */
+async function claimDownload(store, code, expiresAt) {
+  const key = code + DOWNLOAD_COUNTER_SUFFIX;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const current = await store.getWithEtag(key);
+    if (!current) {
+      if ((await store.setIfNew(key, { count: 1, expiresAt })).modified) return true;
+      continue;
+    }
+    const count = Number(current.data?.count);
+    if (!Number.isInteger(count) || count >= MAX_READY_DOWNLOADS) return false;
+    const updated = await store.setIfMatch(key, { count: count + 1, expiresAt }, current.etag);
+    if (updated.modified) return true;
+  }
+  // Only parallel downloads of the same record lose three races in a row.
+  return null;
 }
 
 async function handleOpenPairing(request, store, now) {
@@ -249,7 +293,7 @@ async function handleOpenPairing(request, store, now) {
   if (!created.modified) {
     const existing = await store.getWithEtag(code);
     if (existing && isRecordExpired(existing.data, createdAtMs)) {
-      await store.delete(code);
+      await deletePairing(store, code);
       created = await store.setIfNew(code, record);
     }
     if (!created.modified) {
@@ -269,7 +313,7 @@ async function handleGetPairingKey(store, code, now) {
     return jsonResponse({ error: "not_found" }, 404);
   }
   if (isRecordExpired(existing.data, now())) {
-    await store.delete(code);
+    await deletePairing(store, code);
     return jsonResponse({ error: "pairing_expired" }, 410);
   }
   if (existing.data.status !== "pending") {
@@ -309,7 +353,7 @@ async function handleSubmitPayload(request, store, code, now) {
   }
   const nowMs = now();
   if (isRecordExpired(existing.data, nowMs)) {
-    await store.delete(code);
+    await deletePairing(store, code);
     return jsonResponse({ error: "pairing_expired" }, 410);
   }
   if (existing.data.status !== "pending") {
@@ -332,7 +376,7 @@ async function handleSubmitPayload(request, store, code, now) {
       return jsonResponse({ error: "not_found" }, 404);
     }
     if (isRecordExpired(after.data, now())) {
-      await store.delete(code);
+      await deletePairing(store, code);
       return jsonResponse({ error: "pairing_expired" }, 410);
     }
     return jsonResponse({ error: "pairing_already_used" }, 409);
@@ -347,7 +391,7 @@ async function handlePollPairing(request, store, code, now) {
     return jsonResponse({ error: "not_found" }, 404);
   }
   if (isRecordExpired(existing.data, now())) {
-    await store.delete(code);
+    await deletePairing(store, code);
     return jsonResponse({ error: "not_found" }, 404);
   }
   if (!verifyBearerClaim(request, existing.data.claimHash)) {
@@ -355,6 +399,14 @@ async function handlePollPairing(request, store, code, now) {
   }
 
   if (existing.data.status === "ready" && existing.data.envelope) {
+    const allowed = await claimDownload(store, code, existing.data.expiresAt);
+    if (allowed === null) {
+      return jsonResponse({ error: "rate_limited" }, 429);
+    }
+    if (!allowed) {
+      await deletePairing(store, code);
+      return jsonResponse({ error: "not_found" }, 404);
+    }
     return jsonResponse(
       { status: "ready", envelope: existing.data.envelope },
       200,
@@ -369,14 +421,14 @@ async function handleDeletePairing(request, store, code, now) {
     return jsonResponse({ error: "not_found" }, 404);
   }
   if (isRecordExpired(existing.data, now())) {
-    await store.delete(code);
+    await deletePairing(store, code);
     return jsonResponse({ error: "not_found" }, 404);
   }
   if (!verifyBearerClaim(request, existing.data.claimHash)) {
     return jsonResponse({ error: "not_found" }, 404);
   }
 
-  await store.delete(code);
+  await deletePairing(store, code);
   return new Response(null, { status: 204, headers: BASE_HEADERS });
 }
 

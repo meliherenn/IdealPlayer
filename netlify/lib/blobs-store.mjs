@@ -21,13 +21,18 @@ export function createNetlifyBlobsPairingStore(storeName = PAIRING_BLOB_STORE_NA
       return { data, etag: result.etag };
     },
 
+    async getExpiresAt(key) {
+      const entry = await store.getMetadata(key, { consistency: "strong" });
+      return entry?.metadata?.expiresAt ?? null;
+    },
+
     async setIfNew(key, value) {
-      return store.setJSON(key, value, { onlyIfNew: true });
+      return store.setJSON(key, value, { onlyIfNew: true, metadata: expiryMetadata(value) });
     },
 
     async setIfMatch(key, value, etag) {
       if (!etag) return { modified: false };
-      return store.setJSON(key, value, { onlyIfMatch: etag });
+      return store.setJSON(key, value, { onlyIfMatch: etag, metadata: expiryMetadata(value) });
     },
 
     async delete(key) {
@@ -42,4 +47,9 @@ export function createNetlifyBlobsPairingStore(storeName = PAIRING_BLOB_STORE_NA
       }
     },
   };
+}
+
+/** Only the expiry time: metadata can be read without the record, so nothing else belongs in it. */
+function expiryMetadata(value) {
+  return value?.expiresAt ? { expiresAt: value.expiresAt } : {};
 }

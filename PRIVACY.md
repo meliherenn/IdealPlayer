@@ -4,7 +4,7 @@
 - Paket adı / Package name: `com.idealplayer.app`
 - Uygulama işletmecisi / App operator: **MezSoft**
 - Yürürlük tarihi / Effective date: **24 Temmuz 2026 / July 24, 2026**
-- Son güncelleme / Last updated: **18 Aralık 2026 / December 18, 2026**
+- Son güncelleme / Last updated: **26 Aralık 2026 / December 26, 2026**
 - Herkese açık sürüm / Public version: <https://idealplayer.netlify.app/privacy>
 - Gizlilik iletişimi / Privacy contact: <idealplayer.support@gmail.com>
 
@@ -37,6 +37,10 @@ bölümlerin adını, kısa açıklamasını, izleme konumunu ve kimlik bilgisi 
 ana ekranına (Android TV "Sıradaki" satırı) iletir. Ebeveyn kilidi açıkken bu kartlar kaldırılır ve
 yenisi eklenmez; canlı kanallar ve yayın adresleri hiçbir zaman iletilmez.
 
+Uygulama beklenmedik biçimde kapanırsa zamanı, uygulama sürümü ve hatanın türü yalnızca cihazda
+tutulur (en fazla beş kayıt). Hata mesajı, yayın adresi veya hesap bilgisi yazılmaz. Bu bilgi hiçbir
+yere gönderilmez; Ayarlar’daki “Destek Bilgisi” ekranından görülebilir ve paylaşmak kullanıcıya bağlıdır.
+
 Ideal Player, Android cloud backup ve cihazlar arası aktarımı kapatır. Android uygulama korumaları
 normal kullanımda diğer uygulamaların erişimini sınırlar; root edilmiş veya güvenliği bozulmuş bir
 cihaz bu korumayı zayıflatabilir.
@@ -49,7 +53,11 @@ cihaz bu korumayı zayıflatabilir.
 - dağıtımda TMDB API anahtarı etkinse metadata için TMDB API’si ve görsel sunucuları;
 - isteğe bağlı Connected Ideal Player eşleştirme hizmeti.
 
-Bu sunucular internet bağlantısının doğal sonucu olarak IP adresi gibi standart teknik bağlantı
+Sesli arama kullanıldığında konuşma, cihazın kendi konuşma tanıma hizmeti (çoğu cihazda Google)
+tarafından işlenir ve bu hizmet sesi kendi sunucularına gönderebilir. Ideal Player sesi almaz veya
+kaydetmez, yalnızca hizmetin döndürdüğü metni kullanır.
+
+Listelenen sunucular internet bağlantısının doğal sonucu olarak IP adresi gibi standart teknik bağlantı
 bilgilerini görebilir ve kendi gizlilik koşullarına göre işleyebilir. Kullanıcı tarafından eklenen
 bir kaynak `http://` kullanıyorsa o kaynakla trafik aktarım sırasında şifrelenmeyebilir. Mümkün
 olduğunda güvenilir `https://` adresleri kullanılmalıdır.
@@ -66,10 +74,12 @@ adresi, kullanıcı adı, parola, EPG adresi, tercihler ve seçilirse yerel M3U 
 telefon ile TV arasında **uçtan uca şifrelenir** (ECDH P-256, HKDF-SHA256 ve AES-256-GCM).
 
 Netlify üzerinde barındırılan aktarım sunucusu yalnızca geçici **şifreli veriyi** saklar; kaynak
-bilgilerini okuyamaz. Kurulum gövdeleri, anahtarlar, eşleştirme kodları ve şifreli paketler hiçbir
-şekilde loglanmaz. TV veriyi alıp onayladıktan veya iptal ettikten sonra kayıt derhal silinir;
-tamamlanmayan oturumlar 10 dakika sonra geçersiz olur ve en geç 10–15 dakika içinde kalıcı olarak
-silinir. Eşleştirme verileri reklam, analiz veya profil oluşturma amacıyla kullanılmaz.
+bilgilerini okuyamaz. Ideal Player’ın sunucu kodu kurulum gövdelerini, anahtarları, eşleştirme
+kodlarını ve şifreli paketleri loglamaz. Barındırma sağlayıcısı Netlify, her web sunucusunda olduğu
+gibi IP adresi, istek zamanı ve geçici eşleştirme kodunu içeren istek adresi gibi teknik kayıtları
+kendi koşullarına göre kısa süre tutabilir. TV veriyi alıp onayladıktan veya iptal ettikten sonra
+kayıt silinir; tamamlanmayan oturumlar 10 dakika sonra geçersiz olur ve 15 dakikada bir çalışan
+temizlikle, genellikle oturum açıldıktan sonraki 25 dakika içinde silinir. Eşleştirme verileri reklam, analiz veya profil oluşturma amacıyla kullanılmaz.
 
 ### 5. Reklam, analiz, satış ve güncellemeler
 
@@ -134,6 +144,11 @@ short description, the playback position and a credential-free poster address of
 and episodes with the system home screen ("Watch Next" row). While a parental lock is active these
 cards are removed and no new ones are added; live channels and stream addresses are never shared.
 
+If the app closes unexpectedly, the time, app version and type of error are kept on the device only (at
+most five entries). Error messages, stream addresses and account details are not recorded. Nothing is
+sent anywhere; the entries can be viewed under “Support Information” in Settings, and sharing them is
+up to the user.
+
 Ideal Player disables Android cloud backup and device-to-device transfer. Android’s app sandbox
 limits access by other apps during normal operation, but a rooted or otherwise compromised device
 can weaken that protection.
@@ -146,7 +161,11 @@ When the relevant feature is used, the app may make network requests to:
 - the TMDB API and image servers for metadata if the distribution has a TMDB API key enabled;
 - the optional Connected Ideal Player pairing service.
 
-These servers can receive standard technical connection information, such as an IP address, as a
+When voice search is used, speech is processed by the device’s own speech recognition service (Google
+on most devices), which may send the audio to its servers. Ideal Player does not receive or record
+the audio; it only uses the text the service returns.
+
+The servers listed above can receive standard technical connection information, such as an IP address, as a
 necessary part of an internet request and may process it under their own terms. If a source added
 by the user uses `http://`, traffic to that source may not be encrypted in transit. A trusted
 `https://` address should be used whenever possible.
@@ -163,10 +182,12 @@ preferences, and any selected local M3U file content) is **end-to-end encrypted*
 and the TV (ECDH P-256, HKDF-SHA256, and AES-256-GCM).
 
 The relay server hosted on Netlify stores only temporary **ciphertext** and cannot read your source
-details. Nothing is logged: request bodies, keys, pairing codes, claims, and encrypted envelopes
-are never written to logs. Data is deleted immediately after the TV retrieves and acknowledges or
-cancels it, or expires after 10 minutes and is purged within 10–15 minutes at most. Pairing data is
-never used for advertising, analytics, or profiling.
+details. Ideal Player’s server code does not log request bodies, keys, pairing codes, claims, or
+encrypted envelopes. Like any web host, Netlify may keep short-lived technical records under its own
+terms, such as the IP address, the time, and the request address, which contains the temporary
+pairing code. Data is deleted after the TV retrieves and acknowledges or cancels it. Unfinished
+sessions expire after 10 minutes and are removed by a cleanup that runs every 15 minutes, normally
+within 25 minutes of being opened. Pairing data is never used for advertising, analytics, or profiling.
 
 ### 5. Advertising, analytics, sale, and updates
 

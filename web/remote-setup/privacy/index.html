@@ -48,7 +48,7 @@
           </div>
           <div>
             <dt>Son güncelleme / Last updated</dt>
-            <dd>18 Aralık 2026 / December 18, 2026</dd>
+            <dd>26 Aralık 2026 / December 26, 2026</dd>
           </div>
         </dl>
       </section>
@@ -94,6 +94,12 @@
             canlı kanallar ve yayın adresleri hiçbir zaman iletilmez.
           </p>
           <p>
+            Uygulama beklenmedik biçimde kapanırsa zamanı, uygulama sürümü ve hatanın türü yalnızca
+            cihazınızda tutulur (en fazla beş kayıt). Hata mesajı, yayın adresi veya hesap bilgisi
+            yazılmaz ve hiçbir yere gönderilmez. Ayarlar’daki “Destek Bilgisi” ekranından görebilirsiniz;
+            paylaşmak size bağlıdır.
+          </p>
+          <p>
             Bu bilgiler Android’in uygulamaya özel depolama alanında tutulur. Uygulama
             <strong>Android cloud backup</strong> ve <strong>cihazlar arası aktarımı</strong>
             kapatır. Android uygulama korumaları normal kullanımda diğer uygulamaların erişimini
@@ -127,6 +133,12 @@
             o kaynakla yapılan bağlantı aktarım sırasında şifrelenmeyebilir. Mümkün olduğunda
             güvenilir <code>https://</code> adresleri kullanın.
           </p>
+          <p>
+            <strong>Sesli arama:</strong> Sesli arama kullandığınızda konuşmanız cihazınızın kendi
+            konuşma tanıma hizmeti (çoğu cihazda Google) tarafından işlenir ve bu hizmet sesi kendi
+            sunucularına gönderebilir. Ideal Player sesi almaz veya kaydetmez, yalnızca hizmetin
+            döndürdüğü metni kullanır.
+          </p>
         </article>
 
         <article>
@@ -154,13 +166,15 @@
           <p>
             Netlify üzerinde çalışan aktarım sunucusu yalnızca geçici <strong>şifreli veriyi</strong>
             saklar; oynatma listesi adreslerinizi, hesap bilgilerinizi veya dosya içeriğinizi
-            okuyamaz. Kurulum verileri, anahtarlar, eşleştirme kodları ve şifreli paketler sunucu
-            kayıtlarına (log) <strong>hiçbir şekilde kaydedilmez</strong>.
+            okuyamaz. Ideal Player’ın sunucu kodu kurulum verilerini, anahtarları, eşleştirme
+            kodlarını ve şifreli paketleri loglamaz. Barındırma sağlayıcısı Netlify, her web
+            sunucusunda olduğu gibi IP adresi, istek zamanı ve geçici eşleştirme kodunu içeren istek
+            adresi gibi teknik kayıtları kendi koşullarına göre kısa süre tutabilir.
           </p>
           <p>
-            TV’niz şifreli paketi alıp onayladıktan veya iptal ettikten sonra kayıt sunucudan derhal
-            silinir. Tamamlanmayan oturumlar 10 dakika sonra geçersiz sayılır ve zamanlanmış temizlik
-            göreviyle en geç 10–15 dakika içinde kalıcı olarak silinir. Eşleştirme verileri reklam,
+            TV’niz şifreli paketi alıp onayladıktan veya iptal ettikten sonra kayıt sunucudan
+            silinir. Tamamlanmayan oturumlar 10 dakika sonra geçersiz sayılır ve 15 dakikada bir
+            çalışan temizlikle, genellikle oturum açıldıktan sonraki 25 dakika içinde silinir. Eşleştirme verileri reklam,
             analiz veya profil oluşturma amacıyla kullanılmaz.
           </p>
         </article>
@@ -264,6 +278,12 @@
             active these cards are removed; live channels and stream addresses are never shared.
           </p>
           <p>
+            If the app closes unexpectedly, the time, app version and type of error are kept on your
+            device only (at most five entries). Error messages, stream addresses and account details
+            are not recorded, and nothing is sent anywhere. You can view the entries under “Support
+            Information” in Settings; sharing them is up to you.
+          </p>
+          <p>
             This information is kept in Android app-private storage. The app disables
             <strong>Android cloud backup</strong> and <strong>device-to-device transfer</strong>.
             Android’s app sandbox limits access by other apps during normal operation, but a
@@ -296,6 +316,12 @@
             to that source may not be encrypted in transit. Use a trusted <code>https://</code>
             address whenever possible.
           </p>
+          <p>
+            <strong>Voice search:</strong> When you use voice search, your speech is processed by the
+            device’s own speech recognition service (Google on most devices), which may send the audio
+            to its servers. Ideal Player does not receive or record the audio; it only uses the text
+            the service returns.
+          </p>
         </article>
 
         <article>
@@ -321,13 +347,15 @@
           </p>
           <p>
             The relay server hosted on Netlify stores only temporary <strong>ciphertext</strong> and
-            cannot read your playlist URLs, credentials, or files. Nothing is logged: request bodies,
-            pairing codes, keys, claims, and encrypted envelopes are never written to logs.
+            cannot read your playlist URLs, credentials, or files. Ideal Player’s server code does not
+            log request bodies, pairing codes, keys, claims, or encrypted envelopes. Like any web
+            host, Netlify may keep short-lived technical records under its own terms, such as the IP
+            address, the time, and the request address, which contains the temporary pairing code.
           </p>
           <p>
-            Data is deleted immediately after the TV retrieves and acknowledges or cancels it.
-            Unfinished sessions expire after 10 minutes and are purged automatically within
-            10–15 minutes at most. Pairing data is never used for advertising, analytics, or
+            Data is deleted after the TV retrieves and acknowledges or cancels it. Unfinished sessions
+            expire after 10 minutes and are removed by a cleanup that runs every 15 minutes, normally
+            within 25 minutes of being opened. Pairing data is never used for advertising, analytics, or
             profiling.
           </p>
         </article>

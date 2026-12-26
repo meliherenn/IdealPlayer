@@ -140,7 +140,7 @@ form.addEventListener("submit", async (event) => {
 
     if (setup.activeCode === code && setup.keyStatus === "loading" && setup.keyFetchPromise) {
       await setup.keyFetchPromise;
-    } else if (setup.activeCode !== code || setup.keyStatus === "idle" || setup.keyStatus === "error") {
+    } else if (setup.activeCode !== code || ["idle", "error", "rate_limited"].includes(setup.keyStatus)) {
       await fetchPairingKey(code);
     }
 
@@ -416,7 +416,7 @@ async function fetchPairingKeyInternal(rawCode) {
       pairingState.className = "status-chip error";
       setResult(
         "Çok fazla istek",
-        "Kısa sürede çok fazla deneme yapıldı. Lütfen biraz bekleyin.",
+        "Kısa sürede çok fazla deneme yapıldı. Bir dakika bekleyip gönder düğmesine yeniden basın.",
         "error",
       );
       updateSubmitAvailability();
