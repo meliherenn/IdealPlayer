@@ -1,4 +1,4 @@
-IdealPlayer 1.2.9 (versionCode 43)
+IdealPlayer @VERSION_NAME@ (versionCode @VERSION_CODE@)
 
 IdealPlayer's original application source retains its MIT license. The distributed
 application also incorporates GPL/LGPL and permissively licensed components. The
@@ -14,7 +14,7 @@ linked component in this full GPL-enabled VLC build. Jellyfin FFmpeg is retained
 
 Corresponding source distribution location:
 https://github.com/meliherenn/IdealPlayer/releases
-Select the source archive for versionCode 43 / 1.2.9 and its checksum manifest.
+Select the source archive for versionCode @VERSION_CODE@ / @VERSION_NAME@ and its checksum manifest.
 The archive includes application sources, native upstream archives, all local
 patches, component/build configurations and build/install instructions. Signing
 keys, personal account data and local configuration are not distributed. Use your

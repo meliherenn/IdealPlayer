@@ -24,7 +24,7 @@
           },
           {
             "path": "third_party/licenses/DISTRIBUTION.txt",
-            "sha256": "845141a83c57e1b67d3f2898f65c94eb2b4667e3fcc8640121ab6f74fa083a8e"
+            "sha256": "b7996ce0ef3721d4346380298d6791690bcdb5b9168f43fff1d1f020078b6b48"
           },
           {
             "path": "third_party/licenses/component-notices/index.json",
@@ -59,7 +59,7 @@
           },
           {
             "path": "third_party/licenses/DISTRIBUTION.txt",
-            "sha256": "845141a83c57e1b67d3f2898f65c94eb2b4667e3fcc8640121ab6f74fa083a8e"
+            "sha256": "b7996ce0ef3721d4346380298d6791690bcdb5b9168f43fff1d1f020078b6b48"
           },
           {
             "path": "third_party/licenses/component-notices/index.json",
@@ -94,7 +94,7 @@
           },
           {
             "path": "third_party/licenses/DISTRIBUTION.txt",
-            "sha256": "845141a83c57e1b67d3f2898f65c94eb2b4667e3fcc8640121ab6f74fa083a8e"
+            "sha256": "b7996ce0ef3721d4346380298d6791690bcdb5b9168f43fff1d1f020078b6b48"
           },
           {
             "path": "third_party/licenses/component-notices/index.json",
@@ -1642,7 +1642,7 @@
           },
           {
             "path": "third_party/licenses/DISTRIBUTION.txt",
-            "sha256": "845141a83c57e1b67d3f2898f65c94eb2b4667e3fcc8640121ab6f74fa083a8e"
+            "sha256": "b7996ce0ef3721d4346380298d6791690bcdb5b9168f43fff1d1f020078b6b48"
           },
           {
             "path": "third_party/licenses/component-notices/index.json",

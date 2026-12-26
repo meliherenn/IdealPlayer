@@ -16,7 +16,16 @@ val coverageEnabled = providers.gradleProperty("coverage").map(String::toBoolean
 
 val licenseAssetsDirectory = layout.buildDirectory.dir("generated/licenseAssets")
 val prepareLicenseAssets by tasks.registering(Sync::class) {
-    from(rootProject.file("third_party/licenses")) { into("licenses") }
+    // The packaged notice must name the version it ships with, not the one it was written for.
+    val versionTokens = mapOf("VERSION_NAME" to parsedAppVersionName, "VERSION_CODE" to parsedAppVersionCode.toString())
+    inputs.properties(versionTokens)
+    from(rootProject.file("third_party/licenses")) {
+        into("licenses")
+        filesMatching("DISTRIBUTION.txt") {
+            filteringCharset = "UTF-8"
+            filter<org.apache.tools.ant.filters.ReplaceTokens>("tokens" to versionTokens)
+        }
+    }
     into(licenseAssetsDirectory)
 }
 
@@ -74,6 +83,13 @@ val remoteSetupWebBaseUrl = (
 // only after a human verifies the production Netlify deploy and passes -PconnectedSetupV2Verified=true.
 val connectedSetupV2Verified =
     providers.gradleProperty("connectedSetupV2Verified").orNull == "true"
+
+if (!connectedSetupV2Verified && gradle.startParameter.taskNames.any { it.contains("Release") }) {
+    logger.warn(
+        "Phone-to-TV setup is DISABLED in this release build. After verifying the production " +
+            "Netlify deploy, build with -PconnectedSetupV2Verified=true to include it."
+    )
+}
 
 fun releaseSigningProperty(name: String): String? =
     providers.gradleProperty(name).orNull

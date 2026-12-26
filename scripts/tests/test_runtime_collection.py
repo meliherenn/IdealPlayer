@@ -95,11 +95,12 @@ else:
             collection = json.loads((output / "collection-status.json").read_text())
             return result.returncode, calls.read_text().splitlines(), summary, collection
 
-    def test_early_failure_collects_diagnostics_and_preserves_original_exit(self):
+    def test_early_failure_still_runs_later_stages_and_preserves_original_exit(self):
         code, calls, summary, _ = self.run_fixture(
             failed_stage="mobile-debug", event="I am_anr : [0,7,com.idealplayer.app,0,timeout]\n")
         self.assertEqual(code, 7)
-        self.assertEqual(calls, ["mobile-debug"])
+        self.assertEqual(calls, ["mobile-debug", "mobile-memory-media3", "mobile-memory-vlc",
+                                 "mobile-startup", "mobile-playback"])
         self.assertEqual(summary["target_anr_count"], 1)
 
     def test_playback_crash_fails_an_otherwise_successful_matrix_cell(self):

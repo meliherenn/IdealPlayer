@@ -1,9 +1,9 @@
 # Release checklist
 
 Current gate status and the physical test handoff are in
-[PHASE_I_RELEASE_HANDOFF.md](PHASE_I_RELEASE_HANDOFF.md). An unchecked or blocked gate must
+PHASE_I_RELEASE_HANDOFF.md (`docs/archive/PHASE_I_RELEASE_HANDOFF.md`, not in git). An unchecked or blocked gate must
 not be inferred to pass from a previous build. Google TV external continuation is disabled for
-this release; see [PHASE_H_GOOGLE_TV.md](PHASE_H_GOOGLE_TV.md).
+this release; see PHASE_H_GOOGLE_TV.md (`docs/archive/PHASE_H_GOOGLE_TV.md`, not in git).
 
 ## Source and version
 
@@ -31,9 +31,13 @@ passes from the historical reports. Remaining targeted device cases are listed i
 ./gradlew :app:assembleDebug
 ./gradlew :app:testDebugUnitTest
 ./gradlew :app:lintDebug
-./gradlew :app:assembleRelease
-./gradlew :app:bundleRelease
+./gradlew :app:assembleRelease -PconnectedSetupV2Verified=true
+./gradlew :app:bundleRelease -PconnectedSetupV2Verified=true
 ```
+
+- `-PconnectedSetupV2Verified=true` turns phone-to-TV setup on. Pass it only after a person has checked
+  the production deploy with the smoke tests in `connected-setup-netlify.md`. Without it the build
+  succeeds, prints a warning, and ships **without** the feature.
 
 - Investigate every new lint warning; document intentional cleartext and target-SDK warnings.
 - Confirm Room schema export exists and every schema version has a registered migration path.

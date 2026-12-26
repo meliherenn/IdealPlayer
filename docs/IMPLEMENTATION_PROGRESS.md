@@ -17,7 +17,7 @@ No Play upload, source publication or remote CI claim is made.
 
 Physical phone testing exposed a Qualcomm ALAC crash (fixed and retested),
 an actual-account catalog timeout (fixed and verified), and two debug instrumentation
-peak-memory failures that remain open. The earlier VLC production soak failed its peak budget; the October 21 corrected candidate passes the same full-length budget on this phone. See [physical phone evidence](PHYSICAL_PHONE_VERIFICATION.md).
+peak-memory failures that remain open. The earlier VLC production soak failed its peak budget; the October 21 corrected candidate passes the same full-length budget on this phone. See physical phone evidence (`docs/archive/PHYSICAL_PHONE_VERIFICATION.md`, not in git).
 Earlier emulator passes below do not clear these physical acceptance gates.
 
 Latest performance work is verified on the phone: 16,007 actual-account catalog items imported
@@ -35,15 +35,15 @@ codec support has not been removed to bypass security or distribution work.
 
 | Phase | Current scope | Detail |
 |---|---|---|
-| A | Complete locally: verification infrastructure, navigation and baseline checks | [A verification](PHASE_A_VERIFICATION.md) |
-| B | Complete at source/test scope: credentials, parental access, atomic imports and migration | [B security](PHASE_B_SECURITY.md) |
-| C | Complete at documented emulator scope: playback ownership, fallback, lifecycle and resume | [C playback](PHASE_C_PLAYBACK.md) |
-| D | Complete locally: catalog/EPG ownership, Room v8, routing and refresh | [D data](PHASE_D_DATA.md) |
-| E | Complete at documented scope: layout, localization, focus, large fonts and captions | [E accessibility](PHASE_E_ACCESSIBILITY.md) |
-| F | Production VLC phone soak passes; debug/software and broader hardware budgets remain open | [F performance](PHASE_F_PERFORMANCE.md) |
-| G | Open: native security/source delivery, current exact-AAB acceptance and reviewed-revision CI | [G release](PHASE_G_RELEASE.md) |
-| H | Closed with external Google TV continuation publishing disabled; local Continue Watching remains | [H decision](PHASE_H_GOOGLE_TV.md) |
-| I | Corrected production VLC phone soak passes; broader hardware/Play acceptance remains open | [I handoff](PHASE_I_RELEASE_HANDOFF.md) |
+| A | Complete locally: verification infrastructure, navigation and baseline checks | A verification (`docs/archive/PHASE_A_VERIFICATION.md`, not in git) |
+| B | Complete at source/test scope: credentials, parental access, atomic imports and migration | B security (`docs/archive/PHASE_B_SECURITY.md`, not in git) |
+| C | Complete at documented emulator scope: playback ownership, fallback, lifecycle and resume | C playback (`docs/archive/PHASE_C_PLAYBACK.md`, not in git) |
+| D | Complete locally: catalog/EPG ownership, Room v8, routing and refresh | D data (`docs/archive/PHASE_D_DATA.md`, not in git) |
+| E | Complete at documented scope: layout, localization, focus, large fonts and captions | E accessibility (`docs/archive/PHASE_E_ACCESSIBILITY.md`, not in git) |
+| F | Production VLC phone soak passes; debug/software and broader hardware budgets remain open | F performance (`docs/archive/PHASE_F_PERFORMANCE.md`, not in git) |
+| G | Open: native security/source delivery, current exact-AAB acceptance and reviewed-revision CI | G release (`docs/archive/PHASE_G_RELEASE.md`, not in git) |
+| H | Closed with external Google TV continuation publishing disabled; local Continue Watching remains | H decision (`docs/archive/PHASE_H_GOOGLE_TV.md`, not in git) |
+| I | Corrected production VLC phone soak passes; broader hardware/Play acceptance remains open | I handoff (`docs/archive/PHASE_I_RELEASE_HANDOFF.md`, not in git) |
 
 These are seven scoped closures, not a weighted completion percentage or release approval.
 
@@ -138,7 +138,7 @@ The previous 495-line continuation history is retained there as
    exact final artifact and corresponding-source/relinking package are reviewed. See [native review](NATIVE_DEPENDENCY_REVIEW.md) and [source distribution](SOURCE_DISTRIBUTION.md).
 2. **G4:** the previously failing tablet and API-26 resource cells now pass unchanged budgets in
    fresh emulator processes. Remaining ARM/low-memory coverage, HDMI/HDR, remote, VLC peak remediation and broad hardware
-   acceptance remain separate. See [runtime matrix](PHASE_G_RUNTIME_MATRIX.md).
+   acceptance remain separate. See runtime matrix (`docs/archive/PHASE_G_RUNTIME_MATRIX.md`, not in git).
 3. **G5/G6:** freeze the reviewed source/upload identity, verify runtime from the exact final AAB,
    and pass all required clean JDK 17 CI jobs for that same revision. The latest observed remote
    workflow runs are July revisions and cannot certify this uncommitted work.

@@ -12,7 +12,7 @@ M3U/M3U8 and Xtream input, XMLTV EPG support, Media3 playback, and LibVLC fallba
 The repository does not bundle channels, playlists, provider directories, stream URLs, accounts, or
 copyrighted media. Users are responsible for supplying content they are authorized to access.
 
-Current app version: `1.2.10` (`versionCode` 44). Android configuration: min SDK 26, compile/target
+The app version is kept in [`version.properties`](version.properties). Android configuration: min SDK 26, compile/target
 SDK 36, Java 17.
 
 ## Features
@@ -37,8 +37,8 @@ SDK 36, Java 17.
 - PBKDF2-hashed parental PIN (hash wrapped with an Android Keystore AES-GCM key), lockout behavior,
   and a recovery path when the device's secure key is lost.
 - Optional TMDB metadata enrichment when a developer supplies an API key.
-- Optional Connected IdealPlayer TV setup integration, currently closed pending the authenticated
-  claim/ACK and expiry-purge protocol.
+- Optional phone-to-TV setup: the TV shows a QR code and the phone sends the playlist end-to-end
+  encrypted (`docs/connected-setup-netlify.md`). Enabled in release builds with an explicit flag.
 
 ## Architecture
 
@@ -119,8 +119,8 @@ secret; use a backend proxy if the key needs stronger protection.
 ./gradlew :app:assembleDebug
 ./gradlew :app:testDebugUnitTest
 ./gradlew :app:lintDebug
-./gradlew :app:assembleRelease
-./gradlew :app:bundleRelease :benchmark:assembleBenchmarkRelease
+./gradlew :app:assembleRelease -PconnectedSetupV2Verified=true
+./gradlew :app:bundleRelease :benchmark:assembleBenchmarkRelease -PconnectedSetupV2Verified=true
 bash scripts/check_lint_warning_budget.sh
 bash scripts/check_privacy_boundaries.sh
 bash scripts/check_native_compatibility.sh
@@ -138,8 +138,11 @@ available for diagnosis. Large generated outputs belong under ignored `build/` d
 For a Play upload bundle:
 
 ```bash
-./gradlew :app:bundleRelease
+./gradlew :app:bundleRelease -PconnectedSetupV2Verified=true
 ```
+
+The flag includes phone-to-TV setup and belongs in store builds only after the production Netlify
+deploy has been verified (`docs/connected-setup-netlify.md`). Without it the feature is left out.
 
 ## Release variants
 
@@ -155,22 +158,20 @@ not attempt unsafe, root-dependent, or automatic migration of that data.
 
 ## Connected IdealPlayer TV setup
 
-Connected IdealPlayer is currently disabled while its owner-authenticated claim/ACK protocol and
-independent expiry purge are completed and deployment-verified. The settings below document the
-future fixed destinations; supplying them alone does not enable the flow:
+Phone-to-TV setup is an end-to-end encrypted relay on Netlify. The TV shows a QR code and an 8-character
+code, the phone page encrypts the playlist for that TV, and the TV asks for confirmation before
+saving it. Protocol, limits, deployment and smoke tests are in
+[docs/connected-setup-netlify.md](docs/connected-setup-netlify.md); the web page is described in
+[web/remote-setup/README.md](web/remote-setup/README.md).
+
+Debug builds have the feature on. Release builds include it only with
+`-PconnectedSetupV2Verified=true`, to be passed after the production deploy has been verified. Forks can
+point the app at their own deployment in `local.properties`:
 
 ```properties
 REMOTE_SETUP_API_BASE_URL=https://setup-api.example.com
 REMOTE_SETUP_WEB_BASE_URL=https://setup.example.com
 ```
-
-No backend credential or provider data is committed; the companion contains only its public endpoint
-identifier. A Supabase Edge Function scaffold is included for the future short-lived 8-character
-pairing API. It currently returns an unavailable response and
-the app/web flags remain closed; deployment and configuration alone cannot enable QR setup. See
-[docs/connected-idealplayer-supabase.md](docs/connected-idealplayer-supabase.md) and
-[web/remote-setup/README.md](web/remote-setup/README.md). The QR image is generated locally when
-the authenticated protocol is eventually enabled.
 
 ## Security and privacy notes
 
@@ -200,8 +201,7 @@ Play-delivered candidate remain release gates; emulator passes do not certify th
 
 - Stream and codec compatibility depends on the device decoder, provider, and network.
 - Android TV focus and 10-foot layout require verification on real TV hardware or an emulator.
-- Connected IdealPlayer needs the included Supabase backend, or an equivalent API, to be deployed
-  separately; it is off by default.
+- Phone-to-TV setup needs the Netlify functions in this repository to be deployed.
 - Playlist, stream, Xtream and EPG source fields are stored as versioned AES-GCM envelopes backed
   by Android Keystore. Backups are disabled. Catalog metadata itself is not a SQLCipher-encrypted
   database and a fully compromised device remains outside the protection boundary.

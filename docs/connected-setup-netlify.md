@@ -13,15 +13,17 @@ owner-authenticated relay hosted on **Netlify** at `https://idealplayer.netlify.
 - **Static companion site (`web/remote-setup/`)**: published at `https://idealplayer.netlify.app`
   with strict CSP (`connect-src 'self'`) and security headers in `netlify.toml` (preserving
   `web/remote-setup/_headers` for `/review/demo.m3u` and `/review/licenses/*`).
-- **Pairing API (`netlify/functions/pairings.mjs`)**: Netlify Functions v2 endpoint serving
-  `/api/v2/pairings` and `/api/v2/pairings/*` backed by `@netlify/blobs` store
-  `connected-pairings` with `consistency: "strong"`.
+- **Pairing API (`netlify/functions/open-pairing.mjs`, `netlify/functions/pairings.mjs`)**: Netlify
+  Functions v2 endpoints serving `/api/v2/pairings` and `/api/v2/pairings/*`, backed by the
+  `@netlify/blobs` store `connected-pairings` with `consistency: "strong"`. They are separate only so
+  that opening a code can have a stricter rate limit.
 - **Protocol core (`netlify/lib/pairing-core.mjs`)**: store-agnostic pure ESM module behind a small
-  store interface (`getWithEtag`, `setIfNew`, `setIfMatch`, `delete`, `listKeys`), unit-tested with
+  store interface (`getWithEtag`, `getExpiresAt`, `setIfNew`, `setIfMatch`, `delete`, `listKeys`), unit-tested with
   an in-memory store.
 - **Scheduled purge (`netlify/functions/purge-pairings.mjs`)**: runs every 15 minutes
   (`*/15 * * * *`) to delete any expired or malformed records left behind if a TV disconnects before
-  sending `DELETE`.
+  sending `DELETE`. Expiry is read from blob metadata, so envelopes are not downloaded, and one
+  unreadable record does not stop the sweep.
 - **Android TV client (`core/connected/`, `data/repository/ConnectedSetupRepository.kt`,
   `ui/onboarding/`)**: keeps the ephemeral P-256 private key and 32-byte `claimSecret` strictly in
   memory, displays the QR code + 8-char code + 6-char security fingerprint, requires an explicit
@@ -76,21 +78,24 @@ headers (companion web is same-origin; Android makes direct HTTPS calls).
      (playlist name, type, and host only — never full URL or credentials) with Back = Cancel so
      an unexpected playlist is rejected and deleted.
 4. **Data retention & logging**:
-   - Functions and web client never log bodies, pairing codes, claims, keys, or envelopes.
+   - Functions and web client never log bodies, pairing codes, claims, keys, or envelopes. The host
+     itself may keep short-lived technical request logs (IP address, time, request path), and the
+     path contains the pairing code; `PRIVACY.md` says so.
    - Records are deleted immediately on TV `DELETE` ACK, rejected on every read past `expiresAt`
      (10 minutes), and swept every 15 minutes by `purge-pairings`.
 5. **Size & resource abuse**:
    - Plaintext playlists are capped at 5 MB (`CONNECTED_SETUP_MAX_PLAYLIST_BYTES`).
    - Compressed ciphertext is capped at 4 MB (`MAX_CIPHERTEXT_BYTES`), keeping the base64url JSON
      envelope (~5.33 MB) under Netlify's 6 MB synchronous function payload limit.
+   - A ready envelope can be downloaded at most 10 times (`MAX_READY_DOWNLOADS`); the pairing is then
+     deleted and the TV sees an expired code.
    - Android enforces an 8 MB bounded gunzip ceiling to prevent decompression bombs.
 
 ### Netlify Free Plan Considerations
 
 - **Code-based rate limiting**: Available on the Free plan, capped at **2 rules per project**.
-  `netlify/functions/pairings.mjs` consolidates all pairing endpoints behind two static paths
-  (`["/api/v2/pairings", "/api/v2/pairings/*"]`) with `windowLimit: 120`, `windowSize: 60`,
-  `aggregateBy: ["ip", "domain"]`, `action: "rate_limit"`.
+  Both are in use: `open-pairing.mjs` allows 20 new codes and `pairings.mjs` 120 other requests per
+  minute and address (`aggregateBy: ["ip", "domain"]`, `action: "rate_limit"`).
 - **Function payload limit**: 6 MB buffered request/response limit on synchronous functions; the
   4 MB raw ciphertext limit keeps base64url-encoded JSON bodies safely below 6 MB.
 - **Scheduled functions**: Available on the Free plan (30 s execution timeout). Running every

@@ -70,8 +70,7 @@ jobs:
           ./gradlew
           :app:assembleDebug
           :app:assembleDebugAndroidTest
-          :app:testDebugUnitTest
-          --rerun-tasks
+          :app:testDebugUnitTest --rerun
           :app:lintDebug
           :app:lintRelease
           --stacktrace
@@ -89,6 +88,7 @@ jobs:
       # Compile the R8/minify/resource-shrink release pipeline so proguard-rules
       # regressions surface in CI rather than at release-cut time. The build is
       # unsigned here (no signing secrets in CI), which still exercises R8.
+      # The phone-to-TV flag is on so its code is compiled and shrunk as in a store build.
       - name: Assemble release (unsigned, verifies minify/proguard)
         run: >-
           python3 scripts/verification.py --out build/verification/release --variant release-unsigned
@@ -103,6 +103,7 @@ jobs:
           :app:bundleRelease
           :benchmark:assembleBenchmarkRelease
           :app:cyclonedxDirectBom
+          -PconnectedSetupV2Verified=true
           --stacktrace
 
       - name: Assess release Maven dependencies against OSV

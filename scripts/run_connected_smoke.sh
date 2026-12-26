@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One shell owns the entire run and its EXIT trap, including early test failures.
+# One shell owns the entire run and its EXIT trap, including setup failures.
 set -eu
 
 family="${1:?Pass tv or mobile}"
@@ -25,8 +25,21 @@ if [[ "$actual_api" != "$api" ]]; then
   exit 1
 fi
 
+# A failing stage must not hide the results of the stages after it; the run still fails at the end.
+failed_stages=()
+first_failure=0
+stage() {
+  local name="$1" status=0
+  shift
+  "$@" || status=$?
+  if (( status != 0 )); then
+    failed_stages+=("$name")
+    if (( first_failure == 0 )); then first_failure=$status; fi
+  fi
+}
+
 gradle=(./gradlew --max-workers=2 --no-parallel --stacktrace)
-python3 scripts/verification.py --out "build/verification/$family-debug" --variant debug \
+stage debug python3 scripts/verification.py --out "build/verification/$family-debug" --variant debug \
   --skip-policy scripts/ci_skip_policy.json --skip-profile "$family-smoke" \
   --fixture compose-and-room --serial "$serial" \
   --junit 'app/build/outputs/androidTest-results/connected/debug/*.xml' \
@@ -38,7 +51,7 @@ python3 scripts/verification.py --out "build/verification/$family-debug" --varia
 
 # Retain every ten-cycle/PSS/thread/fd assertion, each in a fresh test process.
 for engine in media3 vlc; do
-  python3 scripts/verification.py --out "build/verification/$family-memory-$engine" --variant debug \
+  stage "memory-$engine" python3 scripts/verification.py --out "build/verification/$family-memory-$engine" --variant debug \
     --fixture localhost-caption-mkv-ten-cycles --serial "$serial" \
     --junit 'app/build/outputs/androidTest-results/connected/debug/*.xml' \
     --artifact 'app/build/outputs/apk/debug/*.apk' \
@@ -48,9 +61,9 @@ for engine in media3 vlc; do
 done
 
 benchmark_stage() {
-  local stage="$1" fixture="$2" selection="$3"
+  local name="$1" fixture="$2" selection="$3"
   shift 3
-  python3 scripts/verification.py --out "build/verification/$family-$stage" --variant benchmarkRelease \
+  stage "$name" python3 scripts/verification.py --out "build/verification/$family-$name" --variant benchmarkRelease \
     --fixture "$fixture" --serial "$serial" \
     --junit 'benchmark/build/outputs/androidTest-results/connected/benchmarkRelease/*.xml' \
     --artifact 'app/build/outputs/apk/benchmarkRelease/*.apk' \
@@ -74,4 +87,9 @@ else
     selection='com.idealplayer.app.benchmark.MobilePlaybackDeviceTest#tabletResizeReleasesInlineMedia3,com.idealplayer.app.benchmark.MobilePlaybackDeviceTest#tabletResizeReleasesInlineVlc'
   fi
   benchmark_stage playback localhost-mp4-v1 "$selection"
+fi
+
+if (( ${#failed_stages[@]} > 0 )); then
+  echo "Failed stages: ${failed_stages[*]}" >&2
+  exit "$first_failure"
 fi

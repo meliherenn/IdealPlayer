@@ -23,7 +23,7 @@ for pattern in "${forbidden_patterns[@]}"; do
 done
 
 if locations="$(rg -n 'console\.(error|warn|log|debug)\([^;]*(,\s*(e|error|exception|payload|body|envelope|claim|key|secret)\s*\)|JSON\.stringify\((payload|body|envelope))' \
-    web/remote-setup/app.js web/remote-setup/crypto.js netlify/lib/pairing-core.mjs netlify/lib/blobs-store.mjs netlify/functions/pairings.mjs netlify/functions/purge-pairings.mjs | cut -d: -f1,2)"; then
+    web/remote-setup/app.js web/remote-setup/crypto.js netlify/lib/pairing-core.mjs netlify/lib/blobs-store.mjs netlify/functions/open-pairing.mjs netlify/functions/pairings.mjs netlify/functions/purge-pairings.mjs | cut -d: -f1,2)"; then
   printf '%s\n' "$locations"
   echo "Companion/Netlify diagnostics must not log raw errors, keys, claims, or credential payloads" >&2
   exit 1
