@@ -27,10 +27,10 @@ class MobilePlaybackDeviceTest {
     fun vlcSurvivesRotationAndEntersPictureInPictureBeforeCleanTeardown() = mobileJourney("VLC")
 
     @Test
-    fun tabletResizeReleasesInlineMedia3() = inlineResizeJourney("EXOPLAYER")
+    fun tabletResizeKeepsInlinePlayingMedia3() = inlineResizeJourney("EXOPLAYER")
 
     @Test
-    fun tabletResizeReleasesInlineVlc() = inlineResizeJourney("VLC")
+    fun tabletResizeKeepsInlinePlayingVlc() = inlineResizeJourney("VLC")
 
     private fun inlineResizeJourney(engine: String) {
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
@@ -63,22 +63,26 @@ class MobilePlaybackDeviceTest {
                 check(initial.engineName == engine) { "Inline playback used a different engine" }
                 check(device.wait(Until.gone(By.text(emptyPanel)), UI_TIMEOUT_MS))
 
-                // Keep the Activity and live-TV nav entry, but cross the inline layout threshold.
+                // Keep the Activity and live-TV nav entry, but cross the inline layout threshold. The
+                // channel takes the whole screen and comes back beside the list without a restart.
                 device.executeShellCommand("wm size 600x800")
-                check(device.waitForPlaybackReleased(10_000)) {
-                    "Shrinking the tablet left its hidden inline engine active"
+                check(device.wait(Until.gone(By.text(SECOND_CHANNEL_TITLE)), UI_TIMEOUT_MS)) {
+                    "Shrinking the tablet did not give the playing channel the whole screen"
                 }
+                device.requireSamePlayback(initial, "Shrinking the tablet")
                 device.executeShellCommand("wm size 1200x1920")
+                check(device.wait(Until.hasObject(By.text(SECOND_CHANNEL_TITLE)), UI_TIMEOUT_MS)) {
+                    "Expanded tablet did not restore the channel list"
+                }
+                device.requireSamePlayback(initial, "Expanding the tablet")
+
+                device.pressBack()
                 check(device.wait(Until.hasObject(By.text(emptyPanel)), UI_TIMEOUT_MS)) {
-                    "Expanded tablet did not restore its empty inline panel"
+                    "Leaving the inline player did not restore its empty panel"
                 }
-                check(device.playbackStatus()?.requestId == 0L) {
-                    "Restoring the tablet panel restarted hidden playback"
+                check(device.waitForPlaybackReleased(10_000)) {
+                    "Leaving the inline player left its hidden engine active"
                 }
-                val nextChannel = device.wait(Until.findObject(By.text(FIRST_CHANNEL_TITLE)), UI_TIMEOUT_MS)
-                check(nextChannel != null)
-                nextChannel.clickClickableAncestor("restored inline channel")
-                device.requireConfirmedPlayback(afterRequestId = initial.requestId, timeoutMs = 20_000)
             } catch (error: Throwable) {
                 device.captureFailureEvidence("inline-$engine")
                 throw error
@@ -88,6 +92,13 @@ class MobilePlaybackDeviceTest {
                 device.executeShellCommand("wm density reset")
                 device.unfreezeRotation()
             }
+        }
+    }
+
+    private fun UiDevice.requireSamePlayback(initial: BenchmarkPlaybackStatus, action: String) {
+        val status = requireConfirmedPlayback(timeoutMs = 10_000)
+        check(status.requestId == initial.requestId && status.playing) {
+            "$action interrupted playback: before=$initial, after=$status"
         }
     }
 

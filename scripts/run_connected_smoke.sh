@@ -84,7 +84,7 @@ else
     -Pandroid.testInstrumentationRunnerArguments.startupPackage=com.idealplayer.app
   selection='com.idealplayer.app.benchmark.FixtureDeviceTest,com.idealplayer.app.benchmark.MobilePlaybackDeviceTest'
   if [[ "$profile" == pixel_tablet ]]; then
-    selection='com.idealplayer.app.benchmark.MobilePlaybackDeviceTest#tabletResizeReleasesInlineMedia3,com.idealplayer.app.benchmark.MobilePlaybackDeviceTest#tabletResizeReleasesInlineVlc'
+    selection='com.idealplayer.app.benchmark.MobilePlaybackDeviceTest#tabletResizeKeepsInlinePlayingMedia3,com.idealplayer.app.benchmark.MobilePlaybackDeviceTest#tabletResizeKeepsInlinePlayingVlc'
   fi
   benchmark_stage playback localhost-mp4-v1 "$selection"
 fi

@@ -5,6 +5,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
 
 internal const val FIRST_CHANNEL_TITLE = "Benchmark Channel 01"
+internal const val SECOND_CHANNEL_TITLE = "Benchmark Channel 02"
 
 internal data class BenchmarkPlaybackStatus(
     val confirmed: Boolean,
